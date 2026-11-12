@@ -137,42 +137,37 @@ pub fn verify_congruence_set(
                         // `inc * M_s` must be a multiple of `M_d`.
                         // If it's not, then different values of V (with the same r) will result in different remainders mod M_d.
                         let m_s = moduli[*reg];
-                        let mut valid = true;
-
                         for (&d, &inc) in incs {
                             let m_d = moduli[d];
                             if (inc * m_s) % m_d != 0 {
                                 // Invalid transfer, the destination remainder is not invariant under the choice of V.
-                                valid = false;
-                                break;
+                                return false;
                             }
                         }
 
-                        if valid {
-                            // What happens to `reg`? It becomes 0.
-                            let mut next_regs = regs.clone();
-                            next_regs[*reg] = Val::Exact(0);
+                        // What happens to `reg`? It becomes 0.
+                        let mut next_regs = regs.clone();
+                        next_regs[*reg] = Val::Exact(0);
 
-                            for (&d, &inc) in incs {
-                                let m_d = moduli[d];
-                                // We add V * inc. V = r mod m_s.
-                                // We know (inc * m_s) is 0 mod m_d.
-                                // So V * inc = (K * m_s + r) * inc = K * (inc * m_s) + r * inc = 0 + r * inc (mod m_d).
-                                // So we effectively just add (r * inc) to the remainder!
-                                let amount_to_add = r * inc;
-                                next_regs[d] = match next_regs[d] {
-                                    Val::Exact(dv) => {
-                                        // Since V can be arbitrarily large (V >= CAP), dv + V * inc is definitely >= CAP.
-                                        // (Assuming inc > 0, which it always is in our language).
-                                        // So the result is always Large!
-                                        Val::Large((dv + amount_to_add) % m_d)
-                                    }
-                                    Val::Large(dr) => Val::Large((dr + amount_to_add) % m_d),
-                                };
-                            }
-
-                            next_states_to_explore.push((*next, next_regs));
+                        for (&d, &inc) in incs {
+                            let m_d = moduli[d];
+                            // We add V * inc. V = r mod m_s.
+                            // We know (inc * m_s) is 0 mod m_d.
+                            // So V * inc = (K * m_s + r) * inc = K * (inc * m_s) + r * inc = 0 + r * inc (mod m_d).
+                            // So we effectively just add (r * inc) to the remainder!
+                            let amount_to_add = r * inc;
+                            next_regs[d] = match next_regs[d] {
+                                Val::Exact(dv) => {
+                                    // Since V can be arbitrarily large (V >= CAP), dv + V * inc is definitely >= CAP.
+                                    // (Assuming inc > 0, which it always is in our language).
+                                    // So the result is always Large!
+                                    Val::Large((dv + amount_to_add) % m_d)
+                                }
+                                Val::Large(dr) => Val::Large((dr + amount_to_add) % m_d),
+                            };
                         }
+
+                        next_states_to_explore.push((*next, next_regs));
                     }
                 }
             }
@@ -187,4 +182,21 @@ pub fn verify_congruence_set(
     }
 
     true // If we explored all paths and didn't hit Halt/Undef, the set is closed (infinite)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::deciders::congruence_guesser::decide_congruence;
+    use crate::deciders::DeciderResult;
+    use crate::parse::parse_program;
+
+    #[test]
+    fn test_transfer_remainder_invariance_soundness() {
+        // This program halts at step 124,686.
+        // It must NOT be decided as infinite by the congruence decider when run with 10k steps limit.
+        let prog_str = "0+B_0+C_0+D_1-IE_1+F_1+G_1+H_0-EC_1-A*";
+        let prog = parse_program(prog_str).unwrap();
+        let res = decide_congruence(&prog, 10_000, false);
+        assert_eq!(res, DeciderResult::Unknown);
+    }
 }

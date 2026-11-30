@@ -69,13 +69,68 @@ fn cycle_detection_catches_infinite_jump() {
 }
 
 #[test]
-fn doubling_loop_triggers_overflow() {
+fn doubling_loop_triggers_overflow_without_cycle_detect() {
     // Step 1 (IC=0): ADD R[6], R[6] (R[6] starts at 1, doubles every loop)
     // Step 2 (IC=3): JPOS R[6], 0
-    // After 64 doublings, u64 overflows on step 127.
+    // With cycle detection disabled, u64 overflows after 64 doublings.
     let p = Program::new(vec![1, 6, 6, 3, 6, 0, 1], 0);
-    let (outcome, _) = simulate(&p, &StandardRasp, SimConfig::default());
+    let (outcome, _) = simulate(
+        &p,
+        &StandardRasp,
+        SimConfig {
+            max_steps: 10_000,
+            detect_cycles: false,
+        },
+    );
     assert!(matches!(outcome, SimOutcome::Overflow { .. }));
+}
+
+#[test]
+fn monotone_cycle_decides_growing_loops() {
+    // User's example: IC=3 [0, 0, 0, 1, 0, 0, 1, 0, 3, 3, 0, 3]
+    // R[0] grows 0 -> 1 -> 3 -> 7 -> 15 -> ... while code R[3..12] is untouched.
+    let p = Program::new(vec![0, 0, 0, 1, 0, 0, 1, 0, 3, 3, 0, 3], 3);
+    let (outcome, _) = simulate(&p, &StandardRasp, SimConfig::default());
+    assert_eq!(
+        outcome,
+        SimOutcome::Cycle {
+            steps: 6,
+            cycle_len: 3
+        }
+    );
+
+    // Pure doubling loop is also caught before overflow.
+    let p2 = Program::new(vec![1, 6, 6, 3, 6, 0, 1], 0);
+    let (outcome2, _) = simulate(&p2, &StandardRasp, SimConfig::default());
+    assert!(matches!(
+        outcome2,
+        SimOutcome::Cycle { cycle_len: 2, .. }
+    ));
+
+    // Growing address reading beyond the non-zero tape (blank tail untouched).
+    let p3 = Program::new(vec![1, 0, 1, 1, 2, 3, 3], 2);
+    let (outcome3, _) = simulate(&p3, &StandardRasp, SimConfig::default());
+    assert_eq!(
+        outcome3,
+        SimOutcome::Cycle {
+            steps: 18,
+            cycle_len: 3
+        }
+    );
+}
+
+#[test]
+fn countdown_with_growing_accumulator_still_halts() {
+    // R[9] counts down 5 -> 4 -> 3 -> 2 -> 1 -> 0 while R[10] grows 0 -> 1 -> 2 -> ...
+    // IC=0: ADD R[10], R[11]   (R[10] += 1)
+    // IC=3: MONUS R[9], R[11]  (R[9] -= 1)
+    // IC=6: JPOS R[9], -> 0
+    // R[9]=5, R[10]=0, R[11]=1
+    let p = Program::new(vec![1, 10, 11, 2, 9, 11, 3, 9, 0, 5, 0, 1], 0);
+    let (outcome, state) = simulate(&p, &StandardRasp, SimConfig::default());
+    assert_eq!(outcome, SimOutcome::Halted { steps: 16 });
+    assert_eq!(state.get(9), 0);
+    assert_eq!(state.get(10), 5);
 }
 
 #[test]

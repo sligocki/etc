@@ -8,13 +8,14 @@ use rasp::{
 #[derive(Parser, Debug)]
 #[command(name = "sim", about = "Simulate a single RASP program")]
 struct Args {
-    /// Initial register values (space- or comma-separated, e.g. `1 0 0 3 0 0` or `1,0,0,3,0,0`).
-    #[arg(value_name = "REGS")]
+    /// Program registers and optional `IC=<n>` prefix
+    /// (e.g. `"IC=0 [1, 1, 0, 1, 1, 1, 3]"`, `1 0 0 3 0 0`, or `1,0,0,3,0,0`).
+    #[arg(value_name = "PROGRAM")]
     regs: Vec<String>,
 
-    /// Starting instruction counter (IC).
-    #[arg(long, default_value_t = 0)]
-    ic: Value,
+    /// Starting instruction counter (IC). Overrides any `IC=<n>` in the input.
+    #[arg(long)]
+    ic: Option<Value>,
 
     /// Maximum number of steps to simulate.
     #[arg(short = 's', long, default_value_t = 10_000)]
@@ -29,11 +30,22 @@ struct Args {
     verbose: bool,
 }
 
-fn parse_regs(raw: &[String]) -> Result<Vec<Value>, String> {
+fn parse_input(raw: &[String]) -> Result<(Option<Value>, Vec<Value>), String> {
+    let mut parsed_ic = None;
     let mut regs = Vec::new();
     for token in raw {
         for part in token.split(|c: char| c == ',' || c.is_whitespace() || c == '[' || c == ']') {
             if part.is_empty() {
+                continue;
+            }
+            if let Some(ic_str) = part
+                .strip_prefix("IC=")
+                .or_else(|| part.strip_prefix("ic="))
+            {
+                let ic_val: Value = ic_str
+                    .parse()
+                    .map_err(|_| format!("invalid IC value: '{part}'"))?;
+                parsed_ic = Some(ic_val);
                 continue;
             }
             let val: Value = part
@@ -42,20 +54,21 @@ fn parse_regs(raw: &[String]) -> Result<Vec<Value>, String> {
             regs.push(val);
         }
     }
-    Ok(regs)
+    Ok((parsed_ic, regs))
 }
 
 fn main() {
     let args = Args::parse();
-    let regs = match parse_regs(&args.regs) {
-        Ok(r) => r,
+    let (parsed_ic, regs) = match parse_input(&args.regs) {
+        Ok(res) => res,
         Err(e) => {
             eprintln!("Error: {e}");
             std::process::exit(1);
         }
     };
 
-    let program = Program::new(regs, args.ic);
+    let start_ic = args.ic.or(parsed_ic).unwrap_or(0);
+    let program = Program::new(regs, start_ic);
     let isa = StandardRasp;
     let config = SimConfig {
         max_steps: args.max_steps,

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::opcodes::{InstructionSet, StepAction};
-use crate::state::{Program, State, Value};
+use crate::state::{AccessTracker, Program, State, Value};
 
 /// Configuration for running a RASP simulation.
 #[derive(Clone, Copy, Debug)]
@@ -98,6 +98,35 @@ pub fn step<I: InstructionSet>(state: &mut State, isa: &I) -> StepAction {
     isa.execute(state, op, x, y)
 }
 
+/// Execute a single fetch-advance-execute cycle while recording register
+/// accesses in `tracker`.
+#[inline]
+pub fn step_tracked<I: InstructionSet>(
+    state: &mut State,
+    isa: &I,
+    tracker: &mut AccessTracker,
+) -> StepAction {
+    let ic = state.ic;
+    let Some(ic1) = ic.checked_add(1) else {
+        return StepAction::Overflow;
+    };
+    let Some(ic2) = ic.checked_add(2) else {
+        return StepAction::Overflow;
+    };
+    let Some(next_ic) = ic.checked_add(3) else {
+        return StepAction::Overflow;
+    };
+
+    tracker.record_exact_read(ic);
+
+    let op = state.get(ic);
+    let x = state.get(ic1);
+    let y = state.get(ic2);
+    state.ic = next_ic;
+
+    isa.execute_tracked(state, ic1, ic2, op, x, y, tracker)
+}
+
 /// Simulate `program` to completion (or limit) under `isa` and `config`.
 pub fn simulate<I: InstructionSet>(
     program: &Program,
@@ -115,33 +144,42 @@ pub fn run_state<I: InstructionSet>(
     isa: &I,
     config: SimConfig,
 ) -> SimOutcome {
-    // Brent's cycle detection state (O(1) memory, zero allocations on compare).
+    if !config.detect_cycles {
+        for step_num in 1..=config.max_steps {
+            match step(state, isa) {
+                StepAction::Halt => return SimOutcome::Halted { steps: step_num },
+                StepAction::Overflow => return SimOutcome::Overflow { steps: step_num },
+                StepAction::Continue => {}
+            }
+        }
+        return SimOutcome::StepLimit {
+            steps: config.max_steps,
+        };
+    }
+
+    // Brent's cycle detection with accessed-register and monotone tracking.
     let mut power: u64 = 1;
     let mut lam: u64 = 0;
-    let mut saved = if config.detect_cycles {
-        Some(state.snapshot())
-    } else {
-        None
-    };
+    let mut snap = state.snapshot();
+    let mut tracker = AccessTracker::new(snap.blank_start());
 
     for step_num in 1..=config.max_steps {
-        match step(state, isa) {
+        match step_tracked(state, isa, &mut tracker) {
             StepAction::Halt => return SimOutcome::Halted { steps: step_num },
             StepAction::Overflow => return SimOutcome::Overflow { steps: step_num },
             StepAction::Continue => {
-                if let Some(ref mut snap) = saved {
-                    lam += 1;
-                    if state.matches_snapshot(snap) {
-                        return SimOutcome::Cycle {
-                            steps: step_num,
-                            cycle_len: lam,
-                        };
-                    }
-                    if lam == power {
-                        *snap = state.snapshot();
-                        power = power.saturating_mul(2);
-                        lam = 0;
-                    }
+                lam += 1;
+                if tracker.is_cycle(state, &snap) {
+                    return SimOutcome::Cycle {
+                        steps: step_num,
+                        cycle_len: lam,
+                    };
+                }
+                if lam == power {
+                    snap = state.snapshot();
+                    tracker.reset(snap.blank_start());
+                    power = power.saturating_mul(2);
+                    lam = 0;
                 }
             }
         }
@@ -168,7 +206,9 @@ where
     let mut power: u64 = 1;
     let mut lam: u64 = 0;
     let mut saved = if config.detect_cycles {
-        Some(state.snapshot())
+        let snap = state.snapshot();
+        let tracker = AccessTracker::new(snap.blank_start());
+        Some((snap, tracker))
     } else {
         None
     };
@@ -185,7 +225,12 @@ where
                 let x = state.get(ic1);
                 let y = state.get(ic2);
                 state.ic = next_ic;
-                let action = isa.execute(&mut state, op, x, y);
+                let action = if let Some((_, ref mut tracker)) = saved {
+                    tracker.record_exact_read(ic_before);
+                    isa.execute_tracked(&mut state, ic1, ic2, op, x, y, tracker)
+                } else {
+                    isa.execute(&mut state, op, x, y)
+                };
                 (op, x, y, action)
             }
             _ => (state.get(ic_before), 0, 0, StepAction::Overflow),
@@ -205,9 +250,9 @@ where
             StepAction::Halt => return (SimOutcome::Halted { steps: step_num }, state),
             StepAction::Overflow => return (SimOutcome::Overflow { steps: step_num }, state),
             StepAction::Continue => {
-                if let Some(ref mut snap) = saved {
+                if let Some((ref mut snap, ref mut tracker)) = saved {
                     lam += 1;
-                    if state.matches_snapshot(snap) {
+                    if tracker.is_cycle(&state, snap) {
                         return (
                             SimOutcome::Cycle {
                                 steps: step_num,
@@ -218,6 +263,7 @@ where
                     }
                     if lam == power {
                         *snap = state.snapshot();
+                        tracker.reset(snap.blank_start());
                         power = power.saturating_mul(2);
                         lam = 0;
                     }

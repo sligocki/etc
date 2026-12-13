@@ -5,6 +5,8 @@
 //! `(binder_depth, size)`, and streams top-level size-`n` formulas via a
 //! callback to keep memory usage bounded.
 
+use rayon::prelude::*;
+
 use crate::formula::{Formula, Term};
 
 /// Configuration for formula enumeration.
@@ -331,6 +333,228 @@ impl EnumTables {
             }
         }
     }
+    /// Recursively stream all formulas at `(depth, size)` in parallel, folding
+    /// into per-thread accumulators and reducing with `reduce_op`.
+    fn par_fold<T>(
+        &self,
+        depth: usize,
+        size: usize,
+        identity: &(dyn Fn() -> T + Sync),
+        fold_op: &(dyn Fn(&mut T, Formula) + Sync),
+        reduce_op: &(dyn Fn(T, T) -> T + Sync),
+    ) -> T
+    where
+        T: Send,
+    {
+        if size < 3 {
+            return identity();
+        }
+
+        // Fast path: already materialized in `subformulas`
+        if size < self.subformulas[depth].len() {
+            return self.subformulas[depth][size]
+                .par_iter()
+                .fold(identity, |mut acc, f| {
+                    fold_op(&mut acc, f.clone());
+                    acc
+                })
+                .reduce(identity, reduce_op);
+        }
+
+        // For small subproblems, avoid rayon task overhead
+        if size <= 6 {
+            let mut acc = identity();
+            self.visit(depth, size, &mut |f| fold_op(&mut acc, f));
+            return acc;
+        }
+
+        let (eq_and_not, exists_and_and) = rayon::join(
+            || {
+                rayon::join(
+                    || self.par_fold_eq(depth, size, identity, fold_op, reduce_op),
+                    || {
+                        if size >= 4 {
+                            let prune = self.config.prune_redundant;
+                            let wrapped = |acc: &mut T, inner: Formula| {
+                                if prune && matches!(inner, Formula::Not(_)) {
+                                    return;
+                                }
+                                fold_op(acc, Formula::not(inner));
+                            };
+                            self.par_fold(depth, size - 1, identity, &wrapped, reduce_op)
+                        } else {
+                            identity()
+                        }
+                    },
+                )
+            },
+            || {
+                rayon::join(
+                    || {
+                        if size >= 4 && depth + 1 < self.terms.len() {
+                            let prune = self.config.prune_redundant;
+                            let bound_bit = 1u64 << ((depth + 1) as u32);
+                            let wrapped = |acc: &mut T, body: Formula| {
+                                if prune && (body.var_mask() & bound_bit) == 0 {
+                                    return;
+                                }
+                                fold_op(acc, Formula::exists(body));
+                            };
+                            self.par_fold(depth + 1, size - 1, identity, &wrapped, reduce_op)
+                        } else {
+                            identity()
+                        }
+                    },
+                    || self.par_fold_and(depth, size, identity, fold_op, reduce_op),
+                )
+            },
+        );
+
+        let r1 = reduce_op(eq_and_not.0, eq_and_not.1);
+        let r2 = reduce_op(exists_and_and.0, exists_and_and.1);
+        reduce_op(r1, r2)
+    }
+
+    fn par_fold_eq<T>(
+        &self,
+        depth: usize,
+        size: usize,
+        identity: &(dyn Fn() -> T + Sync),
+        fold_op: &(dyn Fn(&mut T, Formula) + Sync),
+        reduce_op: &(dyn Fn(T, T) -> T + Sync),
+    ) -> T
+    where
+        T: Send,
+    {
+        if size < 3 {
+            return identity();
+        }
+        let terms_at_depth = &self.terms[depth];
+        let rem = size - 1;
+        let prune = self.config.prune_redundant;
+
+        let sa_range = if prune {
+            1..=(rem / 2)
+        } else {
+            1..=(rem - 1)
+        };
+        sa_range
+            .into_par_iter()
+            .map(|sa| {
+                let sb = rem - sa;
+                if prune && sa == sb {
+                    let list = &terms_at_depth[sa];
+                    (0..list.len())
+                        .into_par_iter()
+                        .fold(identity, |mut acc, i| {
+                            let a = &list[i];
+                            for b in &list[(i + 1)..] {
+                                fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                            }
+                            acc
+                        })
+                        .reduce(identity, reduce_op)
+                } else {
+                    terms_at_depth[sa]
+                        .par_iter()
+                        .fold(identity, |mut acc, a| {
+                            for b in &terms_at_depth[sb] {
+                                fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                            }
+                            acc
+                        })
+                        .reduce(identity, reduce_op)
+                }
+            })
+            .reduce(identity, reduce_op)
+    }
+
+    fn par_fold_and<T>(
+        &self,
+        depth: usize,
+        size: usize,
+        identity: &(dyn Fn() -> T + Sync),
+        fold_op: &(dyn Fn(&mut T, Formula) + Sync),
+        reduce_op: &(dyn Fn(T, T) -> T + Sync),
+    ) -> T
+    where
+        T: Send,
+    {
+        if size < 7 {
+            return identity();
+        }
+        let subs = &self.subformulas[depth];
+        let rem = size - 1;
+        let prune = self.config.prune_redundant;
+
+        let sa_range = if prune {
+            3..=(rem / 2)
+        } else {
+            3..=(rem - 3)
+        };
+
+        sa_range
+            .into_par_iter()
+            .map(|sa| {
+                let sb = rem - sa;
+                if sb < 3 {
+                    return identity();
+                }
+                if prune && sa == sb {
+                    let list = &subs[sa];
+                    (0..list.len())
+                        .into_par_iter()
+                        .fold(identity, |mut acc, i| {
+                            let a = &list[i];
+                            for b in &list[(i + 1)..] {
+                                fold_op(&mut acc, Formula::and(a.clone(), b.clone()));
+                            }
+                            acc
+                        })
+                        .reduce(identity, reduce_op)
+                } else {
+                    subs[sa]
+                        .par_iter()
+                        .fold(identity, |mut acc, a| {
+                            for b in &subs[sb] {
+                                fold_op(&mut acc, Formula::and(a.clone(), b.clone()));
+                            }
+                            acc
+                        })
+                        .reduce(identity, reduce_op)
+                }
+            })
+            .reduce(identity, reduce_op)
+    }
+}
+
+/// Enumerate all valid top-level formulas of exact AST size `size` matching
+/// `config` in parallel using Rayon, folding into per-thread accumulators and
+/// reducing them with `reduce_op`.
+pub fn par_fold_formulas<T, ID, F, R>(
+    size: usize,
+    config: EnumConfig,
+    identity: ID,
+    fold_op: F,
+    reduce_op: R,
+) -> T
+where
+    T: Send,
+    ID: Fn() -> T + Sync,
+    F: Fn(&mut T, Formula) + Sync,
+    R: Fn(T, T) -> T + Sync,
+{
+    if size < 3 {
+        return identity();
+    }
+    let tables = EnumTables::build(size, config);
+    let filtered = |acc: &mut T, f: Formula| {
+        if config.require_free_var && !f.has_free_var() {
+            return;
+        }
+        fold_op(acc, f);
+    };
+    tables.par_fold(0, size, &identity, &filtered, &reduce_op)
 }
 
 /// Enumerate all valid top-level formulas of exact AST size `size` matching
@@ -412,6 +636,33 @@ mod tests {
                     assert!(f.has_free_var(), "missing free var in {}", f);
                     assert!(seen.insert(f.clone()), "duplicate formula {}", f);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn par_fold_matches_sequential_enumeration() {
+        for &prune in &[true, false] {
+            let cfg = EnumConfig {
+                require_free_var: true,
+                prune_redundant: prune,
+            };
+            let max_s = if prune { 8 } else { 6 };
+            for s in 3..=max_s {
+                let seq: HashSet<Formula> = collect_formulas(s, cfg).into_iter().collect();
+                let par: HashSet<Formula> = par_fold_formulas(
+                    s,
+                    cfg,
+                    HashSet::new,
+                    |set, f| {
+                        set.insert(f);
+                    },
+                    |mut a, b| {
+                        a.extend(b);
+                        a
+                    },
+                );
+                assert_eq!(seq, par, "mismatch at size {} (prune={})", s, prune);
             }
         }
     }

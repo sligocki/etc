@@ -11,3 +11,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "enum"
 path = "src/bin/enum.rs"
+
+[dependencies]
+rayon = "1.10"

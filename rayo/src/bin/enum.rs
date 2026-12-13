@@ -4,12 +4,11 @@
 
 use std::env;
 use std::process;
-use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
 use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
-use rayo::enumerate::{enumerate_formulas, EnumConfig};
+use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig};
 use rayo::formula::Formula;
 
 struct CliArgs {
@@ -265,54 +264,26 @@ fn run_size(
         return stats;
     }
 
-    const BATCH_SIZE: usize = 512;
-    let mut total_stats = Stats::default();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .expect("failed to build rayon thread pool");
 
-    thread::scope(|scope| {
-        let mut senders = Vec::with_capacity(threads);
-        let mut handles = Vec::with_capacity(threads);
-
-        for _ in 0..threads {
-            let (tx, rx) = mpsc::sync_channel::<Vec<Formula>>(4);
-            senders.push(tx);
-            let handle = scope.spawn(move || {
-                let mut local = Stats::default();
-                while let Ok(batch) = rx.recv() {
-                    for f in batch {
-                        let decision = decide(&f, decider_config);
-                        local.record(f, decision, show_holdouts);
-                    }
-                }
-                local
-            });
-            handles.push(handle);
-        }
-
-        let mut batch = Vec::with_capacity(BATCH_SIZE);
-        let mut next_worker = 0usize;
-
-        enumerate_formulas(size, enum_config, |f| {
-            batch.push(f);
-            if batch.len() >= BATCH_SIZE {
-                let to_send = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_SIZE));
-                let _ = senders[next_worker].send(to_send);
-                next_worker = (next_worker + 1) % threads;
-            }
-        });
-
-        if !batch.is_empty() {
-            let _ = senders[next_worker].send(batch);
-        }
-
-        drop(senders);
-
-        for handle in handles {
-            let local = handle.join().expect("worker thread panicked");
-            total_stats.merge(local, show_holdouts);
-        }
-    });
-
-    total_stats
+    pool.install(|| {
+        par_fold_formulas(
+            size,
+            enum_config,
+            Stats::default,
+            |stats, f| {
+                let decision = decide(&f, decider_config);
+                stats.record(f, decision, show_holdouts);
+            },
+            |mut a, b| {
+                a.merge(b, show_holdouts);
+                a
+            },
+        )
+    })
 }
 
 fn pct(part: u64, total: u64) -> f64 {

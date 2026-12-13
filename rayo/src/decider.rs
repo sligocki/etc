@@ -17,7 +17,10 @@ pub enum Decision {
     Unique(u128),
     /// Proven NOT to have a unique solution.
     NotUnique(NotUniqueReason),
-    /// Could not be decided by the configured stages.
+    /// Found one verified solution `k`, but could not prove whether another
+    /// solution exists. (Can never uniquely define any value other than `k`.)
+    HoldoutWithWitness(u128),
+    /// Could not find any solution and could not prove unsatisfiable.
     Holdout,
 }
 
@@ -266,6 +269,82 @@ impl Poly {
             acc = acc.checked_mul(x)?.checked_add(c)?;
         }
         Some(acc)
+    }
+
+    fn degree(&self) -> Option<usize> {
+        if self.coeffs.is_empty() {
+            None
+        } else {
+            Some(self.coeffs.len() - 1)
+        }
+    }
+
+    fn leading_coeff(&self) -> i128 {
+        self.coeffs.last().copied().unwrap_or(0)
+    }
+
+    fn scale(&self, factor: i128) -> Option<Self> {
+        if factor == 0 || self.coeffs.is_empty() {
+            return Some(Self { coeffs: Vec::new() });
+        }
+        let mut coeffs = Vec::with_capacity(self.coeffs.len());
+        for &c in &self.coeffs {
+            coeffs.push(c.checked_mul(factor)?);
+        }
+        let mut p = Self { coeffs };
+        p.trim();
+        Some(p)
+    }
+
+    /// Pseudo-division of `self` (`B(y)`) by non-zero `divisor` (`A(y)`).
+    /// Returns `(c, Q, R)` with `c > 0`, `deg(R) < deg(A)` (or `R == 0`), and
+    /// `c * B(y) = Q(y) * A(y) + R(y)`.
+    fn pseudo_div(&self, divisor: &Self) -> Option<(i128, Self, Self)> {
+        let deg_a = divisor.degree()?;
+        let lc_a = divisor.leading_coeff();
+        let mut r = self.clone();
+        let mut c: i128 = 1;
+
+        let deg_b = match self.degree() {
+            Some(d) => d,
+            None => return Some((1, Self::constant(0), Self::constant(0))),
+        };
+        if deg_b < deg_a {
+            return Some((1, Self::constant(0), r));
+        }
+
+        let mut q_coeffs = vec![0i128; deg_b - deg_a + 1];
+        // Make the scaling factor positive so `c > 0`
+        let mult_sign: i128 = if lc_a < 0 { -1 } else { 1 };
+        let abs_lc = lc_a.checked_abs()?;
+
+        while let Some(deg_r) = r.degree() {
+            if deg_r < deg_a {
+                break;
+            }
+            let shift = deg_r - deg_a;
+            let lc_r = r.leading_coeff();
+
+            // Multiply r, q, and c by abs_lc, then subtract (lc_r * mult_sign) * y^shift * divisor
+            c = c.checked_mul(abs_lc)?;
+            for qc in &mut q_coeffs {
+                *qc = qc.checked_mul(abs_lc)?;
+            }
+            r = r.scale(abs_lc)?;
+
+            let q_term = lc_r.checked_mul(mult_sign)?;
+            q_coeffs[shift] = q_coeffs[shift].checked_add(q_term)?;
+
+            for (i, &ac) in divisor.coeffs.iter().enumerate() {
+                let sub_val = q_term.checked_mul(ac)?;
+                r.coeffs[i + shift] = r.coeffs[i + shift].checked_sub(sub_val)?;
+            }
+            r.trim();
+        }
+
+        let mut q = Self { coeffs: q_coeffs };
+        q.trim();
+        Some((c, q, r))
     }
 
     /// Find the exact set of roots in `N = {0, 1, 2, ...}`.
@@ -634,6 +713,311 @@ pub fn eval_formula(f: &Formula, env: &mut Vec<u128>, inner_limit: u128) -> TriB
     }
 }
 
+/// Representation of a 2-variable term `t(x, y)` that is linear in `x`:
+/// `t(x, y) = coeff_x(y) * x + const_y(y)`.
+struct LinearInX {
+    coeff_x: Poly,
+    const_y: Poly,
+}
+
+impl LinearInX {
+    fn from_term(t: &Term) -> Option<Self> {
+        match t {
+            Term::Zero => Some(Self {
+                coeff_x: Poly::constant(0),
+                const_y: Poly::constant(0),
+            }),
+            Term::Var(0) => Some(Self {
+                coeff_x: Poly::constant(1),
+                const_y: Poly::constant(0),
+            }),
+            Term::Var(1) => Some(Self {
+                coeff_x: Poly::constant(0),
+                const_y: Poly::var(),
+            }),
+            Term::Var(_) => None,
+            Term::Succ(inner) => {
+                let l = Self::from_term(inner)?;
+                Some(Self {
+                    coeff_x: l.coeff_x,
+                    const_y: l.const_y.add(&Poly::constant(1))?,
+                })
+            }
+            Term::Add(a, b) => {
+                let la = Self::from_term(a)?;
+                let lb = Self::from_term(b)?;
+                Some(Self {
+                    coeff_x: la.coeff_x.add(&lb.coeff_x)?,
+                    const_y: la.const_y.add(&lb.const_y)?,
+                })
+            }
+            Term::Mul(a, b) => {
+                let la = Self::from_term(a)?;
+                let lb = Self::from_term(b)?;
+                // Non-linear in x if both factors contain x
+                if !la.coeff_x.coeffs.is_empty() && !lb.coeff_x.coeffs.is_empty() {
+                    return None;
+                }
+                let cx1 = la.coeff_x.mul(&lb.const_y)?;
+                let cx2 = lb.coeff_x.mul(&la.const_y)?;
+                Some(Self {
+                    coeff_x: cx1.add(&cx2)?,
+                    const_y: la.const_y.mul(&lb.const_y)?,
+                })
+            }
+        }
+    }
+}
+
+/// Helper: solve `denom * x = num(y)` for constant `denom != 0`, optionally
+/// excluding any `y` where `excluded_a(y) == 0`.
+fn solve_const_denom(num: &Poly, denom: i128, excluded_a: Option<&Poly>) -> Option<Decision> {
+    let abs_d = denom.checked_abs()? as u128;
+    if abs_d == 0 {
+        return None;
+    }
+
+    match num.degree() {
+        None => {
+            // denom * x = 0 => x = 0, provided there exists y in N with excluded_a(y) != 0
+            // (since excluded_a is non-zero polynomial, infinitely many y have excluded_a(y) != 0).
+            Some(Decision::Unique(0))
+        }
+        Some(0) => {
+            let c0 = num.coeffs[0];
+            if c0 % denom == 0 {
+                let x = c0 / denom;
+                if x >= 0 {
+                    return Some(Decision::Unique(x as u128));
+                }
+            }
+            Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable))
+        }
+        Some(deg) => {
+            // Check whether num(y) / denom -> +inf or -inf as y -> +inf
+            let lc = num.leading_coeff();
+            let goes_positive = (lc > 0 && denom > 0) || (lc < 0 && denom < 0);
+
+            if goes_positive {
+                // If any residue r in 0..abs_d has num(r) % denom == 0, then
+                // for all sufficiently large m, y = r + m * abs_d yields distinct
+                // increasing non-negative x values => InfinitelyMany.
+                if abs_d > 50_000 {
+                    return None;
+                }
+                let mut found_residue = false;
+                for r in 0..abs_d {
+                    let val = num.eval(r)?;
+                    if val % denom == 0 {
+                        found_residue = true;
+                        break;
+                    }
+                }
+                if found_residue {
+                    return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+                } else {
+                    return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                }
+            } else {
+                // num(y) / denom -> -inf: only finitely many y can have num(y) / denom >= 0.
+                // Bound y using Cauchy's bound on num(y).
+                let abs_lc = lc.unsigned_abs();
+                let max_other = num.coeffs[..deg]
+                    .iter()
+                    .map(|c| c.unsigned_abs())
+                    .max()
+                    .unwrap_or(0);
+                let bound = 1u128.saturating_add(max_other / abs_lc);
+                if bound > 100_000 {
+                    return None;
+                }
+                let mut sols = BTreeSet::new();
+                for y in 0..=bound {
+                    if let Some(a_poly) = excluded_a {
+                        if a_poly.eval(y)? == 0 {
+                            continue;
+                        }
+                    }
+                    let val = num.eval(y)?;
+                    if val % denom == 0 {
+                        let x = val / denom;
+                        if x >= 0 {
+                            sols.insert(x as u128);
+                            if sols.len() >= 2 {
+                                let mut it = sols.iter();
+                                return Some(Decision::NotUnique(
+                                    NotUniqueReason::MultipleSolutions(
+                                        *it.next().unwrap(),
+                                        *it.next().unwrap(),
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                Some(SolutionSet::Finite(sols).into_decision())
+            }
+        }
+    }
+}
+
+/// Exact solver for `∃y1. P(x, y1) = Q(x, y1)` when `x` appears linearly,
+/// i.e. `A(y) * x = B(y)` for univariate polynomials `A, B ∈ Z[y]`.
+fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
+    let l = LinearInX::from_term(lhs)?;
+    let r = LinearInX::from_term(rhs)?;
+
+    // A(y) * x = B(y)
+    let a = l.coeff_x.sub(&r.coeff_x)?;
+    let b = r.const_y.sub(&l.const_y)?;
+
+    // Case 1: A(y) == 0 (x cancels out)
+    let Some(deg_a) = a.degree() else {
+        let b_roots = b.roots_in_nat()?;
+        return if b_roots.is_empty() {
+            Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable))
+        } else {
+            Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany))
+        };
+    };
+
+    // Case 2: deg(A) == 0 (constant denominator)
+    if deg_a == 0 {
+        return solve_const_denom(&b, a.coeffs[0], None);
+    }
+
+    // Case 3: deg(A) >= 1
+    // First check if A(y) = 0 has any root y0 in N where B(y0) = 0 too (=> all x work!)
+    if let SolutionSet::Finite(a_roots) = a.roots_in_nat()? {
+        for y0 in a_roots {
+            if b.eval(y0)? == 0 {
+                return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+            }
+        }
+    } else {
+        return None;
+    }
+
+    // Pseudo-division: c * B(y) = Q(y) * A(y) + R(y), deg(R) < deg(A), c > 0
+    let (c, q, rem) = b.pseudo_div(&a)?;
+
+    // Subcase 3a: R(y) == 0 => exact division, x = Q(y) / c for all y with A(y) != 0
+    if rem.coeffs.is_empty() {
+        return solve_const_denom(&q, c, Some(&a));
+    }
+
+    // Subcase 3b: R(y) != 0 and deg(R) < deg(A) => A(y) | R(y) has only FINITELY MANY y in N!
+    let mut sols = BTreeSet::new();
+
+    if deg_a == 1 {
+        // A(y) = a1 * y + a0, R(y) = r0 (non-zero constant).
+        // Every solution satisfies (a1 * y + a0) | r0.
+        let a0 = a.coeffs[0];
+        let a1 = a.coeffs[1];
+        let abs_r0 = rem.coeffs[0].unsigned_abs();
+        if abs_r0 > 1_000_000_000_000 {
+            return None;
+        }
+
+        let mut test_divisor = |div: i128| -> Option<bool> {
+            // Solve a1 * y + a0 = div
+            let num_y = div.checked_sub(a0)?;
+            if num_y % a1 == 0 {
+                let y = num_y / a1;
+                if y >= 0 {
+                    let yu = y as u128;
+                    let ay = a.eval(yu)?;
+                    if ay != 0 {
+                        let by = b.eval(yu)?;
+                        if by % ay == 0 {
+                            let x = by / ay;
+                            if x >= 0 {
+                                sols.insert(x as u128);
+                                if sols.len() >= 2 {
+                                    return Some(true);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(false)
+        };
+
+        let mut d: u128 = 1;
+        while d.saturating_mul(d) <= abs_r0 {
+            if abs_r0 % d == 0 {
+                let d_i = i128::try_from(d).ok()?;
+                if test_divisor(d_i)? || test_divisor(d_i.checked_neg()?)? {
+                    let mut it = sols.iter();
+                    return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                        *it.next().unwrap(),
+                        *it.next().unwrap(),
+                    )));
+                }
+                let q_div = abs_r0 / d;
+                if q_div != d {
+                    let q_i = i128::try_from(q_div).ok()?;
+                    if test_divisor(q_i)? || test_divisor(q_i.checked_neg()?)? {
+                        let mut it = sols.iter();
+                        return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                            *it.next().unwrap(),
+                            *it.next().unwrap(),
+                        )));
+                    }
+                }
+            }
+            d += 1;
+        }
+
+        return Some(SolutionSet::Finite(sols).into_decision());
+    }
+
+    // deg(A) >= 2:
+    // For all y >= 1: |A(y)| >= y^(d-1) * (|a_d| * y - S_A) and |R(y)| <= S_R * y^(d-1),
+    // and every root of R(y) = 0 satisfies y <= 1 + S_R.
+    // Hence for all y > max(floor((S_A + S_R) / |a_d|), 1 + S_R), 0 < |R(y)| < |A(y)|,
+    // so A(y) cannot divide R(y).
+    let abs_ad = a.leading_coeff().unsigned_abs();
+    let s_a = a.coeffs[..deg_a]
+        .iter()
+        .try_fold(0u128, |acc, &v| acc.checked_add(v.unsigned_abs()))?;
+    let s_r = rem
+        .coeffs
+        .iter()
+        .try_fold(0u128, |acc, &v| acc.checked_add(v.unsigned_abs()))?;
+    let div_bound = s_a.checked_add(s_r)? / abs_ad;
+    let root_bound = s_r.checked_add(1)?;
+    let y_max = div_bound.max(root_bound);
+
+    if y_max > 100_000 {
+        return None;
+    }
+
+    for y in 0..=y_max {
+        let ay = a.eval(y)?;
+        if ay == 0 {
+            continue;
+        }
+        let by = b.eval(y)?;
+        if by % ay == 0 {
+            let x = by / ay;
+            if x >= 0 {
+                sols.insert(x as u128);
+                if sols.len() >= 2 {
+                    let mut it = sols.iter();
+                    return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                        *it.next().unwrap(),
+                        *it.next().unwrap(),
+                    )));
+                }
+            }
+        }
+    }
+
+    Some(SolutionSet::Finite(sols).into_decision())
+}
+
 /// Decide whether `formula` (with free variable `x = Var(0)`) is satisfied by
 /// a unique `k ∈ N`.
 pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
@@ -658,6 +1042,15 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
     if simplified.is_quantifier_free() {
         if let Some(set) = solve_qf(&simplified, 0, &[]) {
             return set.into_decision();
+        }
+    }
+
+    // Stage 3.5: Exact polynomial-division solver for `∃y1. P(x, y1) = Q(x, y1)` linear in x
+    if let Formula::Exists(body) = &simplified {
+        if let Formula::Eq(lhs, rhs) = body.as_ref() {
+            if let Some(decision) = solve_exists_linear_in_x(lhs, rhs) {
+                return decision;
+            }
         }
     }
 
@@ -736,10 +1129,17 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
 
     // Stage 6: Optional Z3 fallback
     if config.use_z3 {
-        return z3_solver::decide_with_z3(&simplified, &config.z3_path, config.z3_timeout_ms);
+        let z3_res = z3_solver::decide_with_z3(&simplified, &config.z3_path, config.z3_timeout_ms);
+        return match (z3_res, first_witness) {
+            (Decision::Holdout, Some(k)) => Decision::HoldoutWithWitness(k),
+            (other, _) => other,
+        };
     }
 
-    Decision::Holdout
+    match first_witness {
+        Some(k) => Decision::HoldoutWithWitness(k),
+        None => Decision::Holdout,
+    }
 }
 
 #[cfg(test)]
@@ -799,14 +1199,14 @@ mod tests {
         ));
         assert_eq!(decide(&f1, &cfg), Decision::Unique(4));
 
-        // ∃y1. (x = y1 + y1) -> MultipleSolutions(0, 2)
+        // ∃y1. (x = y1 + y1) -> InfinitelyMany (all even numbers)
         let f2 = Formula::exists(Formula::eq(
             Term::var(0),
             Term::add(Term::var(1), Term::var(1)),
         ));
         assert_eq!(
             decide(&f2, &cfg),
-            Decision::NotUnique(NotUniqueReason::MultipleSolutions(0, 2))
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany)
         );
 
         // ∃y1. (S(y1) = 0 ∧ x = y1) -> Unsatisfiable
@@ -832,6 +1232,70 @@ mod tests {
             Formula::eq(Term::var(0), Term::succ(Term::var(1))),
         ));
         assert_eq!(decide(&f5, &cfg), Decision::Unique(3));
+
+        // ∃y1. (x * x = S(x * y1)) -> quadratic in x, has witness x = 1 (y1 = 0), so HoldoutWithWitness(1)
+        let f6 = Formula::exists(Formula::eq(
+            Term::mul(Term::var(0), Term::var(0)),
+            Term::succ(Term::mul(Term::var(0), Term::var(1))),
+        ));
+        assert_eq!(decide(&f6, &cfg), Decision::HoldoutWithWitness(1));
+    }
+
+    #[test]
+    fn linear_in_x_diophantine_champions() {
+        let cfg = DeciderConfig::default();
+        let x = Term::var(0);
+        let y = Term::var(1);
+
+        // Size 13: ∃y1. x * SSy1 = S(y1 * (y1 * y1)) -> Unique(18)
+        let f13 = Formula::exists(Formula::eq(
+            Term::mul(x.clone(), Term::succ(Term::succ(y.clone()))),
+            Term::succ(Term::mul(y.clone(), Term::mul(y.clone(), y.clone()))),
+        ));
+        assert_eq!(f13.size(), 13);
+        assert_eq!(decide(&f13, &cfg), Decision::Unique(18));
+
+        // Size 14: ∃y1. S(x * SSy1) = y1 * S(y1 * y1) -> Unique(67)
+        let f14 = Formula::exists(Formula::eq(
+            Term::succ(Term::mul(x.clone(), Term::succ(Term::succ(y.clone())))),
+            Term::mul(y.clone(), Term::succ(Term::mul(y.clone(), y.clone()))),
+        ));
+        assert_eq!(f14.size(), 14);
+        assert_eq!(decide(&f14, &cfg), Decision::Unique(67));
+
+        // Size 15: ∃y1. y1 * S(y1 * y1) = S(x * SSSy1) -> Unique(709)
+        let f15 = Formula::exists(Formula::eq(
+            Term::mul(y.clone(), Term::succ(Term::mul(y.clone(), y.clone()))),
+            Term::succ(Term::mul(
+                x.clone(),
+                Term::succ(Term::succ(Term::succ(y.clone()))),
+            )),
+        ));
+        assert_eq!(f15.size(), 15);
+        assert_eq!(decide(&f15, &cfg), Decision::Unique(709));
+
+        // Size 17 Mersenne p=5: ∃y1. x * SSy1 = S(y1^5) -> Unique(661650)
+        let y5 = Term::mul(
+            y.clone(),
+            Term::mul(
+                y.clone(),
+                Term::mul(y.clone(), Term::mul(y.clone(), y.clone())),
+            ),
+        );
+        let f17 = Formula::exists(Formula::eq(
+            Term::mul(x.clone(), Term::succ(Term::succ(y.clone()))),
+            Term::succ(y5),
+        ));
+        assert_eq!(f17.size(), 17);
+        assert_eq!(decide(&f17, &cfg), Decision::Unique(661_650));
+
+        // Nonlinear denominator: ∃y1. x * S(y1 * y1) = S(y1 * (y1 * y1))
+        // y^3 + 1 = y(y^2 + 1) + (1 - y), so (y^2 + 1) | (y - 1) => y = 0 (x = 1) and y = 1 (x = 1) -> Unique(1)!
+        let f_quad_den = Formula::exists(Formula::eq(
+            Term::mul(x.clone(), Term::succ(Term::mul(y.clone(), y.clone()))),
+            Term::succ(Term::mul(y.clone(), Term::mul(y.clone(), y.clone()))),
+        ));
+        assert_eq!(decide(&f_quad_den, &cfg), Decision::Unique(1));
     }
 
     #[test]

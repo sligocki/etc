@@ -9,6 +9,28 @@ use rayon::prelude::*;
 
 use crate::formula::{Formula, Term};
 
+/// Which subset of formulas to enumerate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnumMode {
+    /// Full first-order Peano arithmetic over `{0, S, +, *, =, ¬, ∧, ∃}`.
+    #[default]
+    Full,
+    /// Single-quantifier 2-variable polynomial equations: `∃y1. P(x, y1) = Q(x, y1)`.
+    Poly2,
+    /// `∃y1. P(x, y1) = Q(x, y1)` restricted to equations linear in `x` (`A(y1) * x = B(y1)`).
+    Poly2LinX,
+}
+
+impl EnumMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EnumMode::Full => "full",
+            EnumMode::Poly2 => "poly2",
+            EnumMode::Poly2LinX => "poly2-lin-x",
+        }
+    }
+}
+
 /// Configuration for formula enumeration.
 #[derive(Debug, Clone, Copy)]
 pub struct EnumConfig {
@@ -17,6 +39,8 @@ pub struct EnumConfig {
     /// If true, skip provably redundant syntactic symmetries (commutativity of
     /// `+, *, =, ∧`, `a = a`, `a ∧ a`, `¬¬φ`, unused `∃`, `0 + t`, `0 * t`, `S(0) * t`).
     pub prune_redundant: bool,
+    /// Formula class to enumerate (`Full`, `Poly2`, or `Poly2LinX`).
+    pub mode: EnumMode,
 }
 
 impl Default for EnumConfig {
@@ -24,6 +48,7 @@ impl Default for EnumConfig {
         Self {
             require_free_var: true,
             prune_redundant: true,
+            mode: EnumMode::Full,
         }
     }
 }
@@ -44,88 +69,127 @@ fn is_one(t: &Term) -> bool {
 }
 
 impl EnumTables {
-    fn build(target_size: usize, config: EnumConfig) -> Self {
-        let max_depth = target_size.saturating_sub(3);
-        let mut terms = Vec::with_capacity(max_depth + 1);
+    fn build_terms_at_depth(
+        depth: usize,
+        max_term_size: usize,
+        prune_redundant: bool,
+        linear_in_x: bool,
+    ) -> Vec<Vec<Term>> {
+        let mut by_size: Vec<Vec<Term>> = vec![Vec::new(); max_term_size + 1];
 
-        for depth in 0..=max_depth {
-            let max_term_size = (target_size - depth).saturating_sub(2);
-            let mut by_size: Vec<Vec<Term>> = vec![Vec::new(); max_term_size + 1];
+        if max_term_size >= 1 {
+            by_size[1].push(Term::Zero);
+            for v in 0..=(depth as u8) {
+                by_size[1].push(Term::Var(v));
+            }
+        }
 
-            if max_term_size >= 1 {
-                by_size[1].push(Term::Zero);
-                for v in 0..=(depth as u8) {
-                    by_size[1].push(Term::Var(v));
-                }
+        for s in 2..=max_term_size {
+            let mut cur = Vec::new();
+
+            // Succ(t) where size(t) = s - 1
+            for t in &by_size[s - 1] {
+                cur.push(Term::succ(t.clone()));
             }
 
-            for s in 2..=max_term_size {
-                let mut cur = Vec::new();
-
-                // Succ(t) where size(t) = s - 1
-                for t in &by_size[s - 1] {
-                    cur.push(Term::succ(t.clone()));
-                }
-
-                // Add(a, b) and Mul(a, b) where 1 + sa + sb = s => sa + sb = s - 1
-                if s >= 3 {
-                    let rem = s - 1;
-                    if config.prune_redundant {
-                        for sa in 1..=(rem / 2) {
-                            let sb = rem - sa;
-                            if sa < sb {
-                                for a in &by_size[sa] {
-                                    if *a == Term::Zero {
+            // Add(a, b) and Mul(a, b) where 1 + sa + sb = s => sa + sb = s - 1
+            if s >= 3 {
+                let rem = s - 1;
+                if prune_redundant {
+                    for sa in 1..=(rem / 2) {
+                        let sb = rem - sa;
+                        if sa < sb {
+                            for a in &by_size[sa] {
+                                if *a == Term::Zero {
+                                    continue;
+                                }
+                                let a_is_one = is_one(a);
+                                let a_has_x = (a.var_mask() & 1) != 0;
+                                for b in &by_size[sb] {
+                                    if *b == Term::Zero {
                                         continue;
                                     }
-                                    let a_is_one = is_one(a);
-                                    for b in &by_size[sb] {
-                                        if *b == Term::Zero {
-                                            continue;
-                                        }
-                                        cur.push(Term::add(a.clone(), b.clone()));
-                                        if !a_is_one && !is_one(b) {
-                                            cur.push(Term::mul(a.clone(), b.clone()));
-                                        }
+                                    cur.push(Term::add(a.clone(), b.clone()));
+                                    let b_has_x = (b.var_mask() & 1) != 0;
+                                    if !a_is_one && !is_one(b) && !(linear_in_x && a_has_x && b_has_x) {
+                                        cur.push(Term::mul(a.clone(), b.clone()));
                                     }
                                 }
-                            } else {
-                                // sa == sb: enforce i <= j for commutativity
-                                let list = &by_size[sa];
-                                for (i, a) in list.iter().enumerate() {
-                                    if *a == Term::Zero {
+                            }
+                        } else {
+                            // sa == sb: enforce i <= j for commutativity
+                            let list = &by_size[sa];
+                            for (i, a) in list.iter().enumerate() {
+                                if *a == Term::Zero {
+                                    continue;
+                                }
+                                let a_is_one = is_one(a);
+                                let a_has_x = (a.var_mask() & 1) != 0;
+                                for b in &list[i..] {
+                                    if *b == Term::Zero {
                                         continue;
                                     }
-                                    let a_is_one = is_one(a);
-                                    for b in &list[i..] {
-                                        if *b == Term::Zero {
-                                            continue;
-                                        }
-                                        cur.push(Term::add(a.clone(), b.clone()));
-                                        if !a_is_one && !is_one(b) {
-                                            cur.push(Term::mul(a.clone(), b.clone()));
-                                        }
+                                    cur.push(Term::add(a.clone(), b.clone()));
+                                    let b_has_x = (b.var_mask() & 1) != 0;
+                                    if !a_is_one && !is_one(b) && !(linear_in_x && a_has_x && b_has_x) {
+                                        cur.push(Term::mul(a.clone(), b.clone()));
                                     }
                                 }
                             }
                         }
-                    } else {
-                        for sa in 1..rem {
-                            let sb = rem - sa;
-                            for a in &by_size[sa] {
-                                for b in &by_size[sb] {
-                                    cur.push(Term::add(a.clone(), b.clone()));
+                    }
+                } else {
+                    for sa in 1..rem {
+                        let sb = rem - sa;
+                        for a in &by_size[sa] {
+                            let a_has_x = (a.var_mask() & 1) != 0;
+                            for b in &by_size[sb] {
+                                cur.push(Term::add(a.clone(), b.clone()));
+                                let b_has_x = (b.var_mask() & 1) != 0;
+                                if !(linear_in_x && a_has_x && b_has_x) {
                                     cur.push(Term::mul(a.clone(), b.clone()));
                                 }
                             }
                         }
                     }
                 }
-
-                by_size[s] = cur;
             }
 
-            terms.push(by_size);
+            by_size[s] = cur;
+        }
+
+        by_size
+    }
+
+    fn build(target_size: usize, config: EnumConfig) -> Self {
+        match config.mode {
+            EnumMode::Poly2 | EnumMode::Poly2LinX => {
+                let max_term_size = target_size.saturating_sub(3);
+                let linear_in_x = config.mode == EnumMode::Poly2LinX;
+                let terms = vec![
+                    Vec::new(),
+                    Self::build_terms_at_depth(1, max_term_size, config.prune_redundant, linear_in_x),
+                ];
+                return Self {
+                    config,
+                    terms,
+                    subformulas: Vec::new(),
+                };
+            }
+            EnumMode::Full => {}
+        }
+
+        let max_depth = target_size.saturating_sub(3);
+        let mut terms = Vec::with_capacity(max_depth + 1);
+
+        for depth in 0..=max_depth {
+            let max_term_size = (target_size - depth).saturating_sub(2);
+            terms.push(Self::build_terms_at_depth(
+                depth,
+                max_term_size,
+                config.prune_redundant,
+                false,
+            ));
         }
 
         // Build subformulas bottom-up by size `s`, and within each size from
@@ -544,6 +608,24 @@ where
     F: Fn(&mut T, Formula) + Sync,
     R: Fn(T, T) -> T + Sync,
 {
+    if matches!(config.mode, EnumMode::Poly2 | EnumMode::Poly2LinX) {
+        if size < 4 {
+            return identity();
+        }
+        let tables = EnumTables::build(size, config);
+        let wrapped = |acc: &mut T, eq_body: Formula| {
+            let mask = eq_body.var_mask();
+            if config.prune_redundant && (mask & 2) == 0 {
+                return;
+            }
+            if config.require_free_var && (mask & 1) == 0 {
+                return;
+            }
+            fold_op(acc, Formula::exists(eq_body));
+        };
+        return tables.par_fold_eq(1, size - 1, &identity, &wrapped, &reduce_op);
+    }
+
     if size < 3 {
         return identity();
     }
@@ -560,6 +642,24 @@ where
 /// Enumerate all valid top-level formulas of exact AST size `size` matching
 /// `config`, passing each formula to `visitor`.
 pub fn enumerate_formulas(size: usize, config: EnumConfig, mut visitor: impl FnMut(Formula)) {
+    if matches!(config.mode, EnumMode::Poly2 | EnumMode::Poly2LinX) {
+        if size < 4 {
+            return;
+        }
+        let tables = EnumTables::build(size, config);
+        EnumTables::emit_eq(&tables.terms[1], size - 1, config, |eq_body| {
+            let mask = eq_body.var_mask();
+            if config.prune_redundant && (mask & 2) == 0 {
+                return;
+            }
+            if config.require_free_var && (mask & 1) == 0 {
+                return;
+            }
+            visitor(Formula::exists(eq_body));
+        });
+        return;
+    }
+
     if size < 3 {
         return;
     }
@@ -604,6 +704,7 @@ mod tests {
             EnumConfig {
                 require_free_var: true,
                 prune_redundant: false,
+                mode: EnumMode::Full,
             },
         );
         assert_eq!(raw.len(), 3);
@@ -614,6 +715,7 @@ mod tests {
             EnumConfig {
                 require_free_var: false,
                 prune_redundant: false,
+                mode: EnumMode::Full,
             },
         );
         assert_eq!(raw_all.len(), 4);
@@ -625,6 +727,7 @@ mod tests {
             let cfg = EnumConfig {
                 require_free_var: true,
                 prune_redundant: prune,
+                mode: EnumMode::Full,
             };
             let max_s = if prune { 7 } else { 6 };
             for s in 3..=max_s {
@@ -646,6 +749,7 @@ mod tests {
             let cfg = EnumConfig {
                 require_free_var: true,
                 prune_redundant: prune,
+                mode: EnumMode::Full,
             };
             let max_s = if prune { 8 } else { 6 };
             for s in 3..=max_s {
@@ -664,6 +768,60 @@ mod tests {
                 );
                 assert_eq!(seq, par, "mismatch at size {} (prune={})", s, prune);
             }
+        }
+    }
+
+    #[test]
+    fn poly2_and_poly2_lin_x_modes() {
+        for mode in [EnumMode::Poly2, EnumMode::Poly2LinX] {
+            let cfg = EnumConfig {
+                require_free_var: true,
+                prune_redundant: true,
+                mode,
+            };
+            assert!(collect_formulas(3, cfg).is_empty());
+            for s in 4..=8 {
+                let seq: HashSet<Formula> = collect_formulas(s, cfg).into_iter().collect();
+                let par: HashSet<Formula> = par_fold_formulas(
+                    s,
+                    cfg,
+                    HashSet::new,
+                    |set, f| {
+                        set.insert(f);
+                    },
+                    |mut a, b| {
+                        a.extend(b);
+                        a
+                    },
+                );
+                assert_eq!(seq, par);
+                for f in &seq {
+                    assert_eq!(f.size(), s);
+                    assert!(f.is_valid());
+                    assert!(matches!(f, Formula::Exists(b) if matches!(b.as_ref(), Formula::Eq(_, _))));
+                }
+            }
+        }
+
+        // Poly2LinX must be a strict subset of Poly2 at size 7 (excludes e.g. `∃y1. y1 = x * x`)
+        let p2 = collect_formulas(
+            7,
+            EnumConfig {
+                mode: EnumMode::Poly2,
+                ..EnumConfig::default()
+            },
+        );
+        let p2_lin = collect_formulas(
+            7,
+            EnumConfig {
+                mode: EnumMode::Poly2LinX,
+                ..EnumConfig::default()
+            },
+        );
+        assert!(p2_lin.len() < p2.len());
+        let p2_set: HashSet<Formula> = p2.into_iter().collect();
+        for f in &p2_lin {
+            assert!(p2_set.contains(f));
         }
     }
 

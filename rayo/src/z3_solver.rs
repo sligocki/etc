@@ -173,7 +173,7 @@ pub fn decide_with_z3(formula: &Formula, z3_path: &str, timeout_ms: u64) -> Deci
             Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2))
         }
         SmtResult::Sat(_) => Decision::NotUnique(NotUniqueReason::SmtNotUnique),
-        SmtResult::Unknown => Decision::Holdout,
+        SmtResult::Unknown => Decision::HoldoutWithWitness(k1),
     }
 }
 

@@ -2,13 +2,14 @@
 //! AST size `n`, running the decider on each, and reporting statistics and
 //! the champion (largest uniquely definable `k ∈ N`).
 
+use std::collections::BTreeMap;
 use std::env;
 use std::process;
 use std::thread;
 use std::time::Instant;
 
 use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
-use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig};
+use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig, EnumMode};
 use rayo::formula::Formula;
 
 struct CliArgs {
@@ -28,9 +29,16 @@ struct Stats {
     not_unique_infinite: u64,
     not_unique_no_free_var: u64,
     not_unique_smt: u64,
-    holdouts: u64,
+    /// Holdouts where no satisfying witness was found.
+    holdouts_no_witness: u64,
+    /// Holdouts where a single witness `k` was found, counted by `k`.
+    /// Partitioned into Dominated (`k < champ`) vs Potential Champions (`k >= champ`)
+    /// once the size's champion is known.
+    witness_counts: BTreeMap<u128, u64>,
     champion: Option<(u128, Formula)>,
+    max_witness_holdout: Option<(u128, Formula)>,
     sample_holdouts: Vec<Formula>,
+    sample_witness_holdouts: BTreeMap<u128, Vec<Formula>>,
 }
 
 impl Stats {
@@ -62,8 +70,24 @@ impl Stats {
                 NotUniqueReason::NoFreeVar => self.not_unique_no_free_var += 1,
                 NotUniqueReason::SmtNotUnique => self.not_unique_smt += 1,
             },
+            Decision::HoldoutWithWitness(k) => {
+                *self.witness_counts.entry(k).or_insert(0) += 1;
+                let is_better = match &self.max_witness_holdout {
+                    None => true,
+                    Some((best_k, _)) => k > *best_k,
+                };
+                if is_better {
+                    self.max_witness_holdout = Some((k, f.clone()));
+                }
+                if max_sample_holdouts > 0 {
+                    let bucket = self.sample_witness_holdouts.entry(k).or_default();
+                    if bucket.len() < max_sample_holdouts {
+                        bucket.push(f);
+                    }
+                }
+            }
             Decision::Holdout => {
-                self.holdouts += 1;
+                self.holdouts_no_witness += 1;
                 if self.sample_holdouts.len() < max_sample_holdouts {
                     self.sample_holdouts.push(f);
                 }
@@ -79,7 +103,10 @@ impl Stats {
         self.not_unique_infinite += other.not_unique_infinite;
         self.not_unique_no_free_var += other.not_unique_no_free_var;
         self.not_unique_smt += other.not_unique_smt;
-        self.holdouts += other.holdouts;
+        self.holdouts_no_witness += other.holdouts_no_witness;
+        for (k, count) in other.witness_counts {
+            *self.witness_counts.entry(k).or_insert(0) += count;
+        }
         if let Some((k, f)) = other.champion {
             let is_better = match &self.champion {
                 None => true,
@@ -89,12 +116,47 @@ impl Stats {
                 self.champion = Some((k, f));
             }
         }
+        if let Some((k, f)) = other.max_witness_holdout {
+            let is_better = match &self.max_witness_holdout {
+                None => true,
+                Some((best_k, _)) => k > *best_k,
+            };
+            if is_better {
+                self.max_witness_holdout = Some((k, f));
+            }
+        }
         for h in other.sample_holdouts {
             if self.sample_holdouts.len() >= max_sample_holdouts {
                 break;
             }
             self.sample_holdouts.push(h);
         }
+        if max_sample_holdouts > 0 {
+            for (k, list) in other.sample_witness_holdouts {
+                let bucket = self.sample_witness_holdouts.entry(k).or_default();
+                for f in list {
+                    if bucket.len() >= max_sample_holdouts {
+                        break;
+                    }
+                    bucket.push(f);
+                }
+            }
+        }
+    }
+
+    /// Partition single-witness holdouts into `(dominated, potential_champions)`
+    /// relative to the proven champion `champ_k`.
+    fn split_witness_holdouts(&self) -> (u64, u64) {
+        let mut dominated = 0u64;
+        let mut potential = 0u64;
+        let champ_k = self.champion.as_ref().map(|(k, _)| *k);
+        for (&k, &count) in &self.witness_counts {
+            match champ_k {
+                Some(c) if k < c => dominated += count,
+                _ => potential += count,
+            }
+        }
+        (dominated, potential)
     }
 }
 
@@ -107,6 +169,8 @@ fn print_usage() {
          \n\
          Options:\n\
            --up-to <N>           Enumerate each size from 3 up to N\n\
+           --poly2               Restrict search to ∃y1. P(x, y1) = Q(x, y1)\n\
+           --poly2-lin-x         Restrict search to ∃y1. P(x, y1) = Q(x, y1) linear in x\n\
            --raw                 Disable syntactic symmetry breaking\n\
            --include-closed      Include formulas without free variable x\n\
            --witness-limit <N>   Max k tested in witness search (default: 64)\n\
@@ -145,6 +209,12 @@ fn parse_args() -> CliArgs {
             "--up-to" => {
                 i += 1;
                 up_to = Some(parse_usize(&args, i, "--up-to"));
+            }
+            "--poly2" => {
+                enum_config.mode = EnumMode::Poly2;
+            }
+            "--poly2-lin-x" => {
+                enum_config.mode = EnumMode::Poly2LinX;
             }
             "--raw" => {
                 enum_config.prune_redundant = false;
@@ -299,9 +369,12 @@ struct SizeRow {
     total: u64,
     unique: u64,
     not_unique: u64,
+    dominated: u64,
+    potential: u64,
     holdouts: u64,
     champion_k: String,
     champion_formula: String,
+    max_potential_k: String,
     elapsed_secs: f64,
 }
 
@@ -310,7 +383,7 @@ fn print_summary_table(rows: &[SizeRow]) {
         return;
     }
 
-    let formatted: Vec<[String; 8]> = rows
+    let formatted: Vec<[String; 11]> = rows
         .iter()
         .map(|r| {
             [
@@ -318,9 +391,12 @@ fn print_summary_table(rows: &[SizeRow]) {
                 r.total.to_string(),
                 format!("{} ({:.2}%)", r.unique, pct(r.unique, r.total)),
                 format!("{} ({:.2}%)", r.not_unique, pct(r.not_unique, r.total)),
+                format!("{} ({:.2}%)", r.dominated, pct(r.dominated, r.total)),
+                format!("{} ({:.2}%)", r.potential, pct(r.potential, r.total)),
                 format!("{} ({:.2}%)", r.holdouts, pct(r.holdouts, r.total)),
                 r.champion_k.clone(),
                 r.champion_formula.clone(),
+                r.max_potential_k.clone(),
                 format!("{:.3}s", r.elapsed_secs),
             ]
         })
@@ -331,13 +407,16 @@ fn print_summary_table(rows: &[SizeRow]) {
         "Total",
         "Unique",
         "Not Unique",
+        "Dominated",
+        "Potential",
         "Holdouts",
-        "Champion k",
+        "Champ k",
         "Champion Formula",
+        "Max Pot.",
         "Time",
     ];
 
-    let mut widths = [0usize; 8];
+    let mut widths = [0usize; 11];
     for (col, h) in headers.iter().enumerate() {
         widths[col] = h.chars().count();
     }
@@ -349,7 +428,7 @@ fn print_summary_table(rows: &[SizeRow]) {
 
     println!("=== Summary ===");
     println!(
-        "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:<w6$} | {:>w7$} |",
+        "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:>w6$} | {:>w7$} | {:<w8$} | {:>w9$} | {:>w10$} |",
         headers[0],
         headers[1],
         headers[2],
@@ -358,6 +437,9 @@ fn print_summary_table(rows: &[SizeRow]) {
         headers[5],
         headers[6],
         headers[7],
+        headers[8],
+        headers[9],
+        headers[10],
         w0 = widths[0],
         w1 = widths[1],
         w2 = widths[2],
@@ -366,9 +448,15 @@ fn print_summary_table(rows: &[SizeRow]) {
         w5 = widths[5],
         w6 = widths[6],
         w7 = widths[7],
+        w8 = widths[8],
+        w9 = widths[9],
+        w10 = widths[10],
     );
     println!(
-        "|-{:-<w0$}-|-{:-<w1$}-|-{:-<w2$}-|-{:-<w3$}-|-{:-<w4$}-|-{:-<w5$}-|-{:-<w6$}-|-{:-<w7$}-|",
+        "|-{:-<w0$}-|-{:-<w1$}-|-{:-<w2$}-|-{:-<w3$}-|-{:-<w4$}-|-{:-<w5$}-|-{:-<w6$}-|-{:-<w7$}-|-{:-<w8$}-|-{:-<w9$}-|-{:-<w10$}-|",
+        "",
+        "",
+        "",
         "",
         "",
         "",
@@ -385,10 +473,13 @@ fn print_summary_table(rows: &[SizeRow]) {
         w5 = widths[5],
         w6 = widths[6],
         w7 = widths[7],
+        w8 = widths[8],
+        w9 = widths[9],
+        w10 = widths[10],
     );
     for row in &formatted {
         println!(
-            "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:<w6$} | {:>w7$} |",
+            "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:>w6$} | {:>w7$} | {:<w8$} | {:>w9$} | {:>w10$} |",
             row[0],
             row[1],
             row[2],
@@ -397,6 +488,9 @@ fn print_summary_table(rows: &[SizeRow]) {
             row[5],
             row[6],
             row[7],
+            row[8],
+            row[9],
+            row[10],
             w0 = widths[0],
             w1 = widths[1],
             w2 = widths[2],
@@ -405,6 +499,9 @@ fn print_summary_table(rows: &[SizeRow]) {
             w5 = widths[5],
             w6 = widths[6],
             w7 = widths[7],
+            w8 = widths[8],
+            w9 = widths[9],
+            w10 = widths[10],
         );
     }
 }
@@ -425,10 +522,13 @@ fn main() {
         let elapsed = start.elapsed();
 
         let not_unique = stats.not_unique_total();
+        let (dominated, potential) = stats.split_witness_holdouts();
+        let holdouts = stats.holdouts_no_witness;
 
         println!("=== Rayo_FOA(n = {}) ===", size);
         println!(
-            "Config: pruned={}, require_free_var={}, witness_limit={}, z3={}, threads={}",
+            "Config: mode={}, pruned={}, require_free_var={}, witness_limit={}, z3={}, threads={}",
+            cli.enum_config.mode.as_str(),
             cli.enum_config.prune_redundant,
             cli.enum_config.require_free_var,
             cli.decider_config.witness_limit,
@@ -461,9 +561,19 @@ fn main() {
             }
         }
         println!(
-            "  Holdouts (unknown):   {:>10} ({:6.2}%)",
-            stats.holdouts,
-            pct(stats.holdouts, stats.total)
+            "  Dominated (k < champ):{:>10} ({:6.2}%)",
+            dominated,
+            pct(dominated, stats.total)
+        );
+        println!(
+            "  Potential champions:  {:>10} ({:6.2}%)",
+            potential,
+            pct(potential, stats.total)
+        );
+        println!(
+            "  Holdouts (no witness):{:>10} ({:6.2}%)",
+            holdouts,
+            pct(holdouts, stats.total)
         );
 
         let (champion_k, champion_formula) = match &stats.champion {
@@ -479,8 +589,45 @@ fn main() {
             }
         };
 
+        let max_potential_k = if potential > 0 {
+            if let Some((k, formula)) = &stats.max_witness_holdout {
+                println!("Max potential champion (unproven unique): {}", k);
+                println!("  Formula: {}", formula);
+                k.to_string()
+            } else {
+                "-".to_string()
+            }
+        } else {
+            "-".to_string()
+        };
+
+        if cli.show_holdouts > 0 && potential > 0 {
+            let champ_val = stats.champion.as_ref().map(|(k, _)| *k);
+            let mut shown = 0usize;
+            for (&k, list) in stats.sample_witness_holdouts.iter().rev() {
+                if let Some(c) = champ_val {
+                    if k < c {
+                        break;
+                    }
+                }
+                for f in list {
+                    if shown == 0 {
+                        println!("Sample potential champions:");
+                    }
+                    println!("  [k={}] {}", k, f);
+                    shown += 1;
+                    if shown >= cli.show_holdouts {
+                        break;
+                    }
+                }
+                if shown >= cli.show_holdouts {
+                    break;
+                }
+            }
+        }
+
         if !stats.sample_holdouts.is_empty() {
-            println!("Sample holdouts ({}):", stats.sample_holdouts.len());
+            println!("Sample holdouts (no witness, {}):", stats.sample_holdouts.len());
             for h in &stats.sample_holdouts {
                 println!("  {}", h);
             }
@@ -493,9 +640,12 @@ fn main() {
             total: stats.total,
             unique: stats.unique,
             not_unique,
-            holdouts: stats.holdouts,
+            dominated,
+            potential,
+            holdouts,
             champion_k,
             champion_formula,
+            max_potential_k,
             elapsed_secs: elapsed.as_secs_f64(),
         });
     }

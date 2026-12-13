@@ -1,0 +1,13 @@
+[package]
+name = "rayo"
+version = "0.1.0"
+edition = "2024"
+description = "Explore Rayo_FOA(n), Rayo's function for first-order Peano arithmetic"
+
+[lib]
+name = "rayo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "enum"
+path = "src/bin/enum.rs"

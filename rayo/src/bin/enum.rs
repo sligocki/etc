@@ -323,8 +323,124 @@ fn pct(part: u64, total: u64) -> f64 {
     }
 }
 
+struct SizeRow {
+    size: usize,
+    total: u64,
+    unique: u64,
+    not_unique: u64,
+    holdouts: u64,
+    champion_k: String,
+    champion_formula: String,
+    elapsed_secs: f64,
+}
+
+fn print_summary_table(rows: &[SizeRow]) {
+    if rows.is_empty() {
+        return;
+    }
+
+    let formatted: Vec<[String; 8]> = rows
+        .iter()
+        .map(|r| {
+            [
+                r.size.to_string(),
+                r.total.to_string(),
+                format!("{} ({:.2}%)", r.unique, pct(r.unique, r.total)),
+                format!("{} ({:.2}%)", r.not_unique, pct(r.not_unique, r.total)),
+                format!("{} ({:.2}%)", r.holdouts, pct(r.holdouts, r.total)),
+                r.champion_k.clone(),
+                r.champion_formula.clone(),
+                format!("{:.3}s", r.elapsed_secs),
+            ]
+        })
+        .collect();
+
+    let headers = [
+        "n",
+        "Total",
+        "Unique",
+        "Not Unique",
+        "Holdouts",
+        "Champion k",
+        "Champion Formula",
+        "Time",
+    ];
+
+    let mut widths = [0usize; 8];
+    for (col, h) in headers.iter().enumerate() {
+        widths[col] = h.chars().count();
+    }
+    for row in &formatted {
+        for (col, cell) in row.iter().enumerate() {
+            widths[col] = widths[col].max(cell.chars().count());
+        }
+    }
+
+    println!("=== Summary ===");
+    println!(
+        "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:<w6$} | {:>w7$} |",
+        headers[0],
+        headers[1],
+        headers[2],
+        headers[3],
+        headers[4],
+        headers[5],
+        headers[6],
+        headers[7],
+        w0 = widths[0],
+        w1 = widths[1],
+        w2 = widths[2],
+        w3 = widths[3],
+        w4 = widths[4],
+        w5 = widths[5],
+        w6 = widths[6],
+        w7 = widths[7],
+    );
+    println!(
+        "|-{:-<w0$}-|-{:-<w1$}-|-{:-<w2$}-|-{:-<w3$}-|-{:-<w4$}-|-{:-<w5$}-|-{:-<w6$}-|-{:-<w7$}-|",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        w0 = widths[0],
+        w1 = widths[1],
+        w2 = widths[2],
+        w3 = widths[3],
+        w4 = widths[4],
+        w5 = widths[5],
+        w6 = widths[6],
+        w7 = widths[7],
+    );
+    for row in &formatted {
+        println!(
+            "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:<w6$} | {:>w7$} |",
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            row[5],
+            row[6],
+            row[7],
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2],
+            w3 = widths[3],
+            w4 = widths[4],
+            w5 = widths[5],
+            w6 = widths[6],
+            w7 = widths[7],
+        );
+    }
+}
+
 fn main() {
     let cli = parse_args();
+    let mut rows = Vec::with_capacity(cli.sizes.len());
 
     for size in cli.sizes {
         let start = Instant::now();
@@ -379,15 +495,18 @@ fn main() {
             pct(stats.holdouts, stats.total)
         );
 
-        match &stats.champion {
+        let (champion_k, champion_formula) = match &stats.champion {
             Some((k, formula)) => {
+                let f_str = formula.to_string();
                 println!("Champion (max unique k): {}", k);
-                println!("  Formula: {}", formula);
+                println!("  Formula: {}", f_str);
+                (k.to_string(), f_str)
             }
             None => {
                 println!("Champion (max unique k): none found");
+                ("-".to_string(), "-".to_string())
             }
-        }
+        };
 
         if !stats.sample_holdouts.is_empty() {
             println!("Sample holdouts ({}):", stats.sample_holdouts.len());
@@ -397,5 +516,18 @@ fn main() {
         }
 
         println!("Elapsed: {:.3}s\n", elapsed.as_secs_f64());
+
+        rows.push(SizeRow {
+            size,
+            total: stats.total,
+            unique: stats.unique,
+            not_unique,
+            holdouts: stats.holdouts,
+            champion_k,
+            champion_formula,
+            elapsed_secs: elapsed.as_secs_f64(),
+        });
     }
+
+    print_summary_table(&rows);
 }

@@ -171,7 +171,10 @@ impl Term {
             Term::Zero => write!(f, "0"),
             Term::Var(0) => write!(f, "x"),
             Term::Var(v) => write!(f, "y{}", v),
-            Term::Succ(t) => write!(f, "S({})", t),
+            Term::Succ(t) => match t.as_ref() {
+                Term::Add(_, _) | Term::Mul(_, _) => write!(f, "S({})", t),
+                _ => write!(f, "S{}", t),
+            },
             Term::Add(a, b) => {
                 if parent_prec > 1 {
                     write!(f, "(")?;
@@ -438,6 +441,11 @@ mod tests {
         ));
         let eliminated = inner.substitute_and_eliminate(1, &Term::numeral(1));
         assert!(eliminated.is_valid());
-        assert_eq!(format!("{}", eliminated), "∃y1. y1 = S(0) + x");
+        assert_eq!(format!("{}", eliminated), "∃y1. y1 = S0 + x");
+        assert_eq!(format!("{}", Term::numeral(4)), "SSSS0");
+        assert_eq!(
+            format!("{}", Term::succ(Term::add(Term::var(0), Term::zero()))),
+            "S(x + 0)"
+        );
     }
 }

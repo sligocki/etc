@@ -54,8 +54,8 @@ impl Default for EnumConfig {
 }
 
 /// Maximum term AST size materialized in memory; larger terms are streamed
-/// recursively on the fly to keep memory bounded even at `n = 21+`.
-const MAX_TERM_TABLE_SIZE: usize = 10;
+/// recursively on the fly to keep memory bounded even at `n = 24+`.
+const MAX_TERM_TABLE_SIZE: usize = 11;
 
 /// Precomputed term and subformula tables up to target size `n`.
 struct EnumTables {
@@ -71,6 +71,79 @@ struct EnumTables {
 
 fn is_one(t: &Term) -> bool {
     matches!(t, Term::Succ(inner) if **inner == Term::Zero)
+}
+
+/// Sound pruning checks for `Add(a, b)` when `prune_redundant` is enabled:
+/// - No `0 + t`
+/// - Float `S` out of `+` (`S(a) + b ≡ S(a + b)`, exact same size or smaller)
+/// - Right-associated sorted chain: `a` is not `Add`, and if `b = Add(b1, _)`
+///   then `(size(a), a) <= (size(b1), b1)`.
+#[inline]
+fn can_add_pruned(a: &Term, sa: usize, b: &Term) -> bool {
+    if *a == Term::Zero || *b == Term::Zero {
+        return false;
+    }
+    if matches!(a, Term::Succ(_)) || matches!(b, Term::Succ(_)) {
+        return false;
+    }
+    if matches!(a, Term::Add(_, _)) {
+        return false;
+    }
+    if let Term::Add(b_head, _) = b {
+        let b_head_size = b_head.size();
+        if sa > b_head_size || (sa == b_head_size && a > b_head.as_ref()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Sound pruning checks for `Mul(a, b)` when `prune_redundant` is enabled:
+/// - No `0 * t` or `S0 * t`
+/// - Respect `linear_in_x` (no `x`-term times `x`-term)
+/// - Right-associated sorted chain: `a` is not `Mul`, and if `b = Mul(b1, _)`
+///   then `(size(a), a) <= (size(b1), b1)`.
+#[inline]
+fn can_mul_pruned(a: &Term, sa: usize, b: &Term, linear_in_x: bool) -> bool {
+    if *a == Term::Zero || *b == Term::Zero || is_one(a) || is_one(b) {
+        return false;
+    }
+    if linear_in_x && (a.var_mask() & 1) != 0 && (b.var_mask() & 1) != 0 {
+        return false;
+    }
+    if matches!(a, Term::Mul(_, _)) {
+        return false;
+    }
+    if let Term::Mul(b_head, _) = b {
+        let b_head_size = b_head.size();
+        if sa > b_head_size || (sa == b_head_size && a > b_head.as_ref()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Sound pruning check for `Eq(a, b)` when `prune_redundant` is enabled:
+/// - Strip matching outer `S` (`S(a) = S(b) <=> a = b`, 2 nodes smaller).
+#[inline]
+fn can_eq_pruned(a: &Term, b: &Term) -> bool {
+    !(matches!(a, Term::Succ(_)) && matches!(b, Term::Succ(_)))
+}
+
+/// Sound pruning check for `And(a, b)` when `prune_redundant` is enabled:
+/// - Right-associated strictly sorted chain (`a ∧ a ∧ c ≡ a ∧ c` is smaller).
+#[inline]
+fn can_and_pruned(a: &Formula, sa: usize, b: &Formula) -> bool {
+    if matches!(a, Formula::And(_, _)) {
+        return false;
+    }
+    if let Formula::And(b_head, _) = b {
+        let b_head_size = b_head.size();
+        if sa > b_head_size || (sa == b_head_size && a >= b_head.as_ref()) {
+            return false;
+        }
+    }
+    true
 }
 
 impl EnumTables {
@@ -105,38 +178,24 @@ impl EnumTables {
                         let sb = rem - sa;
                         if sa < sb {
                             for a in &by_size[sa] {
-                                if *a == Term::Zero {
-                                    continue;
-                                }
-                                let a_is_one = is_one(a);
-                                let a_has_x = (a.var_mask() & 1) != 0;
                                 for b in &by_size[sb] {
-                                    if *b == Term::Zero {
-                                        continue;
+                                    if can_add_pruned(a, sa, b) {
+                                        cur.push(Term::add(a.clone(), b.clone()));
                                     }
-                                    cur.push(Term::add(a.clone(), b.clone()));
-                                    let b_has_x = (b.var_mask() & 1) != 0;
-                                    if !a_is_one && !is_one(b) && !(linear_in_x && a_has_x && b_has_x) {
+                                    if can_mul_pruned(a, sa, b, linear_in_x) {
                                         cur.push(Term::mul(a.clone(), b.clone()));
                                     }
                                 }
                             }
                         } else {
-                            // sa == sb: enforce i <= j for commutativity
+                            // sa == sb: enforce i <= j for commutativity (by_size[sa] is sorted)
                             let list = &by_size[sa];
                             for (i, a) in list.iter().enumerate() {
-                                if *a == Term::Zero {
-                                    continue;
-                                }
-                                let a_is_one = is_one(a);
-                                let a_has_x = (a.var_mask() & 1) != 0;
                                 for b in &list[i..] {
-                                    if *b == Term::Zero {
-                                        continue;
+                                    if can_add_pruned(a, sa, b) {
+                                        cur.push(Term::add(a.clone(), b.clone()));
                                     }
-                                    cur.push(Term::add(a.clone(), b.clone()));
-                                    let b_has_x = (b.var_mask() & 1) != 0;
-                                    if !a_is_one && !is_one(b) && !(linear_in_x && a_has_x && b_has_x) {
+                                    if can_mul_pruned(a, sa, b, linear_in_x) {
                                         cur.push(Term::mul(a.clone(), b.clone()));
                                     }
                                 }
@@ -260,14 +319,18 @@ impl EnumTables {
                             if sa < sb {
                                 for a in &subformulas[depth][sa] {
                                     for b in &subformulas[depth][sb] {
-                                        cur.push(Formula::and(a.clone(), b.clone()));
+                                        if can_and_pruned(a, sa, b) {
+                                            cur.push(Formula::and(a.clone(), b.clone()));
+                                        }
                                     }
                                 }
                             } else {
                                 let list = &subformulas[depth][sa];
                                 for (i, a) in list.iter().enumerate() {
                                     for b in &list[(i + 1)..] {
-                                        cur.push(Formula::and(a.clone(), b.clone()));
+                                        if can_and_pruned(a, sa, b) {
+                                            cur.push(Formula::and(a.clone(), b.clone()));
+                                        }
                                     }
                                 }
                             }
@@ -284,6 +347,7 @@ impl EnumTables {
                     }
                 }
 
+                cur.sort();
                 subformulas[depth][s] = cur;
             }
         }
@@ -338,21 +402,11 @@ impl EnumTables {
                                 prune_redundant,
                                 linear_in_x,
                                 &mut |b| {
-                                    if b == Term::Zero {
-                                        return;
-                                    }
-                                    let b_is_one = is_one(&b);
-                                    let b_has_x = (b.var_mask() & 1) != 0;
                                     for a in &terms_at_depth[sa] {
-                                        if *a == Term::Zero {
-                                            continue;
+                                        if can_add_pruned(a, sa, &b) {
+                                            emit(Term::add(a.clone(), b.clone()));
                                         }
-                                        emit(Term::add(a.clone(), b.clone()));
-                                        let a_has_x = (a.var_mask() & 1) != 0;
-                                        if !is_one(a)
-                                            && !b_is_one
-                                            && !(linear_in_x && a_has_x && b_has_x)
-                                        {
+                                        if can_mul_pruned(a, sa, &b, linear_in_x) {
                                             emit(Term::mul(a.clone(), b.clone()));
                                         }
                                     }
@@ -365,26 +419,16 @@ impl EnumTables {
                                 prune_redundant,
                                 linear_in_x,
                                 &mut |a| {
-                                    if a == Term::Zero {
-                                        return;
-                                    }
-                                    let a_is_one = is_one(&a);
-                                    let a_has_x = (a.var_mask() & 1) != 0;
                                     Self::visit_terms(
                                         terms_at_depth,
                                         sb,
                                         prune_redundant,
                                         linear_in_x,
                                         &mut |b| {
-                                            if b == Term::Zero {
-                                                return;
+                                            if can_add_pruned(&a, sa, &b) {
+                                                emit(Term::add(a.clone(), b.clone()));
                                             }
-                                            emit(Term::add(a.clone(), b.clone()));
-                                            let b_has_x = (b.var_mask() & 1) != 0;
-                                            if !a_is_one
-                                                && !is_one(&b)
-                                                && !(linear_in_x && a_has_x && b_has_x)
-                                            {
+                                            if can_mul_pruned(&a, sa, &b, linear_in_x) {
                                                 emit(Term::mul(a.clone(), b.clone()));
                                             }
                                         },
@@ -396,21 +440,11 @@ impl EnumTables {
                         // sa == sb and materialized: index order i <= j
                         let list = &terms_at_depth[sa];
                         for (i, a) in list.iter().enumerate() {
-                            if *a == Term::Zero {
-                                continue;
-                            }
-                            let a_is_one = is_one(a);
-                            let a_has_x = (a.var_mask() & 1) != 0;
                             for b in &list[i..] {
-                                if *b == Term::Zero {
-                                    continue;
+                                if can_add_pruned(a, sa, b) {
+                                    emit(Term::add(a.clone(), b.clone()));
                                 }
-                                emit(Term::add(a.clone(), b.clone()));
-                                let b_has_x = (b.var_mask() & 1) != 0;
-                                if !a_is_one
-                                    && !is_one(b)
-                                    && !(linear_in_x && a_has_x && b_has_x)
-                                {
+                                if can_mul_pruned(a, sa, b, linear_in_x) {
                                     emit(Term::mul(a.clone(), b.clone()));
                                 }
                             }
@@ -423,26 +457,19 @@ impl EnumTables {
                             prune_redundant,
                             linear_in_x,
                             &mut |a| {
-                                if a == Term::Zero {
-                                    return;
-                                }
-                                let a_is_one = is_one(&a);
-                                let a_has_x = (a.var_mask() & 1) != 0;
                                 Self::visit_terms(
                                     terms_at_depth,
                                     sb,
                                     prune_redundant,
                                     linear_in_x,
                                     &mut |b| {
-                                        if b == Term::Zero || a > b {
+                                        if a > b {
                                             return;
                                         }
-                                        emit(Term::add(a.clone(), b.clone()));
-                                        let b_has_x = (b.var_mask() & 1) != 0;
-                                        if !a_is_one
-                                            && !is_one(&b)
-                                            && !(linear_in_x && a_has_x && b_has_x)
-                                        {
+                                        if can_add_pruned(&a, sa, &b) {
+                                            emit(Term::add(a.clone(), b.clone()));
+                                        }
+                                        if can_mul_pruned(&a, sa, &b, linear_in_x) {
                                             emit(Term::mul(a.clone(), b.clone()));
                                         }
                                     },
@@ -552,21 +579,11 @@ impl EnumTables {
                             if sa < sb {
                                 if sa < terms_at_depth.len() {
                                     let wrapped = |acc: &mut T, b: Term| {
-                                        if b == Term::Zero {
-                                            return;
-                                        }
-                                        let b_is_one = is_one(&b);
-                                        let b_has_x = (b.var_mask() & 1) != 0;
                                         for a in &terms_at_depth[sa] {
-                                            if *a == Term::Zero {
-                                                continue;
+                                            if can_add_pruned(a, sa, &b) {
+                                                fold_op(acc, Term::add(a.clone(), b.clone()));
                                             }
-                                            fold_op(acc, Term::add(a.clone(), b.clone()));
-                                            let a_has_x = (a.var_mask() & 1) != 0;
-                                            if !is_one(a)
-                                                && !b_is_one
-                                                && !(linear_in_x && a_has_x && b_has_x)
-                                            {
+                                            if can_mul_pruned(a, sa, &b, linear_in_x) {
                                                 fold_op(acc, Term::mul(a.clone(), b.clone()));
                                             }
                                         }
@@ -582,26 +599,16 @@ impl EnumTables {
                                     )
                                 } else {
                                     let wrapped = |acc: &mut T, a: Term| {
-                                        if a == Term::Zero {
-                                            return;
-                                        }
-                                        let a_is_one = is_one(&a);
-                                        let a_has_x = (a.var_mask() & 1) != 0;
                                         Self::visit_terms(
                                             terms_at_depth,
                                             sb,
                                             prune_redundant,
                                             linear_in_x,
                                             &mut |b| {
-                                                if b == Term::Zero {
-                                                    return;
+                                                if can_add_pruned(&a, sa, &b) {
+                                                    fold_op(acc, Term::add(a.clone(), b.clone()));
                                                 }
-                                                fold_op(acc, Term::add(a.clone(), b.clone()));
-                                                let b_has_x = (b.var_mask() & 1) != 0;
-                                                if !a_is_one
-                                                    && !is_one(&b)
-                                                    && !(linear_in_x && a_has_x && b_has_x)
-                                                {
+                                                if can_mul_pruned(&a, sa, &b, linear_in_x) {
                                                     fold_op(acc, Term::mul(a.clone(), b.clone()));
                                                 }
                                             },
@@ -623,21 +630,11 @@ impl EnumTables {
                                     .into_par_iter()
                                     .fold(identity, |mut acc, i| {
                                         let a = &list[i];
-                                        if *a == Term::Zero {
-                                            return acc;
-                                        }
-                                        let a_is_one = is_one(a);
-                                        let a_has_x = (a.var_mask() & 1) != 0;
                                         for b in &list[i..] {
-                                            if *b == Term::Zero {
-                                                continue;
+                                            if can_add_pruned(a, sa, b) {
+                                                fold_op(&mut acc, Term::add(a.clone(), b.clone()));
                                             }
-                                            fold_op(&mut acc, Term::add(a.clone(), b.clone()));
-                                            let b_has_x = (b.var_mask() & 1) != 0;
-                                            if !a_is_one
-                                                && !is_one(b)
-                                                && !(linear_in_x && a_has_x && b_has_x)
-                                            {
+                                            if can_mul_pruned(a, sa, b, linear_in_x) {
                                                 fold_op(&mut acc, Term::mul(a.clone(), b.clone()));
                                             }
                                         }
@@ -646,26 +643,19 @@ impl EnumTables {
                                     .reduce(identity, reduce_op)
                             } else {
                                 let wrapped = |acc: &mut T, a: Term| {
-                                    if a == Term::Zero {
-                                        return;
-                                    }
-                                    let a_is_one = is_one(&a);
-                                    let a_has_x = (a.var_mask() & 1) != 0;
                                     Self::visit_terms(
                                         terms_at_depth,
                                         sb,
                                         prune_redundant,
                                         linear_in_x,
                                         &mut |b| {
-                                            if b == Term::Zero || a > b {
+                                            if a > b {
                                                 return;
                                             }
-                                            fold_op(acc, Term::add(a.clone(), b.clone()));
-                                            let b_has_x = (b.var_mask() & 1) != 0;
-                                            if !a_is_one
-                                                && !is_one(&b)
-                                                && !(linear_in_x && a_has_x && b_has_x)
-                                            {
+                                            if can_add_pruned(&a, sa, &b) {
+                                                fold_op(acc, Term::add(a.clone(), b.clone()));
+                                            }
+                                            if can_mul_pruned(&a, sa, &b, linear_in_x) {
                                                 fold_op(acc, Term::mul(a.clone(), b.clone()));
                                             }
                                         },
@@ -764,19 +754,25 @@ impl EnumTables {
                     if sa < terms_at_depth.len() && sb < terms_at_depth.len() {
                         for a in &terms_at_depth[sa] {
                             for b in &terms_at_depth[sb] {
-                                emit(Formula::eq(a.clone(), b.clone()));
+                                if can_eq_pruned(a, b) {
+                                    emit(Formula::eq(a.clone(), b.clone()));
+                                }
                             }
                         }
                     } else if sa < terms_at_depth.len() {
                         Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
                             for a in &terms_at_depth[sa] {
-                                emit(Formula::eq(a.clone(), b.clone()));
+                                if can_eq_pruned(a, &b) {
+                                    emit(Formula::eq(a.clone(), b.clone()));
+                                }
                             }
                         });
                     } else {
                         Self::visit_terms(terms_at_depth, sa, prune, linear_in_x, &mut |a| {
                             Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
-                                emit(Formula::eq(a.clone(), b.clone()));
+                                if can_eq_pruned(&a, &b) {
+                                    emit(Formula::eq(a.clone(), b.clone()));
+                                }
                             });
                         });
                     }
@@ -785,14 +781,16 @@ impl EnumTables {
                     let list = &terms_at_depth[sa];
                     for (i, a) in list.iter().enumerate() {
                         for b in &list[(i + 1)..] {
-                            emit(Formula::eq(a.clone(), b.clone()));
+                            if can_eq_pruned(a, b) {
+                                emit(Formula::eq(a.clone(), b.clone()));
+                            }
                         }
                     }
                 } else {
                     // sa == sb and streamed: strict a < b
                     Self::visit_terms(terms_at_depth, sa, prune, linear_in_x, &mut |a| {
                         Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
-                            if a < b {
+                            if a < b && can_eq_pruned(&a, &b) {
                                 emit(Formula::eq(a.clone(), b.clone()));
                             }
                         });
@@ -877,14 +875,18 @@ impl EnumTables {
                     if sa < sb {
                         for a in &self.subformulas[depth][sa] {
                             for b in &self.subformulas[depth][sb] {
-                                emit(Formula::and(a.clone(), b.clone()));
+                                if can_and_pruned(a, sa, b) {
+                                    emit(Formula::and(a.clone(), b.clone()));
+                                }
                             }
                         }
                     } else {
                         let list = &self.subformulas[depth][sa];
                         for (i, a) in list.iter().enumerate() {
                             for b in &list[(i + 1)..] {
-                                emit(Formula::and(a.clone(), b.clone()));
+                                if can_and_pruned(a, sa, b) {
+                                    emit(Formula::and(a.clone(), b.clone()));
+                                }
                             }
                         }
                     }
@@ -1019,7 +1021,9 @@ impl EnumTables {
                             .fold(identity, |mut acc, i| {
                                 let a = &list[i];
                                 for b in &list[(i + 1)..] {
-                                    fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                    if can_eq_pruned(a, b) {
+                                        fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                    }
                                 }
                                 acc
                             })
@@ -1032,7 +1036,7 @@ impl EnumTables {
                                 prune,
                                 linear_in_x,
                                 &mut |b| {
-                                    if a < b {
+                                    if a < b && can_eq_pruned(&a, &b) {
                                         fold_op(acc, Formula::eq(a.clone(), b.clone()));
                                     }
                                 },
@@ -1054,7 +1058,9 @@ impl EnumTables {
                             .par_iter()
                             .fold(identity, |mut acc, b| {
                                 for a in &terms_at_depth[sa] {
-                                    fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                    if !prune || can_eq_pruned(a, b) {
+                                        fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                    }
                                 }
                                 acc
                             })
@@ -1064,7 +1070,9 @@ impl EnumTables {
                             .par_iter()
                             .fold(identity, |mut acc, a| {
                                 for b in &terms_at_depth[sb] {
-                                    fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                    if !prune || can_eq_pruned(a, b) {
+                                        fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                    }
                                 }
                                 acc
                             })
@@ -1073,7 +1081,9 @@ impl EnumTables {
                 } else if sa < terms_at_depth.len() {
                     let wrapped = |acc: &mut T, b: Term| {
                         for a in &terms_at_depth[sa] {
-                            fold_op(acc, Formula::eq(a.clone(), b.clone()));
+                            if !prune || can_eq_pruned(a, &b) {
+                                fold_op(acc, Formula::eq(a.clone(), b.clone()));
+                            }
                         }
                     };
                     Self::par_fold_terms(
@@ -1093,7 +1103,9 @@ impl EnumTables {
                             prune,
                             linear_in_x,
                             &mut |b| {
-                                fold_op(acc, Formula::eq(a.clone(), b.clone()));
+                                if !prune || can_eq_pruned(&a, &b) {
+                                    fold_op(acc, Formula::eq(a.clone(), b.clone()));
+                                }
                             },
                         );
                     };
@@ -1149,7 +1161,9 @@ impl EnumTables {
                         .fold(identity, |mut acc, i| {
                             let a = &list[i];
                             for b in &list[(i + 1)..] {
-                                fold_op(&mut acc, Formula::and(a.clone(), b.clone()));
+                                if can_and_pruned(a, sa, b) {
+                                    fold_op(&mut acc, Formula::and(a.clone(), b.clone()));
+                                }
                             }
                             acc
                         })
@@ -1159,7 +1173,9 @@ impl EnumTables {
                         .par_iter()
                         .fold(identity, |mut acc, a| {
                             for b in &subs[sb] {
-                                fold_op(&mut acc, Formula::and(a.clone(), b.clone()));
+                                if !prune || can_and_pruned(a, sa, b) {
+                                    fold_op(&mut acc, Formula::and(a.clone(), b.clone()));
+                                }
                             }
                             acc
                         })

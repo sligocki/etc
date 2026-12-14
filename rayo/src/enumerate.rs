@@ -132,9 +132,15 @@ fn can_eq_pruned(a: &Term, b: &Term) -> bool {
 
 /// Sound pruning check for `And(a, b)` when `prune_redundant` is enabled:
 /// - Right-associated strictly sorted chain (`a ∧ a ∧ c ≡ a ∧ c` is smaller).
+/// - Skip immediate contradiction `a ∧ ¬a` / `¬a ∧ a`.
 #[inline]
 fn can_and_pruned(a: &Formula, sa: usize, b: &Formula) -> bool {
     if matches!(a, Formula::And(_, _)) {
+        return false;
+    }
+    if matches!(a, Formula::Not(inner) if inner.as_ref() == b)
+        || matches!(b, Formula::Not(inner) if inner.as_ref() == a)
+    {
         return false;
     }
     if let Formula::And(b_head, _) = b {
@@ -143,6 +149,167 @@ fn can_and_pruned(a: &Formula, sa: usize, b: &Formula) -> bool {
             return false;
         }
     }
+    true
+}
+
+/// Returns true iff every top-level `And`-conjunct of `f` mentions `bound_bit`.
+fn all_conjuncts_use(f: &Formula, bound_bit: u64) -> bool {
+    match f {
+        Formula::And(a, b) => all_conjuncts_use(a, bound_bit) && all_conjuncts_use(b, bound_bit),
+        other => (other.var_mask() & bound_bit) != 0,
+    }
+}
+
+fn collect_add_chain(t: &Term, out: &mut Vec<Term>) {
+    match t {
+        Term::Add(a, b) => {
+            collect_add_chain(a, out);
+            collect_add_chain(b, out);
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+fn collect_mul_chain(t: &Term, out: &mut Vec<Term>) {
+    match t {
+        Term::Mul(a, b) => {
+            collect_mul_chain(a, out);
+            collect_mul_chain(b, out);
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+fn swap_term_canonical(t: &Term, v1: u8, v2: u8) -> Term {
+    match t {
+        Term::Zero => Term::Zero,
+        Term::Var(v) => {
+            if *v == v1 {
+                Term::Var(v2)
+            } else if *v == v2 {
+                Term::Var(v1)
+            } else {
+                Term::Var(*v)
+            }
+        }
+        Term::Succ(inner) => Term::succ(swap_term_canonical(inner, v1, v2)),
+        Term::Add(_, _) => {
+            let mut items = Vec::new();
+            collect_add_chain(t, &mut items);
+            for item in &mut items {
+                *item = swap_term_canonical(item, v1, v2);
+            }
+            items.sort_by(|a, b| a.size().cmp(&b.size()).then_with(|| a.cmp(b)));
+            let mut it = items.into_iter().rev();
+            let mut acc = it.next().unwrap();
+            for item in it {
+                acc = Term::add(item, acc);
+            }
+            acc
+        }
+        Term::Mul(_, _) => {
+            let mut items = Vec::new();
+            collect_mul_chain(t, &mut items);
+            for item in &mut items {
+                *item = swap_term_canonical(item, v1, v2);
+            }
+            items.sort_by(|a, b| a.size().cmp(&b.size()).then_with(|| a.cmp(b)));
+            let mut it = items.into_iter().rev();
+            let mut acc = it.next().unwrap();
+            for item in it {
+                acc = Term::mul(item, acc);
+            }
+            acc
+        }
+    }
+}
+
+fn collect_and_chain(f: &Formula, out: &mut Vec<Formula>) {
+    match f {
+        Formula::And(a, b) => {
+            collect_and_chain(a, out);
+            collect_and_chain(b, out);
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+/// Swap binder levels `v1 <-> v2` inside `f` and restore canonical
+/// commutativity/associativity ordering (an involution on canonical formulas).
+fn swap_formula_canonical(f: &Formula, v1: u8, v2: u8) -> Formula {
+    match f {
+        Formula::Eq(a, b) => {
+            let sa = swap_term_canonical(a, v1, v2);
+            let sb = swap_term_canonical(b, v1, v2);
+            if sa.size() < sb.size() || (sa.size() == sb.size() && sa <= sb) {
+                Formula::eq(sa, sb)
+            } else {
+                Formula::eq(sb, sa)
+            }
+        }
+        Formula::Not(inner) => Formula::not(swap_formula_canonical(inner, v1, v2)),
+        Formula::Exists(body) => Formula::exists(swap_formula_canonical(body, v1, v2)),
+        Formula::And(_, _) => {
+            let mut items = Vec::new();
+            collect_and_chain(f, &mut items);
+            for item in &mut items {
+                *item = swap_formula_canonical(item, v1, v2);
+            }
+            items.sort_by(|a, b| a.size().cmp(&b.size()).then_with(|| a.cmp(b)));
+            let mut it = items.into_iter().rev();
+            let mut acc = it.next().unwrap();
+            for item in it {
+                acc = Formula::and(item, acc);
+            }
+            acc
+        }
+    }
+}
+
+/// Sound pruning checks for `Exists(body)` at binder `depth` (binding `y = depth + 1`):
+/// - `y` must appear in `body`, and in every top-level `And`-conjunct (scope extrusion).
+/// - Skip trivial tautologies `∃y. y = t` and `∃y. ¬(y = t)` where `y` not in `t`.
+/// - For adjacent existentials `∃y1. ∃y2. inner`, require `inner <= swap(inner, y1, y2)`.
+fn can_exists_pruned(body: &Formula, depth: usize) -> bool {
+    let bound_var = (depth + 1) as u8;
+    let bound_bit = 1u64 << (bound_var as u32);
+
+    if (body.var_mask() & bound_bit) == 0 {
+        return false;
+    }
+
+    // Scope extrusion: every top-level And-conjunct must use `bound_var`
+    if matches!(body, Formula::And(_, _)) && !all_conjuncts_use(body, bound_bit) {
+        return false;
+    }
+
+    // Trivial tautologies `∃y. y = t` and `∃y. ¬(y = t)` (with y not in t)
+    let inner_eq = match body {
+        Formula::Eq(a, b) => Some((a, b)),
+        Formula::Not(n) => match n.as_ref() {
+            Formula::Eq(a, b) => Some((a, b)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((a, b)) = inner_eq {
+        if (*a == Term::Var(bound_var) && (b.var_mask() & bound_bit) == 0)
+            || (*b == Term::Var(bound_var) && (a.var_mask() & bound_bit) == 0)
+        {
+            return false;
+        }
+    }
+
+    // Canonical order of adjacent existentials `∃v1. ∃v2. inner`
+    if let Formula::Exists(inner) = body {
+        let v1 = bound_var;
+        let v2 = bound_var + 1;
+        let swapped = swap_formula_canonical(inner, v1, v2);
+        if inner.as_ref() > &swapped {
+            return false;
+        }
+    }
+
     true
 }
 
@@ -298,9 +465,8 @@ impl EnumTables {
 
                 // Exists(body) where body is at depth + 1, size s - 1
                 if s >= 4 && depth + 1 <= max_depth {
-                    let bound_bit = 1u64 << ((depth + 1) as u32);
                     for body in &subformulas[depth + 1][s - 1] {
-                        if config.prune_redundant && (body.var_mask() & bound_bit) == 0 {
+                        if config.prune_redundant && !can_exists_pruned(body, depth) {
                             continue;
                         }
                         cur.push(Formula::exists(body.clone()));
@@ -854,9 +1020,8 @@ impl EnumTables {
         // 3. Exists(body)
         if size >= 4 && depth + 1 < self.terms.len() {
             let prune = self.config.prune_redundant;
-            let bound_bit = 1u64 << ((depth + 1) as u32);
             self.visit(depth + 1, size - 1, &mut |body| {
-                if prune && (body.var_mask() & bound_bit) == 0 {
+                if prune && !can_exists_pruned(&body, depth) {
                     return;
                 }
                 emit(Formula::exists(body));
@@ -963,9 +1128,8 @@ impl EnumTables {
                     || {
                         if size >= 4 && depth + 1 < self.terms.len() {
                             let prune = self.config.prune_redundant;
-                            let bound_bit = 1u64 << ((depth + 1) as u32);
                             let wrapped = |acc: &mut T, body: Formula| {
-                                if prune && (body.var_mask() & bound_bit) == 0 {
+                                if prune && !can_exists_pruned(&body, depth) {
                                     return;
                                 }
                                 fold_op(acc, Formula::exists(body));
@@ -1208,11 +1372,10 @@ where
         }
         let tables = EnumTables::build(size, config);
         let wrapped = |acc: &mut T, eq_body: Formula| {
-            let mask = eq_body.var_mask();
-            if config.prune_redundant && (mask & 2) == 0 {
+            if config.prune_redundant && !can_exists_pruned(&eq_body, 0) {
                 return;
             }
-            if config.require_free_var && (mask & 1) == 0 {
+            if config.require_free_var && (eq_body.var_mask() & 1) == 0 {
                 return;
             }
             fold_op(acc, Formula::exists(eq_body));
@@ -1242,11 +1405,10 @@ pub fn enumerate_formulas(size: usize, config: EnumConfig, mut visitor: impl FnM
         }
         let tables = EnumTables::build(size, config);
         EnumTables::emit_eq(&tables.terms[1], size - 1, config, |eq_body| {
-            let mask = eq_body.var_mask();
-            if config.prune_redundant && (mask & 2) == 0 {
+            if config.prune_redundant && !can_exists_pruned(&eq_body, 0) {
                 return;
             }
-            if config.require_free_var && (mask & 1) == 0 {
+            if config.require_free_var && (eq_body.var_mask() & 1) == 0 {
                 return;
             }
             visitor(Formula::exists(eq_body));

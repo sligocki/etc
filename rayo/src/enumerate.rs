@@ -53,10 +53,15 @@ impl Default for EnumConfig {
     }
 }
 
+/// Maximum term AST size materialized in memory; larger terms are streamed
+/// recursively on the fly to keep memory bounded even at `n = 21+`.
+const MAX_TERM_TABLE_SIZE: usize = 10;
+
 /// Precomputed term and subformula tables up to target size `n`.
 struct EnumTables {
     config: EnumConfig,
-    /// `terms[depth][size]` holds all terms of AST size `size` valid at `depth`.
+    /// `terms[depth][size]` holds all terms of AST size `size` valid at `depth`,
+    /// populated up to `min(max_term_size, MAX_TERM_TABLE_SIZE)`.
     terms: Vec<Vec<Vec<Term>>>,
     /// `subformulas[depth][size]` holds all formulas of AST size `size` valid at `depth`,
     /// populated for `size <= (n - depth).saturating_sub(4)` (all sizes needed as
@@ -155,6 +160,7 @@ impl EnumTables {
                 }
             }
 
+            cur.sort();
             by_size[s] = cur;
         }
 
@@ -162,13 +168,22 @@ impl EnumTables {
     }
 
     fn build(target_size: usize, config: EnumConfig) -> Self {
+        Self::build_with_term_cap(target_size, config, MAX_TERM_TABLE_SIZE)
+    }
+
+    fn build_with_term_cap(target_size: usize, config: EnumConfig, term_cap: usize) -> Self {
         match config.mode {
             EnumMode::Poly2 | EnumMode::Poly2LinX => {
-                let max_term_size = target_size.saturating_sub(3);
+                let max_term_size = target_size.saturating_sub(3).min(term_cap);
                 let linear_in_x = config.mode == EnumMode::Poly2LinX;
                 let terms = vec![
                     Vec::new(),
-                    Self::build_terms_at_depth(1, max_term_size, config.prune_redundant, linear_in_x),
+                    Self::build_terms_at_depth(
+                        1,
+                        max_term_size,
+                        config.prune_redundant,
+                        linear_in_x,
+                    ),
                 ];
                 return Self {
                     config,
@@ -183,7 +198,7 @@ impl EnumTables {
         let mut terms = Vec::with_capacity(max_depth + 1);
 
         for depth in 0..=max_depth {
-            let max_term_size = (target_size - depth).saturating_sub(2);
+            let max_term_size = (target_size - depth).saturating_sub(2).min(term_cap);
             terms.push(Self::build_terms_at_depth(
                 depth,
                 max_term_size,
@@ -280,6 +295,455 @@ impl EnumTables {
         }
     }
 
+    /// Stream all terms of size `size` valid at `depth` without materializing
+    /// tables larger than `terms_at_depth.len() - 1`.
+    fn visit_terms(
+        terms_at_depth: &[Vec<Term>],
+        size: usize,
+        prune_redundant: bool,
+        linear_in_x: bool,
+        emit: &mut dyn FnMut(Term),
+    ) {
+        if size == 0 {
+            return;
+        }
+        if size < terms_at_depth.len() {
+            for t in &terms_at_depth[size] {
+                emit(t.clone());
+            }
+            return;
+        }
+
+        // 1. Succ(t) where size(t) = size - 1
+        Self::visit_terms(
+            terms_at_depth,
+            size - 1,
+            prune_redundant,
+            linear_in_x,
+            &mut |t| emit(Term::succ(t)),
+        );
+
+        // 2. Add(a, b) and Mul(a, b) where sa + sb = size - 1
+        if size >= 3 {
+            let rem = size - 1;
+            if prune_redundant {
+                for sa in 1..=(rem / 2) {
+                    let sb = rem - sa;
+                    if sa < sb {
+                        // Stream the larger side `sb` once, and pair with smaller `sa`
+                        if sa < terms_at_depth.len() {
+                            Self::visit_terms(
+                                terms_at_depth,
+                                sb,
+                                prune_redundant,
+                                linear_in_x,
+                                &mut |b| {
+                                    if b == Term::Zero {
+                                        return;
+                                    }
+                                    let b_is_one = is_one(&b);
+                                    let b_has_x = (b.var_mask() & 1) != 0;
+                                    for a in &terms_at_depth[sa] {
+                                        if *a == Term::Zero {
+                                            continue;
+                                        }
+                                        emit(Term::add(a.clone(), b.clone()));
+                                        let a_has_x = (a.var_mask() & 1) != 0;
+                                        if !is_one(a)
+                                            && !b_is_one
+                                            && !(linear_in_x && a_has_x && b_has_x)
+                                        {
+                                            emit(Term::mul(a.clone(), b.clone()));
+                                        }
+                                    }
+                                },
+                            );
+                        } else {
+                            Self::visit_terms(
+                                terms_at_depth,
+                                sa,
+                                prune_redundant,
+                                linear_in_x,
+                                &mut |a| {
+                                    if a == Term::Zero {
+                                        return;
+                                    }
+                                    let a_is_one = is_one(&a);
+                                    let a_has_x = (a.var_mask() & 1) != 0;
+                                    Self::visit_terms(
+                                        terms_at_depth,
+                                        sb,
+                                        prune_redundant,
+                                        linear_in_x,
+                                        &mut |b| {
+                                            if b == Term::Zero {
+                                                return;
+                                            }
+                                            emit(Term::add(a.clone(), b.clone()));
+                                            let b_has_x = (b.var_mask() & 1) != 0;
+                                            if !a_is_one
+                                                && !is_one(&b)
+                                                && !(linear_in_x && a_has_x && b_has_x)
+                                            {
+                                                emit(Term::mul(a.clone(), b.clone()));
+                                            }
+                                        },
+                                    );
+                                },
+                            );
+                        }
+                    } else if sa < terms_at_depth.len() {
+                        // sa == sb and materialized: index order i <= j
+                        let list = &terms_at_depth[sa];
+                        for (i, a) in list.iter().enumerate() {
+                            if *a == Term::Zero {
+                                continue;
+                            }
+                            let a_is_one = is_one(a);
+                            let a_has_x = (a.var_mask() & 1) != 0;
+                            for b in &list[i..] {
+                                if *b == Term::Zero {
+                                    continue;
+                                }
+                                emit(Term::add(a.clone(), b.clone()));
+                                let b_has_x = (b.var_mask() & 1) != 0;
+                                if !a_is_one
+                                    && !is_one(b)
+                                    && !(linear_in_x && a_has_x && b_has_x)
+                                {
+                                    emit(Term::mul(a.clone(), b.clone()));
+                                }
+                            }
+                        }
+                    } else {
+                        // sa == sb and streamed: structural Ord a <= b
+                        Self::visit_terms(
+                            terms_at_depth,
+                            sa,
+                            prune_redundant,
+                            linear_in_x,
+                            &mut |a| {
+                                if a == Term::Zero {
+                                    return;
+                                }
+                                let a_is_one = is_one(&a);
+                                let a_has_x = (a.var_mask() & 1) != 0;
+                                Self::visit_terms(
+                                    terms_at_depth,
+                                    sb,
+                                    prune_redundant,
+                                    linear_in_x,
+                                    &mut |b| {
+                                        if b == Term::Zero || a > b {
+                                            return;
+                                        }
+                                        emit(Term::add(a.clone(), b.clone()));
+                                        let b_has_x = (b.var_mask() & 1) != 0;
+                                        if !a_is_one
+                                            && !is_one(&b)
+                                            && !(linear_in_x && a_has_x && b_has_x)
+                                        {
+                                            emit(Term::mul(a.clone(), b.clone()));
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                    }
+                }
+            } else {
+                for sa in 1..rem {
+                    let sb = rem - sa;
+                    if sa < terms_at_depth.len() && sb >= terms_at_depth.len() {
+                        Self::visit_terms(
+                            terms_at_depth,
+                            sb,
+                            prune_redundant,
+                            linear_in_x,
+                            &mut |b| {
+                                let b_has_x = (b.var_mask() & 1) != 0;
+                                for a in &terms_at_depth[sa] {
+                                    emit(Term::add(a.clone(), b.clone()));
+                                    let a_has_x = (a.var_mask() & 1) != 0;
+                                    if !(linear_in_x && a_has_x && b_has_x) {
+                                        emit(Term::mul(a.clone(), b.clone()));
+                                    }
+                                }
+                            },
+                        );
+                    } else {
+                        Self::visit_terms(
+                            terms_at_depth,
+                            sa,
+                            prune_redundant,
+                            linear_in_x,
+                            &mut |a| {
+                                let a_has_x = (a.var_mask() & 1) != 0;
+                                Self::visit_terms(
+                                    terms_at_depth,
+                                    sb,
+                                    prune_redundant,
+                                    linear_in_x,
+                                    &mut |b| {
+                                        emit(Term::add(a.clone(), b.clone()));
+                                        let b_has_x = (b.var_mask() & 1) != 0;
+                                        if !(linear_in_x && a_has_x && b_has_x) {
+                                            emit(Term::mul(a.clone(), b.clone()));
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Parallel streaming fold over all terms of size `size` at `depth`.
+    fn par_fold_terms<T>(
+        terms_at_depth: &[Vec<Term>],
+        size: usize,
+        prune_redundant: bool,
+        linear_in_x: bool,
+        identity: &(dyn Fn() -> T + Sync),
+        fold_op: &(dyn Fn(&mut T, Term) + Sync),
+        reduce_op: &(dyn Fn(T, T) -> T + Sync),
+    ) -> T
+    where
+        T: Send,
+    {
+        if size == 0 {
+            return identity();
+        }
+        if size < terms_at_depth.len() {
+            return terms_at_depth[size]
+                .par_iter()
+                .fold(identity, |mut acc, t| {
+                    fold_op(&mut acc, t.clone());
+                    acc
+                })
+                .reduce(identity, reduce_op);
+        }
+
+        let (succ_res, bin_res) = rayon::join(
+            || {
+                let wrapped = |acc: &mut T, t: Term| fold_op(acc, Term::succ(t));
+                Self::par_fold_terms(
+                    terms_at_depth,
+                    size - 1,
+                    prune_redundant,
+                    linear_in_x,
+                    identity,
+                    &wrapped,
+                    reduce_op,
+                )
+            },
+            || {
+                if size < 3 {
+                    return identity();
+                }
+                let rem = size - 1;
+                if prune_redundant {
+                    (1..=(rem / 2))
+                        .into_par_iter()
+                        .map(|sa| {
+                            let sb = rem - sa;
+                            if sa < sb {
+                                if sa < terms_at_depth.len() {
+                                    let wrapped = |acc: &mut T, b: Term| {
+                                        if b == Term::Zero {
+                                            return;
+                                        }
+                                        let b_is_one = is_one(&b);
+                                        let b_has_x = (b.var_mask() & 1) != 0;
+                                        for a in &terms_at_depth[sa] {
+                                            if *a == Term::Zero {
+                                                continue;
+                                            }
+                                            fold_op(acc, Term::add(a.clone(), b.clone()));
+                                            let a_has_x = (a.var_mask() & 1) != 0;
+                                            if !is_one(a)
+                                                && !b_is_one
+                                                && !(linear_in_x && a_has_x && b_has_x)
+                                            {
+                                                fold_op(acc, Term::mul(a.clone(), b.clone()));
+                                            }
+                                        }
+                                    };
+                                    Self::par_fold_terms(
+                                        terms_at_depth,
+                                        sb,
+                                        prune_redundant,
+                                        linear_in_x,
+                                        identity,
+                                        &wrapped,
+                                        reduce_op,
+                                    )
+                                } else {
+                                    let wrapped = |acc: &mut T, a: Term| {
+                                        if a == Term::Zero {
+                                            return;
+                                        }
+                                        let a_is_one = is_one(&a);
+                                        let a_has_x = (a.var_mask() & 1) != 0;
+                                        Self::visit_terms(
+                                            terms_at_depth,
+                                            sb,
+                                            prune_redundant,
+                                            linear_in_x,
+                                            &mut |b| {
+                                                if b == Term::Zero {
+                                                    return;
+                                                }
+                                                fold_op(acc, Term::add(a.clone(), b.clone()));
+                                                let b_has_x = (b.var_mask() & 1) != 0;
+                                                if !a_is_one
+                                                    && !is_one(&b)
+                                                    && !(linear_in_x && a_has_x && b_has_x)
+                                                {
+                                                    fold_op(acc, Term::mul(a.clone(), b.clone()));
+                                                }
+                                            },
+                                        );
+                                    };
+                                    Self::par_fold_terms(
+                                        terms_at_depth,
+                                        sa,
+                                        prune_redundant,
+                                        linear_in_x,
+                                        identity,
+                                        &wrapped,
+                                        reduce_op,
+                                    )
+                                }
+                            } else if sa < terms_at_depth.len() {
+                                let list = &terms_at_depth[sa];
+                                (0..list.len())
+                                    .into_par_iter()
+                                    .fold(identity, |mut acc, i| {
+                                        let a = &list[i];
+                                        if *a == Term::Zero {
+                                            return acc;
+                                        }
+                                        let a_is_one = is_one(a);
+                                        let a_has_x = (a.var_mask() & 1) != 0;
+                                        for b in &list[i..] {
+                                            if *b == Term::Zero {
+                                                continue;
+                                            }
+                                            fold_op(&mut acc, Term::add(a.clone(), b.clone()));
+                                            let b_has_x = (b.var_mask() & 1) != 0;
+                                            if !a_is_one
+                                                && !is_one(b)
+                                                && !(linear_in_x && a_has_x && b_has_x)
+                                            {
+                                                fold_op(&mut acc, Term::mul(a.clone(), b.clone()));
+                                            }
+                                        }
+                                        acc
+                                    })
+                                    .reduce(identity, reduce_op)
+                            } else {
+                                let wrapped = |acc: &mut T, a: Term| {
+                                    if a == Term::Zero {
+                                        return;
+                                    }
+                                    let a_is_one = is_one(&a);
+                                    let a_has_x = (a.var_mask() & 1) != 0;
+                                    Self::visit_terms(
+                                        terms_at_depth,
+                                        sb,
+                                        prune_redundant,
+                                        linear_in_x,
+                                        &mut |b| {
+                                            if b == Term::Zero || a > b {
+                                                return;
+                                            }
+                                            fold_op(acc, Term::add(a.clone(), b.clone()));
+                                            let b_has_x = (b.var_mask() & 1) != 0;
+                                            if !a_is_one
+                                                && !is_one(&b)
+                                                && !(linear_in_x && a_has_x && b_has_x)
+                                            {
+                                                fold_op(acc, Term::mul(a.clone(), b.clone()));
+                                            }
+                                        },
+                                    );
+                                };
+                                Self::par_fold_terms(
+                                    terms_at_depth,
+                                    sa,
+                                    prune_redundant,
+                                    linear_in_x,
+                                    identity,
+                                    &wrapped,
+                                    reduce_op,
+                                )
+                            }
+                        })
+                        .reduce(identity, reduce_op)
+                } else {
+                    (1..rem)
+                        .into_par_iter()
+                        .map(|sa| {
+                            let sb = rem - sa;
+                            if sa < terms_at_depth.len() && sb >= terms_at_depth.len() {
+                                let wrapped = |acc: &mut T, b: Term| {
+                                    let b_has_x = (b.var_mask() & 1) != 0;
+                                    for a in &terms_at_depth[sa] {
+                                        fold_op(acc, Term::add(a.clone(), b.clone()));
+                                        let a_has_x = (a.var_mask() & 1) != 0;
+                                        if !(linear_in_x && a_has_x && b_has_x) {
+                                            fold_op(acc, Term::mul(a.clone(), b.clone()));
+                                        }
+                                    }
+                                };
+                                Self::par_fold_terms(
+                                    terms_at_depth,
+                                    sb,
+                                    prune_redundant,
+                                    linear_in_x,
+                                    identity,
+                                    &wrapped,
+                                    reduce_op,
+                                )
+                            } else {
+                                let wrapped = |acc: &mut T, a: Term| {
+                                    let a_has_x = (a.var_mask() & 1) != 0;
+                                    Self::visit_terms(
+                                        terms_at_depth,
+                                        sb,
+                                        prune_redundant,
+                                        linear_in_x,
+                                        &mut |b| {
+                                            fold_op(acc, Term::add(a.clone(), b.clone()));
+                                            let b_has_x = (b.var_mask() & 1) != 0;
+                                            if !(linear_in_x && a_has_x && b_has_x) {
+                                                fold_op(acc, Term::mul(a.clone(), b.clone()));
+                                            }
+                                        },
+                                    );
+                                };
+                                Self::par_fold_terms(
+                                    terms_at_depth,
+                                    sa,
+                                    prune_redundant,
+                                    linear_in_x,
+                                    identity,
+                                    &wrapped,
+                                    reduce_op,
+                                )
+                            }
+                        })
+                        .reduce(identity, reduce_op)
+                }
+            },
+        );
+
+        reduce_op(succ_res, bin_res)
+    }
+
     fn emit_eq(
         terms_at_depth: &[Vec<Term>],
         size: usize,
@@ -290,16 +754,33 @@ impl EnumTables {
             return;
         }
         let rem = size - 1;
-        if config.prune_redundant {
+        let prune = config.prune_redundant;
+        let linear_in_x = config.mode == EnumMode::Poly2LinX;
+
+        if prune {
             for sa in 1..=(rem / 2) {
                 let sb = rem - sa;
                 if sa < sb {
-                    for a in &terms_at_depth[sa] {
-                        for b in &terms_at_depth[sb] {
-                            emit(Formula::eq(a.clone(), b.clone()));
+                    if sa < terms_at_depth.len() && sb < terms_at_depth.len() {
+                        for a in &terms_at_depth[sa] {
+                            for b in &terms_at_depth[sb] {
+                                emit(Formula::eq(a.clone(), b.clone()));
+                            }
                         }
+                    } else if sa < terms_at_depth.len() {
+                        Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
+                            for a in &terms_at_depth[sa] {
+                                emit(Formula::eq(a.clone(), b.clone()));
+                            }
+                        });
+                    } else {
+                        Self::visit_terms(terms_at_depth, sa, prune, linear_in_x, &mut |a| {
+                            Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
+                                emit(Formula::eq(a.clone(), b.clone()));
+                            });
+                        });
                     }
-                } else {
+                } else if sa < terms_at_depth.len() {
                     // sa == sb: strict i < j breaks commutativity and skips a = a
                     let list = &terms_at_depth[sa];
                     for (i, a) in list.iter().enumerate() {
@@ -307,15 +788,38 @@ impl EnumTables {
                             emit(Formula::eq(a.clone(), b.clone()));
                         }
                     }
+                } else {
+                    // sa == sb and streamed: strict a < b
+                    Self::visit_terms(terms_at_depth, sa, prune, linear_in_x, &mut |a| {
+                        Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
+                            if a < b {
+                                emit(Formula::eq(a.clone(), b.clone()));
+                            }
+                        });
+                    });
                 }
             }
         } else {
             for sa in 1..rem {
                 let sb = rem - sa;
-                for a in &terms_at_depth[sa] {
-                    for b in &terms_at_depth[sb] {
-                        emit(Formula::eq(a.clone(), b.clone()));
+                if sa < terms_at_depth.len() && sb < terms_at_depth.len() {
+                    for a in &terms_at_depth[sa] {
+                        for b in &terms_at_depth[sb] {
+                            emit(Formula::eq(a.clone(), b.clone()));
+                        }
                     }
+                } else if sa < terms_at_depth.len() {
+                    Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
+                        for a in &terms_at_depth[sa] {
+                            emit(Formula::eq(a.clone(), b.clone()));
+                        }
+                    });
+                } else {
+                    Self::visit_terms(terms_at_depth, sa, prune, linear_in_x, &mut |a| {
+                        Self::visit_terms(terms_at_depth, sb, prune, linear_in_x, &mut |b| {
+                            emit(Formula::eq(a.clone(), b.clone()));
+                        });
+                    });
                 }
             }
         }
@@ -496,6 +1000,7 @@ impl EnumTables {
         let terms_at_depth = &self.terms[depth];
         let rem = size - 1;
         let prune = self.config.prune_redundant;
+        let linear_in_x = self.config.mode == EnumMode::Poly2LinX;
 
         let sa_range = if prune {
             1..=(rem / 2)
@@ -507,27 +1012,100 @@ impl EnumTables {
             .map(|sa| {
                 let sb = rem - sa;
                 if prune && sa == sb {
-                    let list = &terms_at_depth[sa];
-                    (0..list.len())
-                        .into_par_iter()
-                        .fold(identity, |mut acc, i| {
-                            let a = &list[i];
-                            for b in &list[(i + 1)..] {
-                                fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
-                            }
-                            acc
-                        })
-                        .reduce(identity, reduce_op)
+                    if sa < terms_at_depth.len() {
+                        let list = &terms_at_depth[sa];
+                        (0..list.len())
+                            .into_par_iter()
+                            .fold(identity, |mut acc, i| {
+                                let a = &list[i];
+                                for b in &list[(i + 1)..] {
+                                    fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                }
+                                acc
+                            })
+                            .reduce(identity, reduce_op)
+                    } else {
+                        let wrapped = |acc: &mut T, a: Term| {
+                            Self::visit_terms(
+                                terms_at_depth,
+                                sb,
+                                prune,
+                                linear_in_x,
+                                &mut |b| {
+                                    if a < b {
+                                        fold_op(acc, Formula::eq(a.clone(), b.clone()));
+                                    }
+                                },
+                            );
+                        };
+                        Self::par_fold_terms(
+                            terms_at_depth,
+                            sa,
+                            prune,
+                            linear_in_x,
+                            identity,
+                            &wrapped,
+                            reduce_op,
+                        )
+                    }
+                } else if sa < terms_at_depth.len() && sb < terms_at_depth.len() {
+                    if terms_at_depth[sb].len() > terms_at_depth[sa].len() {
+                        terms_at_depth[sb]
+                            .par_iter()
+                            .fold(identity, |mut acc, b| {
+                                for a in &terms_at_depth[sa] {
+                                    fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                }
+                                acc
+                            })
+                            .reduce(identity, reduce_op)
+                    } else {
+                        terms_at_depth[sa]
+                            .par_iter()
+                            .fold(identity, |mut acc, a| {
+                                for b in &terms_at_depth[sb] {
+                                    fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
+                                }
+                                acc
+                            })
+                            .reduce(identity, reduce_op)
+                    }
+                } else if sa < terms_at_depth.len() {
+                    let wrapped = |acc: &mut T, b: Term| {
+                        for a in &terms_at_depth[sa] {
+                            fold_op(acc, Formula::eq(a.clone(), b.clone()));
+                        }
+                    };
+                    Self::par_fold_terms(
+                        terms_at_depth,
+                        sb,
+                        prune,
+                        linear_in_x,
+                        identity,
+                        &wrapped,
+                        reduce_op,
+                    )
                 } else {
-                    terms_at_depth[sa]
-                        .par_iter()
-                        .fold(identity, |mut acc, a| {
-                            for b in &terms_at_depth[sb] {
-                                fold_op(&mut acc, Formula::eq(a.clone(), b.clone()));
-                            }
-                            acc
-                        })
-                        .reduce(identity, reduce_op)
+                    let wrapped = |acc: &mut T, a: Term| {
+                        Self::visit_terms(
+                            terms_at_depth,
+                            sb,
+                            prune,
+                            linear_in_x,
+                            &mut |b| {
+                                fold_op(acc, Formula::eq(a.clone(), b.clone()));
+                            },
+                        );
+                    };
+                    Self::par_fold_terms(
+                        terms_at_depth,
+                        sa,
+                        prune,
+                        linear_in_x,
+                        identity,
+                        &wrapped,
+                        reduce_op,
+                    )
                 }
             })
             .reduce(identity, reduce_op)
@@ -822,6 +1400,78 @@ mod tests {
         let p2_set: HashSet<Formula> = p2.into_iter().collect();
         for f in &p2_lin {
             assert!(p2_set.contains(f));
+        }
+    }
+
+    #[test]
+    fn streaming_terms_matches_materialized_tables() {
+        for mode in [EnumMode::Poly2, EnumMode::Poly2LinX] {
+            for &prune in &[true, false] {
+                let cfg = EnumConfig {
+                    require_free_var: true,
+                    prune_redundant: prune,
+                    mode,
+                };
+                let size = if prune { 10 } else { 8 };
+                // Full materialized tables
+                let full_tables = EnumTables::build_with_term_cap(size, cfg, 100);
+                // Heavily capped tables (forces streaming on both seq and par)
+                let capped_tables = EnumTables::build_with_term_cap(size, cfg, 3);
+
+                let collect_seq = |tables: &EnumTables| -> HashSet<Formula> {
+                    let mut set = HashSet::new();
+                    EnumTables::emit_eq(&tables.terms[1], size - 1, cfg, |eq_body| {
+                        let mask = eq_body.var_mask();
+                        if cfg.prune_redundant && (mask & 2) == 0 {
+                            return;
+                        }
+                        if cfg.require_free_var && (mask & 1) == 0 {
+                            return;
+                        }
+                        set.insert(Formula::exists(eq_body));
+                    });
+                    set
+                };
+
+                let collect_par = |tables: &EnumTables| -> HashSet<Formula> {
+                    let wrapped = |set: &mut HashSet<Formula>, eq_body: Formula| {
+                        let mask = eq_body.var_mask();
+                        if cfg.prune_redundant && (mask & 2) == 0 {
+                            return;
+                        }
+                        if cfg.require_free_var && (mask & 1) == 0 {
+                            return;
+                        }
+                        set.insert(Formula::exists(eq_body));
+                    };
+                    tables.par_fold_eq(
+                        1,
+                        size - 1,
+                        &HashSet::new,
+                        &wrapped,
+                        &|mut a, b| {
+                            a.extend(b);
+                            a
+                        },
+                    )
+                };
+
+                let expected = collect_seq(&full_tables);
+                assert_eq!(
+                    collect_seq(&capped_tables),
+                    expected,
+                    "seq streaming mismatch ({:?}, prune={})",
+                    mode,
+                    prune
+                );
+                assert_eq!(
+                    collect_par(&capped_tables),
+                    expected,
+                    "par streaming mismatch ({:?}, prune={})",
+                    mode,
+                    prune
+                );
+            }
         }
     }
 

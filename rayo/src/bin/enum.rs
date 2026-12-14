@@ -17,6 +17,7 @@ struct CliArgs {
     enum_config: EnumConfig,
     decider_config: DeciderConfig,
     show_holdouts: usize,
+    pretty: bool,
     threads: usize,
 }
 
@@ -178,6 +179,7 @@ fn print_usage() {
            --z3-path <PATH>      Path to Z3 binary (default: z3)\n\
            --z3-timeout <ms>     Per-formula Z3 timeout in ms (default: 500)\n\
            --show-holdouts <N>   Print up to N sample holdout formulas (default: 0)\n\
+           --pretty              Format formulas in compact math notation (y^k, y + k)\n\
            --threads <N>         Number of worker threads (default: available cores)\n\
            -h, --help            Show this help message"
     );
@@ -195,6 +197,7 @@ fn parse_args() -> CliArgs {
     let mut enum_config = EnumConfig::default();
     let mut decider_config = DeciderConfig::default();
     let mut show_holdouts: usize = 0;
+    let mut pretty = false;
     let mut threads: usize = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
@@ -245,6 +248,9 @@ fn parse_args() -> CliArgs {
                 i += 1;
                 show_holdouts = parse_usize(&args, i, "--show-holdouts");
             }
+            "--pretty" => {
+                pretty = true;
+            }
             "--threads" => {
                 i += 1;
                 threads = parse_usize(&args, i, "--threads").max(1);
@@ -287,6 +293,7 @@ fn parse_args() -> CliArgs {
         enum_config,
         decider_config,
         show_holdouts,
+        pretty,
         threads,
     }
 }
@@ -506,6 +513,14 @@ fn print_summary_table(rows: &[SizeRow]) {
     }
 }
 
+fn fmt_formula(f: &Formula, pretty: bool) -> String {
+    if pretty {
+        f.pretty()
+    } else {
+        f.to_string()
+    }
+}
+
 fn main() {
     let cli = parse_args();
     let mut rows = Vec::with_capacity(cli.sizes.len());
@@ -578,7 +593,7 @@ fn main() {
 
         let (champion_k, champion_formula) = match &stats.champion {
             Some((k, formula)) => {
-                let f_str = formula.to_string();
+                let f_str = fmt_formula(formula, cli.pretty);
                 println!("Champion (max unique k): {}", k);
                 println!("  Formula: {}", f_str);
                 (k.to_string(), f_str)
@@ -592,7 +607,7 @@ fn main() {
         let max_potential_k = if potential > 0 {
             if let Some((k, formula)) = &stats.max_witness_holdout {
                 println!("Max potential champion (unproven unique): {}", k);
-                println!("  Formula: {}", formula);
+                println!("  Formula: {}", fmt_formula(formula, cli.pretty));
                 k.to_string()
             } else {
                 "-".to_string()
@@ -614,7 +629,7 @@ fn main() {
                     if shown == 0 {
                         println!("Sample potential champions:");
                     }
-                    println!("  [k={}] {}", k, f);
+                    println!("  [k={}] {}", k, fmt_formula(f, cli.pretty));
                     shown += 1;
                     if shown >= cli.show_holdouts {
                         break;
@@ -629,7 +644,7 @@ fn main() {
         if !stats.sample_holdouts.is_empty() {
             println!("Sample holdouts (no witness, {}):", stats.sample_holdouts.len());
             for h in &stats.sample_holdouts {
-                println!("  {}", h);
+                println!("  {}", fmt_formula(h, cli.pretty));
             }
         }
 

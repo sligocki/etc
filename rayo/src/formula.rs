@@ -181,7 +181,7 @@ impl Term {
                 }
                 a.fmt_prec(f, 1)?;
                 write!(f, " + ")?;
-                b.fmt_prec(f, 2)?;
+                b.fmt_prec(f, 1)?;
                 if parent_prec > 1 {
                     write!(f, ")")?;
                 }
@@ -193,11 +193,114 @@ impl Term {
                 }
                 a.fmt_prec(f, 2)?;
                 write!(f, " * ")?;
-                b.fmt_prec(f, 3)?;
+                b.fmt_prec(f, 2)?;
                 if parent_prec > 2 {
                     write!(f, ")")?;
                 }
                 Ok(())
+            }
+        }
+    }
+    /// Format this term in compact mathematical notation:
+    /// - `S^k(0)` -> `k`
+    /// - `S^k(t)` -> `t + k`
+    /// - repeated multiplication of identical factors -> `t^k`
+    /// - `y1` -> `y` when `single_binder` is true
+    pub fn pretty(&self, single_binder: bool) -> String {
+        let mut out = String::new();
+        self.fmt_pretty(&mut out, 0, single_binder);
+        out
+    }
+
+    fn peel_succ(&self) -> (usize, &Term) {
+        let mut k = 0;
+        let mut cur = self;
+        while let Term::Succ(inner) = cur {
+            k += 1;
+            cur = inner;
+        }
+        (k, cur)
+    }
+
+    fn collect_mul_factors<'a>(&'a self, out: &mut Vec<&'a Term>) {
+        match self {
+            Term::Mul(a, b) => {
+                a.collect_mul_factors(out);
+                b.collect_mul_factors(out);
+            }
+            other => out.push(other),
+        }
+    }
+
+    fn fmt_pretty(&self, out: &mut String, parent_prec: u8, single_binder: bool) {
+        // Precedence: Add = 1, Mul = 2, Pow = 3, Atom = 4
+        match self {
+            Term::Zero => out.push('0'),
+            Term::Var(0) => out.push('x'),
+            Term::Var(1) if single_binder => out.push('y'),
+            Term::Var(v) => out.push_str(&format!("y{}", v)),
+            Term::Succ(_) => {
+                let (k, base) = self.peel_succ();
+                if *base == Term::Zero {
+                    out.push_str(&k.to_string());
+                } else {
+                    if parent_prec > 1 {
+                        out.push('(');
+                    }
+                    base.fmt_pretty(out, 1, single_binder);
+                    out.push_str(&format!(" + {}", k));
+                    if parent_prec > 1 {
+                        out.push(')');
+                    }
+                }
+            }
+            Term::Add(a, b) => {
+                if parent_prec > 1 {
+                    out.push('(');
+                }
+                a.fmt_pretty(out, 1, single_binder);
+                out.push_str(" + ");
+                b.fmt_pretty(out, 1, single_binder);
+                if parent_prec > 1 {
+                    out.push(')');
+                }
+            }
+            Term::Mul(_, _) => {
+                let mut factors = Vec::new();
+                self.collect_mul_factors(&mut factors);
+
+                // Group consecutive identical factors into (factor, exponent)
+                let mut grouped: Vec<(&Term, usize)> = Vec::new();
+                for fac in factors {
+                    if let Some((last, exp)) = grouped.last_mut() {
+                        if *last == fac {
+                            *exp += 1;
+                            continue;
+                        }
+                    }
+                    grouped.push((fac, 1));
+                }
+
+                let is_single_pow = grouped.len() == 1 && grouped[0].1 > 1;
+                let my_prec = if is_single_pow { 3 } else { 2 };
+                if parent_prec > my_prec {
+                    out.push('(');
+                }
+                for (i, (fac, exp)) in grouped.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" * ");
+                    }
+                    if *exp == 1 {
+                        fac.fmt_pretty(out, 2, single_binder);
+                    } else {
+                        fac.fmt_pretty(out, 4, single_binder);
+                        out.push('^');
+                        out.push_str(&exp.to_string());
+                    }
+                }
+                if parent_prec > my_prec {
+                    out.push(')');
+                }
             }
         }
     }
@@ -330,7 +433,7 @@ impl Formula {
                 }
                 a.fmt_at(f, depth, false)?;
                 write!(f, " ∧ ")?;
-                b.fmt_at(f, depth, true)?;
+                b.fmt_at(f, depth, false)?;
                 if parens_if_and {
                     write!(f, ")")?;
                 }
@@ -356,6 +459,79 @@ impl Formula {
                     write!(f, ")")?;
                 }
                 Ok(())
+            }
+        }
+    }
+    /// Maximum binder depth occurring inside this formula.
+    fn max_binder_depth(&self, depth: u8) -> u8 {
+        match self {
+            Formula::Eq(_, _) => depth,
+            Formula::Not(inner) => inner.max_binder_depth(depth),
+            Formula::And(a, b) => a.max_binder_depth(depth).max(b.max_binder_depth(depth)),
+            Formula::Exists(body) => body.max_binder_depth(depth + 1),
+        }
+    }
+
+    /// Format this formula in compact mathematical notation (e.g. `∃y. x * (y + 4) = y^3 * (y^4 + 1) + 1`).
+    pub fn pretty(&self) -> String {
+        let single_binder = self.max_binder_depth(0) <= 1;
+        let mut out = String::new();
+        self.fmt_pretty_at(&mut out, 0, false, single_binder);
+        out
+    }
+
+    fn fmt_pretty_at(&self, out: &mut String, depth: u8, parens_if_and: bool, single_binder: bool) {
+        match self {
+            Formula::Eq(a, b) => {
+                out.push_str(&a.pretty(single_binder));
+                out.push_str(" = ");
+                out.push_str(&b.pretty(single_binder));
+            }
+            Formula::Not(inner) => match inner.as_ref() {
+                Formula::Not(_) => {
+                    out.push('¬');
+                    inner.fmt_pretty_at(out, depth, true, single_binder);
+                }
+                _ => {
+                    out.push_str("¬(");
+                    inner.fmt_pretty_at(out, depth, false, single_binder);
+                    out.push(')');
+                }
+            },
+            Formula::And(a, b) => {
+                if parens_if_and {
+                    out.push('(');
+                }
+                a.fmt_pretty_at(out, depth, false, single_binder);
+                out.push_str(" ∧ ");
+                b.fmt_pretty_at(out, depth, false, single_binder);
+                if parens_if_and {
+                    out.push(')');
+                }
+            }
+            Formula::Exists(body) => {
+                let bound_level = depth + 1;
+                if parens_if_and {
+                    out.push('(');
+                }
+                if single_binder && bound_level == 1 {
+                    out.push_str("∃y. ");
+                } else {
+                    out.push_str(&format!("∃y{}. ", bound_level));
+                }
+                match body.as_ref() {
+                    Formula::And(_, _) => {
+                        out.push('(');
+                        body.fmt_pretty_at(out, bound_level, false, single_binder);
+                        out.push(')');
+                    }
+                    _ => {
+                        body.fmt_pretty_at(out, bound_level, false, single_binder);
+                    }
+                }
+                if parens_if_and {
+                    out.push(')');
+                }
             }
         }
     }
@@ -430,6 +606,35 @@ mod tests {
             Formula::not(Formula::eq(Term::var(1), Term::zero())),
         ));
         assert_eq!(format!("{}", f), "∃y1. (x = y1 * y1 ∧ ¬(y1 = 0))");
+        assert_eq!(f.pretty(), "∃y. (x = y^2 ∧ ¬(y = 0))");
+
+        // Associativity parens omitted for * and +, kept when * wraps +
+        let y = Term::var(1);
+        let y3 = Term::mul(y.clone(), Term::mul(y.clone(), y.clone()));
+        assert_eq!(format!("{}", y3), "y1 * y1 * y1");
+        assert_eq!(y3.pretty(true), "y^3");
+
+        let n24 = Formula::exists(Formula::eq(
+            Term::mul(Term::var(0), Term::succ(Term::succ(Term::succ(Term::succ(y.clone()))))),
+            Term::succ(Term::mul(
+                y.clone(),
+                Term::mul(
+                    y.clone(),
+                    Term::mul(
+                        y.clone(),
+                        Term::succ(Term::mul(
+                            y.clone(),
+                            Term::mul(y.clone(), Term::mul(y.clone(), y.clone())),
+                        )),
+                    ),
+                ),
+            )),
+        ));
+        assert_eq!(
+            format!("{}", n24),
+            "∃y1. x * SSSSy1 = S(y1 * y1 * y1 * S(y1 * y1 * y1 * y1))"
+        );
+        assert_eq!(n24.pretty(), "∃y. x * (y + 4) = y^3 * (y^4 + 1) + 1");
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::process;
 use std::thread;
 use std::time::Instant;
 
+use num_bigint::BigUint;
+
 use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
 use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig, EnumMode};
 use rayo::formula::Formula;
@@ -35,11 +37,11 @@ struct Stats {
     /// Holdouts where a single witness `k` was found, counted by `k`.
     /// Partitioned into Dominated (`k < champ`) vs Potential Champions (`k >= champ`)
     /// once the size's champion is known.
-    witness_counts: BTreeMap<u128, u64>,
-    champion: Option<(u128, Formula)>,
-    max_witness_holdout: Option<(u128, Formula)>,
+    witness_counts: BTreeMap<BigUint, u64>,
+    champion: Option<(BigUint, Formula)>,
+    max_witness_holdout: Option<(BigUint, Formula)>,
     sample_holdouts: Vec<Formula>,
-    sample_witness_holdouts: BTreeMap<u128, Vec<Formula>>,
+    sample_witness_holdouts: BTreeMap<BigUint, Vec<Formula>>,
 }
 
 impl Stats {
@@ -72,13 +74,13 @@ impl Stats {
                 NotUniqueReason::SmtNotUnique => self.not_unique_smt += 1,
             },
             Decision::HoldoutWithWitness(k) => {
-                *self.witness_counts.entry(k).or_insert(0) += 1;
+                *self.witness_counts.entry(k.clone()).or_insert(0) += 1;
                 let is_better = match &self.max_witness_holdout {
                     None => true,
                     Some((best_k, _)) => k > *best_k,
                 };
                 if is_better {
-                    self.max_witness_holdout = Some((k, f.clone()));
+                    self.max_witness_holdout = Some((k.clone(), f.clone()));
                 }
                 if max_sample_holdouts > 0 {
                     let bucket = self.sample_witness_holdouts.entry(k).or_default();
@@ -150,8 +152,8 @@ impl Stats {
     fn split_witness_holdouts(&self) -> (u64, u64) {
         let mut dominated = 0u64;
         let mut potential = 0u64;
-        let champ_k = self.champion.as_ref().map(|(k, _)| *k);
-        for (&k, &count) in &self.witness_counts {
+        let champ_k = self.champion.as_ref().map(|(k, _)| k);
+        for (k, &count) in &self.witness_counts {
             match champ_k {
                 Some(c) if k < c => dominated += count,
                 _ => potential += count,
@@ -617,9 +619,9 @@ fn main() {
         };
 
         if cli.show_holdouts > 0 && potential > 0 {
-            let champ_val = stats.champion.as_ref().map(|(k, _)| *k);
+            let champ_val = stats.champion.as_ref().map(|(k, _)| k);
             let mut shown = 0usize;
-            for (&k, list) in stats.sample_witness_holdouts.iter().rev() {
+            for (k, list) in stats.sample_witness_holdouts.iter().rev() {
                 if let Some(c) = champ_val {
                     if k < c {
                         break;

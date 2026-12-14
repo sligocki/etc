@@ -6,6 +6,8 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use num_bigint::BigUint;
+
 use crate::decider::{Decision, NotUniqueReason};
 use crate::formula::{Formula, Term};
 
@@ -76,7 +78,7 @@ fn formula_to_smt(f: &Formula, depth: u8, out: &mut String) {
 
 enum SmtResult {
     Unsat,
-    Sat(Option<u128>),
+    Sat(Option<BigUint>),
     Unknown,
 }
 
@@ -123,13 +125,13 @@ fn run_z3_query(z3_path: &str, script: &str) -> SmtResult {
 }
 
 /// Parse `((x 42))` from Z3's `(get-value (x))` output.
-fn parse_x_value(s: &str) -> Option<u128> {
+fn parse_x_value(s: &str) -> Option<BigUint> {
     let cleaned = s.replace(['(', ')'], " ");
     let mut tokens = cleaned.split_whitespace();
     while let Some(tok) = tokens.next() {
         if tok == "x" {
             let val_tok = tokens.next()?;
-            return val_tok.parse::<u128>().ok();
+            return val_tok.parse::<BigUint>().ok();
         }
     }
     None
@@ -170,7 +172,13 @@ pub fn decide_with_z3(formula: &Formula, z3_path: &str, timeout_ms: u64) -> Deci
     match run_z3_query(z3_path, &script2) {
         SmtResult::Unsat => Decision::Unique(k1),
         SmtResult::Sat(Some(k2)) if k2 != k1 => {
-            Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2))
+            let u1 = u128::try_from(&k1).unwrap_or(u128::MAX);
+            let u2 = u128::try_from(&k2).unwrap_or(u128::MAX);
+            if u1 != u2 {
+                Decision::NotUnique(NotUniqueReason::MultipleSolutions(u1, u2))
+            } else {
+                Decision::NotUnique(NotUniqueReason::SmtNotUnique)
+            }
         }
         SmtResult::Sat(_) => Decision::NotUnique(NotUniqueReason::SmtNotUnique),
         SmtResult::Unknown => Decision::HoldoutWithWitness(k1),
@@ -201,7 +209,10 @@ mod tests {
             Formula::eq(Term::var(1), Term::numeral(2)),
             Formula::eq(Term::var(0), Term::mul(Term::var(1), Term::var(1))),
         ));
-        assert_eq!(decide_with_z3(&f_unique, "z3", 1000), Decision::Unique(4));
+        assert_eq!(
+            decide_with_z3(&f_unique, "z3", 1000),
+            Decision::Unique(BigUint::from(4u32))
+        );
 
         // ∃y1. (x = y1 + y1) -> MultipleSolutions
         let f_even = Formula::exists(Formula::eq(

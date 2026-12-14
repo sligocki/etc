@@ -12,5 +12,12 @@ path = "src/lib.rs"
 name = "enum"
 path = "src/bin/enum.rs"
 
+[[bin]]
+name = "poly_search"
+path = "src/bin/poly_search.rs"
+
 [dependencies]
 rayon = "1.10"
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"

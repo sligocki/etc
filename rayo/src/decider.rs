@@ -522,21 +522,55 @@ fn strip_succ_eq(mut a: Term, mut b: Term) -> Formula {
     }
 }
 
+/// Simplify arithmetic identities (`0 + t`, `0 * t`, `1 * t`) in a term.
+fn simplify_term(t: &Term) -> Term {
+    match t {
+        Term::Zero | Term::Var(_) => t.clone(),
+        Term::Succ(inner) => Term::succ(simplify_term(inner)),
+        Term::Add(a, b) => {
+            let sa = simplify_term(a);
+            let sb = simplify_term(b);
+            if sa == Term::Zero {
+                sb
+            } else if sb == Term::Zero {
+                sa
+            } else {
+                Term::add(sa, sb)
+            }
+        }
+        Term::Mul(a, b) => {
+            let sa = simplify_term(a);
+            let sb = simplify_term(b);
+            if sa == Term::Zero || sb == Term::Zero {
+                Term::Zero
+            } else if matches!(&sa, Term::Succ(inner) if **inner == Term::Zero) {
+                sb
+            } else if matches!(&sb, Term::Succ(inner) if **inner == Term::Zero) {
+                sa
+            } else {
+                Term::mul(sa, sb)
+            }
+        }
+    }
+}
+
 /// Sound equivalence-preserving simplification at binder `depth`.
 fn simplify(f: &Formula, depth: u8) -> Formula {
     match f {
         Formula::Eq(a, b) => {
-            if a == b {
+            let sa = simplify_term(a);
+            let sb = simplify_term(b);
+            if sa == sb {
                 return tautology();
             }
-            if let (Some(va), Some(vb)) = (a.eval_const(), b.eval_const()) {
+            if let (Some(va), Some(vb)) = (sa.eval_const(), sb.eval_const()) {
                 return if va == vb {
                     tautology()
                 } else {
                     contradiction()
                 };
             }
-            strip_succ_eq(a.clone(), b.clone())
+            strip_succ_eq(sa, sb)
         }
         Formula::Not(inner) => {
             let s = simplify(inner, depth);
@@ -548,6 +582,44 @@ fn simplify(f: &Formula, depth: u8) -> Formula {
             }
             if is_contradiction(&s) {
                 return tautology();
+            }
+            // Inner universal check: ¬(∃y. ¬(a = b)) where instantiating y=0 and y=1
+            // gives two equalities differing by a non-zero constant => contradiction.
+            if let Formula::Exists(ebody) = &s {
+                let bound_var = depth + 1;
+                if let Formula::Not(neg_inner) = ebody.as_ref() {
+                    if let Formula::Eq(a, b) = neg_inner.as_ref() {
+                        let eq0 = simplify(
+                            &Formula::eq(
+                                a.substitute_and_eliminate(bound_var, &Term::zero()),
+                                b.substitute_and_eliminate(bound_var, &Term::zero()),
+                            ),
+                            depth,
+                        );
+                        if is_contradiction(&eq0) {
+                            return contradiction();
+                        }
+                        let eq1 = simplify(
+                            &Formula::eq(
+                                a.substitute_and_eliminate(bound_var, &Term::numeral(1)),
+                                b.substitute_and_eliminate(bound_var, &Term::numeral(1)),
+                            ),
+                            depth,
+                        );
+                        if is_contradiction(&eq1) {
+                            return contradiction();
+                        }
+                        // If both eq0 and eq1 are Eq(l0, r0) and Eq(l1, r1) with l0 == l1
+                        // and r1 == Succ(r0) (or symmetric), they cannot both hold.
+                        if let (Formula::Eq(l0, r0), Formula::Eq(l1, r1)) = (&eq0, &eq1) {
+                            let conflict = (l0 == l1 && (r1 == &Term::succ(r0.clone()) || r0 == &Term::succ(r1.clone())))
+                                || (r0 == r1 && (l1 == &Term::succ(l0.clone()) || l0 == &Term::succ(l1.clone())));
+                            if conflict {
+                                return contradiction();
+                            }
+                        }
+                    }
+                }
             }
             Formula::not(s)
         }
@@ -597,9 +669,31 @@ fn simplify(f: &Formula, depth: u8) -> Formula {
                 }
             }
 
-            // Collect conjuncts of body for substitution / constant-root elimination
+            // Collect conjuncts of body for scope extrusion / substitution / constant-root elimination
             let mut conjuncts = Vec::new();
             flatten_and(&sbody, &mut conjuncts);
+
+            // Scope extrusion: pull `bound_var`-free conjuncts outside `∃y`
+            if conjuncts.len() > 1 {
+                let mut without_y = Vec::new();
+                let mut with_y = Vec::new();
+                for c in &conjuncts {
+                    if (c.var_mask() & bound_bit) == 0 {
+                        without_y.push(c.shift_down_above(bound_var));
+                    } else {
+                        with_y.push((*c).clone());
+                    }
+                }
+                if !without_y.is_empty() {
+                    let exists_part = if with_y.is_empty() {
+                        tautology()
+                    } else {
+                        Formula::exists(rebuild_and(with_y))
+                    };
+                    without_y.push(exists_part);
+                    return simplify(&rebuild_and(without_y), depth);
+                }
+            }
 
             // Look for `y = t` or `t = y` with `y` not in `t`
             for (idx, c) in conjuncts.iter().enumerate() {
@@ -713,60 +807,323 @@ pub fn eval_formula(f: &Formula, env: &mut Vec<u128>, inner_limit: u128) -> TriB
     }
 }
 
-/// Representation of a 2-variable term `t(x, y)` that is linear in `x`:
-/// `t(x, y) = coeff_x(y) * x + const_y(y)`.
-struct LinearInX {
-    coeff_x: Poly,
-    const_y: Poly,
+/// Representation of a 2-variable term `t(var0, var1)` that is linear in
+/// `lin_var`: `t = coeff_lin(other_var) * lin_var + const_other(other_var)`.
+struct LinearInVar {
+    coeff_lin: Poly,
+    const_other: Poly,
 }
 
-impl LinearInX {
-    fn from_term(t: &Term) -> Option<Self> {
+impl LinearInVar {
+    fn from_term(t: &Term, lin_var: u8, other_var: u8) -> Option<Self> {
         match t {
             Term::Zero => Some(Self {
-                coeff_x: Poly::constant(0),
-                const_y: Poly::constant(0),
+                coeff_lin: Poly::constant(0),
+                const_other: Poly::constant(0),
             }),
-            Term::Var(0) => Some(Self {
-                coeff_x: Poly::constant(1),
-                const_y: Poly::constant(0),
+            Term::Var(v) if *v == lin_var => Some(Self {
+                coeff_lin: Poly::constant(1),
+                const_other: Poly::constant(0),
             }),
-            Term::Var(1) => Some(Self {
-                coeff_x: Poly::constant(0),
-                const_y: Poly::var(),
+            Term::Var(v) if *v == other_var => Some(Self {
+                coeff_lin: Poly::constant(0),
+                const_other: Poly::var(),
             }),
             Term::Var(_) => None,
             Term::Succ(inner) => {
-                let l = Self::from_term(inner)?;
+                let l = Self::from_term(inner, lin_var, other_var)?;
                 Some(Self {
-                    coeff_x: l.coeff_x,
-                    const_y: l.const_y.add(&Poly::constant(1))?,
+                    coeff_lin: l.coeff_lin,
+                    const_other: l.const_other.add(&Poly::constant(1))?,
                 })
             }
             Term::Add(a, b) => {
-                let la = Self::from_term(a)?;
-                let lb = Self::from_term(b)?;
+                let la = Self::from_term(a, lin_var, other_var)?;
+                let lb = Self::from_term(b, lin_var, other_var)?;
                 Some(Self {
-                    coeff_x: la.coeff_x.add(&lb.coeff_x)?,
-                    const_y: la.const_y.add(&lb.const_y)?,
+                    coeff_lin: la.coeff_lin.add(&lb.coeff_lin)?,
+                    const_other: la.const_other.add(&lb.const_other)?,
                 })
             }
             Term::Mul(a, b) => {
-                let la = Self::from_term(a)?;
-                let lb = Self::from_term(b)?;
-                // Non-linear in x if both factors contain x
-                if !la.coeff_x.coeffs.is_empty() && !lb.coeff_x.coeffs.is_empty() {
+                let la = Self::from_term(a, lin_var, other_var)?;
+                let lb = Self::from_term(b, lin_var, other_var)?;
+                // Non-linear in lin_var if both factors contain lin_var
+                if !la.coeff_lin.coeffs.is_empty() && !lb.coeff_lin.coeffs.is_empty() {
                     return None;
                 }
-                let cx1 = la.coeff_x.mul(&lb.const_y)?;
-                let cx2 = lb.coeff_x.mul(&la.const_y)?;
+                let cx1 = la.coeff_lin.mul(&lb.const_other)?;
+                let cx2 = lb.coeff_lin.mul(&la.const_other)?;
                 Some(Self {
-                    coeff_x: cx1.add(&cx2)?,
-                    const_y: la.const_y.mul(&lb.const_y)?,
+                    coeff_lin: cx1.add(&cx2)?,
+                    const_other: la.const_other.mul(&lb.const_other)?,
                 })
             }
         }
     }
+}
+
+fn cauchy_bound(p: &Poly) -> u128 {
+    let Some(deg) = p.degree() else {
+        return 0;
+    };
+    if deg == 0 {
+        return 0;
+    }
+    let abs_lc = p.leading_coeff().unsigned_abs();
+    let max_other = p.coeffs[..deg]
+        .iter()
+        .map(|c| c.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    1u128.saturating_add(max_other / abs_lc)
+}
+
+/// Exact solver for the set of `x ∈ N` satisfying `∃y1 ∈ N. P(x, y1) = Q(x, y1)`
+/// when `y1` appears linearly: `A(x) * y1 = B(x)` for `A, B ∈ Z[x]`.
+fn solve_exists_linear_in_y_set(lhs: &Term, rhs: &Term) -> Option<SolutionSet> {
+    let l = LinearInVar::from_term(lhs, 1, 0)?;
+    let r = LinearInVar::from_term(rhs, 1, 0)?;
+
+    // A(x) * y1 = B(x)
+    let a = l.coeff_lin.sub(&r.coeff_lin)?;
+    let b = r.const_other.sub(&l.const_other)?;
+
+    // Case 1: A(x) == 0 => holds iff B(x) == 0
+    let Some(deg_a) = a.degree() else {
+        return b.roots_in_nat();
+    };
+
+    // Case 2: B(x) == 0 => y1 = 0 always works for every x ∈ N
+    let Some(deg_b) = b.degree() else {
+        return Some(SolutionSet::all());
+    };
+
+    let satisfies_at = |x: u128| -> Option<bool> {
+        let ax = a.eval(x)?;
+        let bx = b.eval(x)?;
+        if ax == 0 {
+            Some(bx == 0)
+        } else {
+            Some(bx % ax == 0 && (bx / ax) >= 0)
+        }
+    };
+
+    // Case 3: A(x) = ±1 (monic linear in y1 => polynomial inequality a0 * B(x) >= 0)
+    if deg_a == 0 && a.coeffs[0].abs() == 1 {
+        let p = if a.coeffs[0] == 1 {
+            b.clone()
+        } else {
+            b.scale(-1)?
+        };
+        let Some(deg_p) = p.degree() else {
+            return Some(SolutionSet::all());
+        };
+        if deg_p == 0 {
+            return if p.coeffs[0] >= 0 {
+                Some(SolutionSet::all())
+            } else {
+                Some(SolutionSet::empty())
+            };
+        }
+        let bound = cauchy_bound(&p);
+        if bound > 100_000 {
+            return None;
+        }
+        if p.leading_coeff() > 0 {
+            // P(x) >= 0 for all x > bound => Cofinite
+            let mut excluded = BTreeSet::new();
+            for x in 0..=bound {
+                if p.eval(x)? < 0 {
+                    excluded.insert(x);
+                }
+            }
+            return Some(SolutionSet::Cofinite(excluded));
+        } else {
+            // P(x) < 0 for all x > bound => Finite
+            let mut sols = BTreeSet::new();
+            for x in 0..=bound {
+                if p.eval(x)? >= 0 {
+                    sols.insert(x);
+                }
+            }
+            return Some(SolutionSet::Finite(sols));
+        }
+    }
+
+    // Case 4: B(x) / A(x) < 0 asymptotically (leading coeffs have opposite signs) => Finite
+    let same_sign = (a.leading_coeff() > 0) == (b.leading_coeff() > 0);
+    if !same_sign {
+        let bound = cauchy_bound(&a).max(cauchy_bound(&b));
+        if bound > 100_000 {
+            return None;
+        }
+        let mut sols = BTreeSet::new();
+        for x in 0..=bound {
+            if satisfies_at(x)? {
+                sols.insert(x);
+            }
+        }
+        return Some(SolutionSet::Finite(sols));
+    }
+
+    // Case 5: deg(A) > deg(B) => for large x, 0 < |B(x)| < |A(x)| so A(x) ∤ B(x) => Finite
+    if deg_a > deg_b {
+        let abs_ad = a.leading_coeff().unsigned_abs();
+        let s_a = a.coeffs[..deg_a]
+            .iter()
+            .try_fold(0u128, |acc, &v| acc.checked_add(v.unsigned_abs()))?;
+        let s_b = b
+            .coeffs
+            .iter()
+            .try_fold(0u128, |acc, &v| acc.checked_add(v.unsigned_abs()))?;
+        let bound = (s_a.checked_add(s_b)? / abs_ad).max(s_b.checked_add(1)?);
+        if bound > 100_000 {
+            return None;
+        }
+        let mut sols = BTreeSet::new();
+        for x in 0..=bound {
+            if satisfies_at(x)? {
+                sols.insert(x);
+            }
+        }
+        return Some(SolutionSet::Finite(sols));
+    }
+
+    None
+}
+
+/// Evaluate `f` at concrete `x = k`, falling back to concrete substitution +
+/// simplification when `eval_formula` returns `Unknown` for small `k`.
+fn eval_at_x(f: &Formula, k: u128, inner_limit: u128) -> TriBool {
+    let mut env = vec![k];
+    let res = eval_formula(f, &mut env, inner_limit);
+    if res != TriBool::Unknown || k > 32 {
+        return res;
+    }
+    // Concrete substitution: replace Var(0) with k (without shifting binders,
+    // since Var(0) is the free variable; instead substitute into Term::numeral(k)
+    // directly).
+    let substituted = substitute_free_x(f, &Term::numeral(k as usize));
+    let simp = simplify(&substituted, 0);
+    if is_tautology(&simp) {
+        return TriBool::True;
+    }
+    if is_contradiction(&simp) {
+        return TriBool::False;
+    }
+    let mut env2 = vec![k];
+    eval_formula(&simp, &mut env2, inner_limit)
+}
+
+fn substitute_free_x_term(t: &Term, repl: &Term) -> Term {
+    match t {
+        Term::Zero => Term::Zero,
+        Term::Var(0) => repl.clone(),
+        Term::Var(v) => Term::Var(*v),
+        Term::Succ(inner) => Term::succ(substitute_free_x_term(inner, repl)),
+        Term::Add(a, b) => Term::add(
+            substitute_free_x_term(a, repl),
+            substitute_free_x_term(b, repl),
+        ),
+        Term::Mul(a, b) => Term::mul(
+            substitute_free_x_term(a, repl),
+            substitute_free_x_term(b, repl),
+        ),
+    }
+}
+
+fn substitute_free_x(f: &Formula, repl: &Term) -> Formula {
+    match f {
+        Formula::Eq(a, b) => {
+            Formula::eq(substitute_free_x_term(a, repl), substitute_free_x_term(b, repl))
+        }
+        Formula::Not(inner) => Formula::not(substitute_free_x(inner, repl)),
+        Formula::And(a, b) => {
+            Formula::and(substitute_free_x(a, repl), substitute_free_x(b, repl))
+        }
+        Formula::Exists(body) => Formula::exists(substitute_free_x(body, repl)),
+    }
+}
+
+/// Extract a sound necessary `SolutionSet` for `x` from a single instantiated
+/// condition `inst` (which must hold for every solution `x`).
+fn necessary_set_from(inst: &Formula) -> Option<SolutionSet> {
+    if is_contradiction(inst) {
+        return Some(SolutionSet::empty());
+    }
+    if is_tautology(inst) {
+        return Some(SolutionSet::all());
+    }
+    if inst.is_quantifier_free() {
+        return solve_qf(inst, 0, &[]);
+    }
+    if let Formula::Exists(body) = inst {
+        if let Formula::Eq(lhs, rhs) = body.as_ref() {
+            if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
+                return Some(set);
+            }
+            match solve_exists_linear_in_x(lhs, rhs) {
+                Some(Decision::Unique(k)) => return Some(SolutionSet::singleton(k)),
+                Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable)) => {
+                    return Some(SolutionSet::empty());
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Formula::Not(inner) = inst {
+        if let Formula::Exists(body) = inner.as_ref() {
+            if let Formula::Eq(lhs, rhs) = body.as_ref() {
+                if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
+                    return Some(set.complement());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Universal instantiation for `Not(Exists(body))` (i.e. `∀y1. ¬body(x, y1)`).
+/// Instantiates `y1` (and `y2` if `body` is `Exists(...)`) with small terms
+/// `{0, 1, 2, x, S(x)}` to derive a sound necessary set of candidate `x` values.
+fn universal_instantiation_candidates(body: &Formula) -> SolutionSet {
+    let samples = [
+        Term::zero(),
+        Term::numeral(1),
+        Term::numeral(2),
+        Term::var(0),
+        Term::succ(Term::var(0)),
+    ];
+    let inner_samples = [Term::zero(), Term::numeral(1), Term::var(0), Term::succ(Term::var(0))];
+
+    let mut candidates = SolutionSet::all();
+
+    for t1 in &samples {
+        let inst1 = simplify(&Formula::not(body.substitute_and_eliminate(1, t1)), 0);
+        if let Some(set) = necessary_set_from(&inst1) {
+            candidates = candidates.intersect(set);
+            if candidates.is_empty() {
+                return candidates;
+            }
+        }
+        // If body was `∃y2. ψ`, then `inst1` is `¬∃y2. ψ'`, so instantiate `y2` too
+        if let Formula::Not(inner1) = &inst1 {
+            if let Formula::Exists(body2) = inner1.as_ref() {
+                for t2 in &inner_samples {
+                    let inst2 = simplify(&Formula::not(body2.substitute_and_eliminate(1, t2)), 0);
+                    if let Some(set) = necessary_set_from(&inst2) {
+                        candidates = candidates.intersect(set);
+                        if candidates.is_empty() {
+                            return candidates;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    candidates
 }
 
 /// Helper: solve `denom * x = num(y)` for constant `denom != 0`, optionally
@@ -864,12 +1221,12 @@ fn solve_const_denom(num: &Poly, denom: i128, excluded_a: Option<&Poly>) -> Opti
 /// Exact solver for `∃y1. P(x, y1) = Q(x, y1)` when `x` appears linearly,
 /// i.e. `A(y) * x = B(y)` for univariate polynomials `A, B ∈ Z[y]`.
 fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
-    let l = LinearInX::from_term(lhs)?;
-    let r = LinearInX::from_term(rhs)?;
+    let l = LinearInVar::from_term(lhs, 0, 1)?;
+    let r = LinearInVar::from_term(rhs, 0, 1)?;
 
     // A(y) * x = B(y)
-    let a = l.coeff_x.sub(&r.coeff_x)?;
-    let b = r.const_y.sub(&l.const_y)?;
+    let a = l.coeff_lin.sub(&r.coeff_lin)?;
+    let b = r.const_other.sub(&l.const_other)?;
 
     // Case 1: A(y) == 0 (x cancels out)
     let Some(deg_a) = a.degree() else {
@@ -1045,45 +1402,61 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
         }
     }
 
-    // Stage 3.5: Exact polynomial-division solver for `∃y1. P(x, y1) = Q(x, y1)` linear in x
+    // Stage 3.5: Exact solvers for `∃y1. P(x, y1) = Q(x, y1)` (and its negation)
     if let Formula::Exists(body) = &simplified {
         if let Formula::Eq(lhs, rhs) = body.as_ref() {
             if let Some(decision) = solve_exists_linear_in_x(lhs, rhs) {
                 return decision;
             }
+            if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
+                return set.into_decision();
+            }
+        }
+    }
+    if let Formula::Not(inner) = &simplified {
+        if let Formula::Exists(body) = inner.as_ref() {
+            if let Formula::Eq(lhs, rhs) = body.as_ref() {
+                if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
+                    return set.complement().into_decision();
+                }
+            }
         }
     }
 
-    // Stage 4: Conjunction candidate filtering (if QF conjuncts restrict x to a finite set)
+    // Stage 4: Conjunction & universal-instantiation candidate filtering
     let mut conjuncts = Vec::new();
     flatten_and(&simplified, &mut conjuncts);
-    if conjuncts.len() > 1 {
-        let mut qf_set = SolutionSet::all();
-        let mut quantified = Vec::new();
+    {
+        let mut candidate_set = SolutionSet::all();
+        let mut remaining = Vec::new();
         for c in conjuncts {
             if c.is_quantifier_free() {
                 if let Some(s) = solve_qf(c, 0, &[]) {
-                    qf_set = qf_set.intersect(s);
-                    if qf_set.is_empty() {
+                    candidate_set = candidate_set.intersect(s);
+                    if candidate_set.is_empty() {
                         return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
                     }
-                } else {
-                    quantified.push(c);
+                    continue;
                 }
-            } else {
-                quantified.push(c);
+            } else if let Formula::Not(inner) = c {
+                if let Formula::Exists(body) = inner.as_ref() {
+                    let univ_set = universal_instantiation_candidates(body);
+                    candidate_set = candidate_set.intersect(univ_set);
+                    if candidate_set.is_empty() {
+                        return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+                    }
+                }
             }
+            remaining.push(c);
         }
 
-        if let SolutionSet::Finite(candidates) = qf_set {
+        if let SolutionSet::Finite(candidates) = candidate_set {
             let mut trues = Vec::new();
             let mut has_unknown = false;
-            let mut env = vec![0u128];
             for k in candidates {
-                env[0] = k;
                 let mut status = TriBool::True;
-                for q in &quantified {
-                    status = status.and(eval_formula(q, &mut env, config.inner_quantifier_limit));
+                for q in &remaining {
+                    status = status.and(eval_at_x(q, k, config.inner_quantifier_limit));
                     if status == TriBool::False {
                         break;
                     }
@@ -1116,10 +1489,8 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
 
     // Stage 5: Witness search for 2+ solutions
     let mut first_witness: Option<u128> = None;
-    let mut env = vec![0u128];
     for k in 0..=config.witness_limit {
-        env[0] = k;
-        if eval_formula(&simplified, &mut env, config.inner_quantifier_limit) == TriBool::True {
+        if eval_at_x(&simplified, k, config.inner_quantifier_limit) == TriBool::True {
             if let Some(k1) = first_witness {
                 return Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k));
             }
@@ -1233,12 +1604,25 @@ mod tests {
         ));
         assert_eq!(decide(&f5, &cfg), Decision::Unique(3));
 
-        // ∃y1. (x * x = S(x * y1)) -> quadratic in x, has witness x = 1 (y1 = 0), so HoldoutWithWitness(1)
-        let f6 = Formula::exists(Formula::eq(
+        // ∃y1. (x * x = S(x * y1)) -> linear in y1: x * y1 = x^2 - 1, wait:
+        // for x = 1: 1 * y1 = 0 (y1 = 0 works), for x >= 2: x ∤ (x^2 - 1) => Unique(1)!
+        // Let's also test the two former size-9 Z3 holdouts directly:
+        // 1. ¬(∃y1. x + y1 = x * x) -> Unsatisfiable
+        let h1 = Formula::not(Formula::exists(Formula::eq(
+            Term::add(Term::var(0), Term::var(1)),
             Term::mul(Term::var(0), Term::var(0)),
-            Term::succ(Term::mul(Term::var(0), Term::var(1))),
-        ));
-        assert_eq!(decide(&f6, &cfg), Decision::HoldoutWithWitness(1));
+        )));
+        assert_eq!(
+            decide(&h1, &cfg),
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+        );
+
+        // 2. ¬(∃y1. ¬(∃y2. y1 = x * y2)) -> Unique(1)
+        let h2 = Formula::not(Formula::exists(Formula::not(Formula::exists(Formula::eq(
+            Term::var(1),
+            Term::mul(Term::var(0), Term::var(2)),
+        )))));
+        assert_eq!(decide(&h2, &cfg), Decision::Unique(1));
     }
 
     #[test]

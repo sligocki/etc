@@ -100,14 +100,14 @@ def Term.liftAt {d : Nat} (k : Nat) : Term d → Term (d + 1)
   | .add a b => .add (a.liftAt k) (b.liftAt k)
   | .mul a b => .mul (a.liftAt k) (b.liftAt k)
 
-private def pnfInsertEnv {d : Nat} (k : Nat) (v : Nat) (env : Fin (d + 1) → Nat) : Fin (d + 2) → Nat :=
+def pnfInsertEnv {d : Nat} (k : Nat) (v : Nat) (env : Fin (d + 1) → Nat) : Fin (d + 2) → Nat :=
   fun i =>
     if h : i.val < k then
       if h' : i.val < d + 1 then env ⟨i.val, h'⟩ else v
     else if i.val = k then v
     else env ⟨i.val - 1, by omega⟩
 
-private theorem pnfInsertEnv_zero {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
+theorem pnfInsertEnv_zero {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
     pnfInsertEnv 0 v env = extendEnv v env := by
   funext ⟨idx, hidx⟩
   cases idx with

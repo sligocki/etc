@@ -215,16 +215,47 @@ theorem Term.ltTerm_sound {d : Nat} (a b : Term d) (h : a.ltTerm b = true)
     · have := ih1 h1; simp only [Term.eval]; omega
     · have := ih2 h2; simp only [Term.eval]; omega
 
-/-- Factor-gap unsat:
-    - `Sv = f1 * f2` where `f1 ≥ v + 2` or `f2 ≥ v + 2` (product is `0` or `≥ v + 2`).
-    - `Sv = v + f1 * f2` (or `f1 * f2 + v`) where `f1 ≥ 2` or `f2 ≥ 2` (product is `0` or `≥ 2`, never `1`). -/
+/-- Check if `t` is a product (possibly nested) containing a factor `≥ lo`. -/
+def Term.hasFactorGe {d : Nat} (lo : Term d) : Term d → Bool
+  | .mul f1 f2 =>
+    lo.leTerm f1 || lo.leTerm f2 || Term.hasFactorGe lo f1 || Term.hasFactorGe lo f2
+  | _ => false
+
+theorem Term.hasFactorGe_sound {d : Nat} (lo t : Term d) (h : Term.hasFactorGe lo t = true)
+    (env : Fin (d + 1) → Nat) : t.eval env = 0 ∨ lo.eval env ≤ t.eval env := by
+  induction t with
+  | zero | var _ | succ _ | add _ _ => simp [Term.hasFactorGe] at h
+  | mul f1 f2 ih1 ih2 =>
+    simp only [Term.hasFactorGe, Bool.or_eq_true] at h
+    simp only [Term.eval]
+    rcases h with ((h1 | h2) | h3) | h4
+    · have hle := Term.leTerm_sound lo f1 h1 env
+      cases f2.eval env with
+      | zero => left; simp
+      | succ k => right; exact Nat.le_trans hle (Nat.le_mul_of_pos_right _ (Nat.succ_pos k))
+    · have hle := Term.leTerm_sound lo f2 h2 env
+      cases f1.eval env with
+      | zero => left; simp
+      | succ k => right; exact Nat.le_trans hle (Nat.le_mul_of_pos_left _ (Nat.succ_pos k))
+    · rcases ih1 h3 with h0 | hle
+      · left; simp [h0]
+      · cases f2.eval env with
+        | zero => left; simp
+        | succ k => right; exact Nat.le_trans hle (Nat.le_mul_of_pos_right _ (Nat.succ_pos k))
+    · rcases ih2 h4 with h0 | hle
+      · left; simp [h0]
+      · cases f1.eval env with
+        | zero => left; simp
+        | succ k => right; exact Nat.le_trans hle (Nat.le_mul_of_pos_left _ (Nat.succ_pos k))
+
+/-- Factor-gap & parity-cancel unsat:
+    - `Sv = t` where `t` has a factor `≥ v + 2` (product is `0` or `≥ v + 2`).
+    - `Sv = v + w` (or `w + v`) where `w` has a factor `≥ 2` OR `w` is always even (`w.parity = some false`). -/
 def eqFactorGapAux {d : Nat} : Term d → Term d → Bool
-  | .succ v, .mul f1 f2 =>
-    Term.leTerm (.succ (.succ v)) f1 || Term.leTerm (.succ (.succ v)) f2
-  | .succ v, .add u (.mul f1 f2) =>
-    (u == v) && (Term.leTerm (.succ (.succ .zero)) f1 || Term.leTerm (.succ (.succ .zero)) f2)
-  | .succ v, .add (.mul f1 f2) u =>
-    (u == v) && (Term.leTerm (.succ (.succ .zero)) f1 || Term.leTerm (.succ (.succ .zero)) f2)
+  | .succ v, .mul f1 f2 => Term.hasFactorGe (.succ (.succ v)) (.mul f1 f2)
+  | .succ v, .add u w =>
+    ((u == v) && (Term.hasFactorGe (.succ (.succ .zero)) w || w.parity == some false)) ||
+    ((w == v) && (Term.hasFactorGe (.succ (.succ .zero)) u || u.parity == some false))
   | _, _ => false
 
 theorem eqFactorGapAux_sound {d : Nat} (a b : Term d) (h : eqFactorGapAux a b = true)
@@ -233,65 +264,19 @@ theorem eqFactorGapAux_sound {d : Nat} (a b : Term d) (h : eqFactorGapAux a b = 
   | succ v =>
     cases b with
     | mul f1 f2 =>
-      simp only [eqFactorGapAux, Bool.or_eq_true] at h
-      simp only [Term.eval]
-      rcases h with h1 | h2
-      · have := Term.leTerm_sound (.succ (.succ v)) f1 h1 env
-        simp only [Term.eval] at this
-        cases h0 : f2.eval env with
-        | zero => simp
-        | succ k => have : (f1.eval env) * (k + 1) ≥ f1.eval env := Nat.le_mul_of_pos_right _ (Nat.succ_pos k); omega
-      · have := Term.leTerm_sound (.succ (.succ v)) f2 h2 env
-        simp only [Term.eval] at this
-        cases h0 : f1.eval env with
-        | zero => simp
-        | succ k => have : (k + 1) * (f2.eval env) ≥ f2.eval env := Nat.le_mul_of_pos_left _ (Nat.succ_pos k); omega
+      have := Term.hasFactorGe_sound (.succ (.succ v)) (.mul f1 f2) h env
+      simp only [Term.eval] at this ⊢; omega
     | add u w =>
-      cases w with
-      | mul f1 f2 =>
-        cases u with
-        | mul g1 g2 =>
-          simp only [eqFactorGapAux, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h
-          rcases h with ⟨rfl, h1 | h2⟩
-          · have := Term.leTerm_sound (.succ (.succ .zero)) f1 h1 env
-            simp only [Term.eval] at this ⊢
-            cases f2.eval env with
-            | zero => omega
-            | succ k => have : f1.eval env * (k + 1) ≥ f1.eval env := Nat.le_mul_of_pos_right _ (Nat.succ_pos k); omega
-          · have := Term.leTerm_sound (.succ (.succ .zero)) f2 h2 env
-            simp only [Term.eval] at this ⊢
-            cases f1.eval env with
-            | zero => omega
-            | succ k => have : (k + 1) * f2.eval env ≥ f2.eval env := Nat.le_mul_of_pos_left _ (Nat.succ_pos k); omega
-        | zero | var _ | succ _ | add _ _ =>
-          simp only [eqFactorGapAux, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h
-          rcases h with ⟨rfl, h1 | h2⟩
-          · have := Term.leTerm_sound (.succ (.succ .zero)) f1 h1 env
-            simp only [Term.eval] at this ⊢
-            cases f2.eval env with
-            | zero => omega
-            | succ k => have : f1.eval env * (k + 1) ≥ f1.eval env := Nat.le_mul_of_pos_right _ (Nat.succ_pos k); omega
-          · have := Term.leTerm_sound (.succ (.succ .zero)) f2 h2 env
-            simp only [Term.eval] at this ⊢
-            cases f1.eval env with
-            | zero => omega
-            | succ k => have : (k + 1) * f2.eval env ≥ f2.eval env := Nat.le_mul_of_pos_left _ (Nat.succ_pos k); omega
-      | zero | var _ | succ _ | add _ _ =>
-        cases u with
-        | mul f1 f2 =>
-          simp only [eqFactorGapAux, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h
-          rcases h with ⟨rfl, h1 | h2⟩
-          · have := Term.leTerm_sound (.succ (.succ .zero)) f1 h1 env
-            simp only [Term.eval] at this ⊢
-            cases f2.eval env with
-            | zero => omega
-            | succ k => have : f1.eval env * (k + 1) ≥ f1.eval env := Nat.le_mul_of_pos_right _ (Nat.succ_pos k); omega
-          · have := Term.leTerm_sound (.succ (.succ .zero)) f2 h2 env
-            simp only [Term.eval] at this ⊢
-            cases f1.eval env with
-            | zero => omega
-            | succ k => have : (k + 1) * f2.eval env ≥ f2.eval env := Nat.le_mul_of_pos_left _ (Nat.succ_pos k); omega
-        | zero | var _ | succ _ | add _ _ => simp [eqFactorGapAux] at h
+      simp only [eqFactorGapAux, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+      rcases h with ⟨rfl, hfg | hpar⟩ | ⟨rfl, hfg | hpar⟩
+      · have := Term.hasFactorGe_sound (.succ (.succ .zero)) w hfg env
+        simp only [Term.eval] at this ⊢; omega
+      · have := Term.eval_parity w false hpar env
+        simp only [Term.eval] at this ⊢; simp at this; omega
+      · have := Term.hasFactorGe_sound (.succ (.succ .zero)) u hfg env
+        simp only [Term.eval] at this ⊢; omega
+      · have := Term.eval_parity u false hpar env
+        simp only [Term.eval] at this ⊢; simp at this; omega
     | zero | var _ | succ _ => simp [eqFactorGapAux] at h
   | zero | var _ | add _ _ | mul _ _ => simp [eqFactorGapAux] at h
 
@@ -552,7 +537,7 @@ def bivAsLinY (bp : BivPoly) : Option (Poly × Poly) :=
     if rest.all (fun p => p.all (· == 0)) then some (P, Q) else none
   | _ => none
 
-private theorem biv_eval_all_zero (bp : BivPoly) (h : bp.all (fun p => p.all (· == 0)) = true)
+theorem biv_eval_all_zero (bp : BivPoly) (h : bp.all (fun p => p.all (· == 0)) = true)
     (x y : Int) : bp.eval x y = 0 := by
   induction bp with
   | nil => rfl
@@ -766,19 +751,411 @@ theorem ex1LinDivUnsatAbove_sound (k : Nat) (a b : Term 1) (h : ex1LinDivUnsatAb
           have hle := linDivBound_sound (Poly.neg P) (Poly.neg Q) B hb y (x : Int) hev'
           exact allNoXAboveUpTo_sound k P Q B h2.2 y hle x hx hev.symm
 
-/-! ## 5. Combined Diophantine Decider on `EPNF` -/
+/-! ## 5. Square-Sandwich, Small Witness, and `BivPoly` Identity -/
+
+private theorem no_int_sq_between (u m : Int) (hm : 0 ≤ m)
+    (hlo : m * m < u * u) (hhi : u * u < (m + 1) * (m + 1)) : False := by
+  have h1 : (u.natAbs : Int) * (u.natAbs : Int) = u * u := by
+    rcases Int.natAbs_eq u with h | h
+    · rw [← h]
+    · have h' : (-(u.natAbs : Int)) * (-(u.natAbs : Int)) = u * u := by rw [← h]
+      rw [Int.neg_mul, Int.mul_neg, Int.neg_neg] at h'
+      exact h'
+  have h2 : (m.toNat : Int) = m := Int.toNat_of_nonneg hm
+  have hu_gt : m.toNat < u.natAbs := by
+    by_cases hlt : m.toNat < u.natAbs
+    · exact hlt
+    · have hle' : u.natAbs ≤ m.toNat := Nat.le_of_not_lt hlt
+      have hmul : u.natAbs * u.natAbs ≤ m.toNat * m.toNat := Nat.mul_le_mul hle' hle'
+      have hcast : ((u.natAbs * u.natAbs : Nat) : Int) ≤ ((m.toNat * m.toNat : Nat) : Int) :=
+        Int.ofNat_le.mpr hmul
+      rw [Int.natCast_mul, Int.natCast_mul, h1, h2] at hcast; omega
+  have hu_ge : m.toNat + 1 ≤ u.natAbs := hu_gt
+  have hmul : (m.toNat + 1) * (m.toNat + 1) ≤ u.natAbs * u.natAbs := Nat.mul_le_mul hu_ge hu_ge
+  have hcast : (((m.toNat + 1) * (m.toNat + 1) : Nat) : Int) ≤ ((u.natAbs * u.natAbs : Nat) : Int) :=
+    Int.ofNat_le.mpr hmul
+  rw [Int.natCast_mul, Int.natCast_add, Int.natCast_mul, h1, h2] at hcast
+  simp only [Int.natCast_one] at hcast; omega
+
+/-- Check if `D(v)` is strictly sandwiched between `(2*v + b)²` and `(2*v + b + 1)²` for all `v ≥ lo`. -/
+private def polySqSandwichAt (lo : Nat) (D : Poly) (b : Int) : Bool :=
+  let m : Poly := [b, 2]
+  let m1 : Poly := [b + 1, 2]
+  let loDiff := Poly.sub D (Poly.mul m m)
+  let hiDiff := Poly.sub (Poly.mul m1 m1) D
+  (2 * (lo : Int) + b ≥ 0) &&
+  (loDiff.shiftBy lo).isStrictlyPosNat &&
+  (hiDiff.shiftBy lo).isStrictlyPosNat
+
+private theorem polySqSandwichAt_sound (lo : Nat) (D : Poly) (b : Int)
+    (h : polySqSandwichAt lo D b = true) (v : Nat) (hv : v ≥ lo) (u : Int)
+    (hu : u * u = D.eval (v : Int)) : False := by
+  unfold polySqSandwichAt at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  have h1 := Poly.eval_pos_of_isStrictlyPosNat _ h.1.2 (v - lo)
+  have h2 := Poly.eval_pos_of_isStrictlyPosNat _ h.2 (v - lo)
+  rw [Poly.eval_shiftBy, Poly.eval_sub, Poly.eval_mul] at h1 h2
+  have hcast : ((v - lo : Nat) : Int) + (lo : Int) = (v : Int) := by omega
+  rw [hcast] at h1 h2
+  have hm : Poly.eval [b, 2] (v : Int) = 2 * (v : Int) + b := by simp [Poly.eval]; rw [Int.mul_comm]; omega
+  have hm1 : Poly.eval [b + 1, 2] (v : Int) = (2 * (v : Int) + b) + 1 := by simp [Poly.eval]; rw [Int.mul_comm]; omega
+  rw [hm] at h1; rw [hm1] at h2
+  exact no_int_sq_between u (2 * (v : Int) + b) (by omega) (by omega) (by omega)
+
+/-- Check if `P(v) + c1 * w + c2 * w² = 0` (`c2 = ±1`, `c1` constant) has no solution for `v ≥ lo`
+    by completing the square: `(2*w + c1/c2)² = c1² - 4*c2*P(v)` sandwiched between consecutive squares. -/
+private def quadSqSandwich (lo : Nat) (bp : BivPoly) : Bool :=
+  match bp with
+  | [P, [c1], [c2]] =>
+    if c2 == 1 || c2 == -1 then
+      let D := Poly.sub [c1 * c1] (Poly.mul [4 * c2] P)
+      ([-2, -1, 0, 1, 2, 3, 4, 5, 6] : List Int).any (polySqSandwichAt lo D)
+    else false
+  | _ => false
+
+private theorem quadSqSandwich_sound (lo : Nat) (bp : BivPoly)
+    (h : quadSqSandwich lo bp = true) (v : Nat) (hv : v ≥ lo) (w : Int)
+    (heq : bp.eval (v : Int) w = 0) : False := by
+  unfold quadSqSandwich at h
+  match bp with
+  | [P, [c1], [c2]] =>
+    simp only [Bool.or_eq_true, beq_iff_eq] at h
+    split at h
+    · rename_i hc2
+      simp only [List.any_eq_true] at h
+      rcases h with ⟨b, _, hb⟩
+      have hEval : P.eval (v : Int) + c1 * w + c2 * w * w = 0 := by
+        simp only [BivPoly.eval, Poly.eval] at heq
+        have : P.eval (v : Int) + w * (c1 + (v : Int) * 0 + w * (c2 + (v : Int) * 0 + w * 0)) =
+               P.eval (v : Int) + c1 * w + c2 * w * w := by
+          simp [Int.mul_add, Int.mul_comm]; omega
+        omega
+      have hD : (Poly.sub [c1 * c1] (Poly.mul [4 * c2] P)).eval (v : Int) =
+          (2 * c2 * w + c1) * (2 * c2 * w + c1) := by
+        rw [Poly.eval_sub, Poly.eval_mul]
+        simp only [Poly.eval]
+        rcases hc2 with rfl | rfl
+        · have hsq : (2 * 1 * w + c1) * (2 * 1 * w + c1) = 4 * (w * w) + 4 * (c1 * w) + c1 * c1 := by
+            have h1 : (2 * 1 * w + c1) * (2 * 1 * w + c1) = (2 * w) * (2 * w) + (2 * w) * c1 + c1 * (2 * w) + c1 * c1 := by
+              simp [Int.mul_add, Int.add_mul]; omega
+            have h2 : (2 * w) * (2 * w) = 4 * (w * w) := by
+              have : (2 : Int) * 2 = 4 := rfl
+              calc (2 * w) * (2 * w) = (2 * 2) * (w * w) := by simp [Int.mul_assoc, Int.mul_left_comm, Int.mul_comm]
+              _ = 4 * (w * w) := by rw [this]
+            have h3 : (2 * w) * c1 + c1 * (2 * w) = 4 * (c1 * w) := by
+              have : (2 : Int) + 2 = 4 := rfl
+              calc (2 * w) * c1 + c1 * (2 * w) = 2 * (c1 * w) + 2 * (c1 * w) := by simp [Int.mul_assoc, Int.mul_left_comm, Int.mul_comm]
+              _ = (2 + 2) * (c1 * w) := by rw [Int.add_mul]
+              _ = 4 * (c1 * w) := by rw [this]
+            omega
+          have hP : 4 * P.eval (v : Int) = -(4 * (c1 * w) + 4 * (w * w)) := by
+            have : P.eval (v : Int) = -(c1 * w + w * w) := by
+              have : 1 * w * w = w * w := by simp
+              omega
+            rw [this, Int.mul_neg, Int.mul_add]
+          simp only [Int.mul_zero, Int.add_zero]
+          have : 4 * 1 * P.eval (v : Int) = 4 * P.eval (v : Int) := by simp
+          omega
+        · have hsq : (2 * (-1) * w + c1) * (2 * (-1) * w + c1) = 4 * (w * w) - 4 * (c1 * w) + c1 * c1 := by
+            have h1 : (2 * (-1) * w + c1) * (2 * (-1) * w + c1) = (-2 * w) * (-2 * w) + (-2 * w) * c1 + c1 * (-2 * w) + c1 * c1 := by
+              have : (2 : Int) * (-1) = -2 := rfl
+              rw [this]; simp [Int.mul_add, Int.add_mul]; omega
+            have h2 : (-2 * w) * (-2 * w) = 4 * (w * w) := by
+              have : (-2 : Int) * (-2) = 4 := rfl
+              calc (-2 * w) * (-2 * w) = ((-2) * (-2)) * (w * w) := by simp [Int.mul_assoc, Int.mul_left_comm, Int.mul_comm]
+              _ = 4 * (w * w) := by rw [this]
+            have h3 : (-2 * w) * c1 + c1 * (-2 * w) = -(4 * (c1 * w)) := by
+              have : (-2 : Int) + (-2) = -4 := rfl
+              calc (-2 * w) * c1 + c1 * (-2 * w) = (-2) * (c1 * w) + (-2) * (c1 * w) := by simp [Int.mul_assoc, Int.mul_left_comm, Int.mul_comm]
+              _ = ((-2) + (-2)) * (c1 * w) := by rw [Int.add_mul]
+              _ = (-4) * (c1 * w) := by rw [this]
+              _ = -(4 * (c1 * w)) := by simp [Int.neg_mul]
+            omega
+          have hP : 4 * (-1) * P.eval (v : Int) = 4 * (c1 * w) - 4 * (w * w) := by
+            have : P.eval (v : Int) = w * w - c1 * w := by
+              have : (-1) * w * w = -(w * w) := by simp [Int.neg_mul]
+              omega
+            rw [this]
+            have h4 : (4 : Int) * (-1) = -4 := rfl
+            rw [h4, Int.mul_sub, Int.neg_mul, Int.neg_mul]; omega
+          simp only [Int.mul_zero, Int.add_zero]
+          omega
+      exact polySqSandwichAt_sound lo _ b hb v hv (2 * c2 * w + c1) hD.symm
+    · simp at h
+  | [] | [_] | [_, _] | [_, [], _] | [_, _ :: _ :: _, _] | [_, _, []] | [_, _, _ :: _ :: _]
+  | _ :: _ :: _ :: _ :: _ => simp at h
+
+/-- Check if `∃y1. a = b` has no solution with `x > k` via square-sandwich in `y1` or `x`. -/
+def ex1SqSandwichUnsatAbove (k : Nat) (a b : Term 1) : Bool :=
+  let diff := BivPoly.sub a.toBivPoly b.toBivPoly
+  let diffT := BivPoly.sub a.swapXY.toBivPoly b.swapXY.toBivPoly
+  quadSqSandwich (k + 1) diff || quadSqSandwich 0 diffT
+
+theorem ex1SqSandwichUnsatAbove_sound (k : Nat) (a b : Term 1)
+    (h : ex1SqSandwichUnsatAbove k a b = true) :
+    ∀ x : Nat, x > k → ¬ ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  intro x hx ⟨y, hy⟩
+  unfold ex1SqSandwichUnsatAbove at h
+  simp only [Bool.or_eq_true] at h
+  rcases h with h1 | h2
+  · have hdiff : (BivPoly.sub a.toBivPoly b.toBivPoly).eval (x : Int) (y : Int) = 0 := by
+      rw [BivPoly.eval_sub, Term.eval_toBivPoly a x y, Term.eval_toBivPoly b x y]; omega
+    exact quadSqSandwich_sound (k + 1) _ h1 x (by omega) (y : Int) hdiff
+  · have hdiff : (BivPoly.sub a.swapXY.toBivPoly b.swapXY.toBivPoly).eval (y : Int) (x : Int) = 0 := by
+      rw [BivPoly.eval_sub, Term.eval_toBivPoly a.swapXY y x, Term.eval_toBivPoly b.swapXY y x,
+          Term.eval_swapXY a y x, Term.eval_swapXY b y x]; omega
+    exact quadSqSandwich_sound 0 _ h2 y (Nat.zero_le y) (x : Int) hdiff
+
+/-- Check if `∃y1. a = b` has a small witness `(x, y1)` with `x ≤ min k 12` and `y1 ≤ 12`. -/
+private def ex1HasWitnessAtX (a b : Term 1) (x : Nat) : Nat → Bool
+  | 0 => a.eval (extendEnv 0 (fun _ => x)) == b.eval (extendEnv 0 (fun _ => x))
+  | y + 1 => (a.eval (extendEnv (y + 1) (fun _ => x)) == b.eval (extendEnv (y + 1) (fun _ => x))) ||
+             ex1HasWitnessAtX a b x y
+
+private theorem ex1HasWitnessAtX_sound (a b : Term 1) (x n : Nat)
+    (h : ex1HasWitnessAtX a b x n = true) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  induction n with
+  | zero => exact ⟨0, beq_iff_eq.mp h⟩
+  | succ m ih =>
+    simp only [ex1HasWitnessAtX, Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with h1 | h2
+    · exact ⟨m + 1, h1⟩
+    · exact ih h2
+
+private def ex1HasSmallWitness (k : Nat) (a b : Term 1) : Nat → Bool
+  | 0 => ex1HasWitnessAtX a b 0 12
+  | x + 1 => (x + 1 ≤ k && ex1HasWitnessAtX a b (x + 1) 12) || ex1HasSmallWitness k a b x
+
+private theorem ex1HasSmallWitness_sound (k : Nat) (a b : Term 1) (n : Nat)
+    (h : ex1HasSmallWitness k a b n = true) :
+    ∃ c : Nat, c ≤ k ∧ ∃ y : Nat, a.eval (extendEnv y (fun _ => c)) = b.eval (extendEnv y (fun _ => c)) := by
+  induction n with
+  | zero => exact ⟨0, Nat.zero_le k, ex1HasWitnessAtX_sound a b 0 12 h⟩
+  | succ m ih =>
+    simp only [ex1HasSmallWitness, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    rcases h with ⟨hle, hw⟩ | hrest
+    · exact ⟨m + 1, hle, ex1HasWitnessAtX_sound a b (m + 1) 12 hw⟩
+    · exact ih hrest
+
+/-! ## 6. Witness Deciders for `¬∃(=)` and `¬∃∃(=)` -/
+
+private theorem poly_eval_mod2 (p : Poly) (x : Nat) :
+    p.eval (x : Int) % 2 = p.eval ((x % 2 : Nat) : Int) % 2 := by
+  induction p with
+  | nil => rfl
+  | cons c rest ih =>
+    simp only [Poly.eval]
+    rw [Int.add_emod, Int.mul_emod, ih]
+    conv => rhs; rw [Int.add_emod, Int.mul_emod]
+    have hx : (x : Int) % 2 = ((x % 2 : Nat) : Int) % 2 := by omega
+    rw [hx]
+
+private theorem poly_eval_nonneg_of_all_ge0 (p : Poly) (h : p.all (· ≥ 0) = true) (x : Nat) :
+    0 ≤ p.eval (x : Int) := by
+  induction p with
+  | nil => simp [Poly.eval]
+  | cons c rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Poly.eval]
+    have hrest := ih h.2
+    have hmul : 0 ≤ (x : Int) * Poly.eval rest (x : Int) := Int.mul_nonneg (by omega) hrest
+    omega
+
+/-- Check if `∃y1. a = b` is sat for all `x : Nat` via `2 * y1 = P(x)` with `P(x) ≥ 0` and `P(x)` always even. -/
+def ex1EvenDiv2Sat (a b : Term 1) : Bool :=
+  match bivAsLinY (BivPoly.sub a.toBivPoly b.toBivPoly) with
+  | some (P, Q) =>
+    let is2 (q : Poly) : Bool := match q with | c :: r => c == 2 && r.all (· == 0) | [] => false
+    let isNeg2 (q : Poly) : Bool := match q with | c :: r => c == -2 && r.all (· == 0) | [] => false
+    let checkP (p : Poly) : Bool :=
+      p.all (· ≥ 0) && (p.eval 0 % 2 == 0) && (p.eval 1 % 2 == 0)
+    (is2 Q && checkP (Poly.neg P)) || (isNeg2 Q && checkP P)
+  | none => false
+
+theorem ex1EvenDiv2Sat_sound (a b : Term 1) (h : ex1EvenDiv2Sat a b = true) (x : Nat) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  unfold ex1EvenDiv2Sat at h
+  cases hlin : bivAsLinY (BivPoly.sub a.toBivPoly b.toBivPoly) with
+  | none => simp [hlin] at h
+  | some pair =>
+    rcases pair with ⟨P, Q⟩
+    simp only [hlin, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+    have solve : ∀ (p : Poly), p.all (· ≥ 0) = true → p.eval 0 % 2 = 0 → p.eval 1 % 2 = 0 →
+        (∀ y : Nat, BivPoly.eval (BivPoly.sub a.toBivPoly b.toBivPoly) (x : Int) (y : Int) =
+          -(p.eval (x : Int)) + 2 * (y : Int) ∨
+          BivPoly.eval (BivPoly.sub a.toBivPoly b.toBivPoly) (x : Int) (y : Int) =
+          p.eval (x : Int) + (-2) * (y : Int)) →
+        ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+      intro p hnn he0 he1 hform
+      have hge0 := poly_eval_nonneg_of_all_ge0 p hnn x
+      have heven : p.eval (x : Int) % 2 = 0 := by
+        rw [poly_eval_mod2]
+        have : x % 2 = 0 ∨ x % 2 = 1 := by omega
+        rcases this with h0 | h1
+        · rw [h0]; exact he0
+        · rw [h1]; exact he1
+      let y : Nat := (p.eval (x : Int)).toNat / 2
+      refine ⟨y, ?_⟩
+      have hy : 2 * (y : Int) = p.eval (x : Int) := by
+        have hnat : ((p.eval (x : Int)).toNat : Int) = p.eval (x : Int) := Int.toNat_of_nonneg hge0
+        omega
+      have hdiff : (BivPoly.sub a.toBivPoly b.toBivPoly).eval (x : Int) (y : Int) = 0 := by
+        rcases hform y with hf | hf <;> omega
+      rw [BivPoly.eval_sub, Term.eval_toBivPoly a x y, Term.eval_toBivPoly b x y] at hdiff
+      omega
+    rcases h with ⟨hQ, ⟨hnn, he0⟩, he1⟩ | ⟨hQ, ⟨hnn, he0⟩, he1⟩
+    · cases Q with
+      | nil => simp at hQ
+      | cons c r =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hQ
+        apply solve (Poly.neg P) hnn he0 he1
+        intro y; left
+        rw [bivAsLinY_eval _ P (c :: r) hlin (x : Int) (y : Int), Poly.eval_neg]
+        have hz := poly_eval_all_zero r hQ.2 (x : Int)
+        simp only [Poly.eval, hQ.1, hz]; omega
+    · cases Q with
+      | nil => simp at hQ
+      | cons c r =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hQ
+        apply solve P hnn he0 he1
+        intro y; right
+        rw [bivAsLinY_eval _ P (c :: r) hlin (x : Int) (y : Int)]
+        have hz := poly_eval_all_zero r hQ.2 (x : Int)
+        simp only [Poly.eval, hQ.1, hz]; omega
+
+private def dShiftX1 {d : Nat} : Term d → Term d
+  | .zero => .zero
+  | .var i => if i.val == d then .succ (.var i) else .var i
+  | .succ t => .succ (dShiftX1 t)
+  | .add a b => .add (dShiftX1 a) (dShiftX1 b)
+  | .mul a b => .mul (dShiftX1 a) (dShiftX1 b)
+
+private def dEnvShiftX1 {d : Nat} (env : Fin (d + 1) → Nat) : Fin (d + 1) → Nat :=
+  fun i => if i.val == d then env i + 1 else env i
+
+private theorem eval_dShiftX1 {d : Nat} (t : Term d) (env : Fin (d + 1) → Nat) :
+    (dShiftX1 t).eval env = t.eval (dEnvShiftX1 env) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    simp only [dShiftX1]
+    by_cases h : (i.val == d) = true
+    · simp [h, Term.eval, dEnvShiftX1]
+    · simp [h, Term.eval, dEnvShiftX1]
+  | succ t ih => simp [dShiftX1, Term.eval, ih]
+  | add a b iha ihb => simp [dShiftX1, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [dShiftX1, Term.eval, iha, ihb]
+
+/-- Substitute `x := S(var 0)` and `y1 := t` into `Term 1` to get `Term 0` (in `m = x - 1`). -/
+private def subst1ShiftX (t : Term 0) (u : Term 1) : Term 0 :=
+  Term.substAt 0 t (dShiftX1 u)
+
+private theorem eval_subst1ShiftX (t : Term 0) (u : Term 1) (m : Nat) :
+    (subst1ShiftX t u).eval (fun _ => m) = u.eval (extendEnv (t.eval (fun _ => m)) (fun _ => m + 1)) := by
+  unfold subst1ShiftX
+  rw [Term.eval_substAt, pnfInsertEnv_zero, eval_dShiftX1]
+  have henv : dEnvShiftX1 (extendEnv (t.eval (fun (_ : Fin 1) => m)) (fun (_ : Fin 1) => m)) =
+      extendEnv (t.eval (fun (_ : Fin 1) => m)) (fun (_ : Fin 1) => m + 1) := by
+    funext ⟨i, hi⟩; match i with | 0 => rfl | 1 => rfl
+  rw [henv]
+
+private def shiftWitnessTerms0 : List (Term 0) :=
+  let m : Term 0 := .var ⟨0, by omega⟩
+  [ .zero, .succ .zero, .succ (.succ .zero), m, .succ m, .succ (.succ m),
+    .add m m, .succ (.add m m), .add (.mul m m) (.add m m), .add (.add m m) (.succ (.succ .zero)) ]
+
+/-- Check if `∃y1. a = b` is sat for all `x ≥ 1` via a witness `y1 = t(x - 1)` from `shiftWitnessTerms0`. -/
+def ex1ShiftSatAbove0 (a b : Term 1) : Bool :=
+  shiftWitnessTerms0.any fun t =>
+    match polyOfTerm (subst1ShiftX t a), polyOfTerm (subst1ShiftX t b) with
+    | some pa, some pb => (Poly.sub pa pb).all (· == 0)
+    | _, _ => false
+
+theorem ex1ShiftSatAbove0_sound (a b : Term 1) (h : ex1ShiftSatAbove0 a b = true) (m : Nat) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => m + 1)) = b.eval (extendEnv y (fun _ => m + 1)) := by
+  unfold ex1ShiftSatAbove0 at h
+  simp only [List.any_eq_true] at h
+  rcases h with ⟨t, _, hz⟩
+  cases hpa : polyOfTerm (subst1ShiftX t a) with
+  | none => simp [hpa] at hz
+  | some pa =>
+    cases hpb : polyOfTerm (subst1ShiftX t b) with
+    | none => simp [hpa, hpb] at hz
+    | some pb =>
+      simp only [hpa, hpb] at hz
+      refine ⟨t.eval (fun _ => m), ?_⟩
+      have hzero := poly_eval_all_zero _ hz (m : Int)
+      rw [Poly.eval_sub, polyOfTerm_eval _ pa m (fun _ => m) rfl hpa,
+          polyOfTerm_eval _ pb m (fun _ => m) rfl hpb,
+          eval_subst1ShiftX t a m, eval_subst1ShiftX t b m] at hzero
+      omega
+
+/-- Check if `∃y1. ∃y2. a = b` is sat for all `x ≥ 1` via a pair `(t1, t2)` of witnesses in `m = x - 1`. -/
+def ex2ShiftSatAbove0 (a b : Term 2) : Bool :=
+  shiftWitnessTerms0.any fun t1 =>
+    shiftWitnessTerms0.any fun t2 =>
+      let a1 : Term 1 := Term.substAt 0 (t2.liftAt 0) a
+      let b1 : Term 1 := Term.substAt 0 (t2.liftAt 0) b
+      match polyOfTerm (subst1ShiftX t1 a1), polyOfTerm (subst1ShiftX t1 b1) with
+      | some pa, some pb => (Poly.sub pa pb).all (· == 0)
+      | _, _ => false
+
+private theorem eval_liftAt0_0 (t : Term 0) (v : Nat) (env : Fin 1 → Nat) :
+    (t.liftAt 0).eval (extendEnv v env) = t.eval env := by
+  induction t with
+  | zero => rfl
+  | var i => rcases i with ⟨idx, hidx⟩; match idx with | 0 => rfl
+  | succ t ih => simp [Term.liftAt, Term.eval, ih]
+  | add a b iha ihb => simp [Term.liftAt, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [Term.liftAt, Term.eval, iha, ihb]
+
+theorem ex2ShiftSatAbove0_sound (a b : Term 2) (h : ex2ShiftSatAbove0 a b = true) (m : Nat) :
+    ∃ y1 y2 : Nat,
+      a.eval (extendEnv y2 (extendEnv y1 (fun _ => m + 1))) =
+      b.eval (extendEnv y2 (extendEnv y1 (fun _ => m + 1))) := by
+  unfold ex2ShiftSatAbove0 at h
+  simp only [List.any_eq_true] at h
+  rcases h with ⟨t1, _, t2, _, hz⟩
+  cases hpa : polyOfTerm (subst1ShiftX t1 (Term.substAt 0 (t2.liftAt 0) a)) with
+  | none => simp [hpa] at hz
+  | some pa =>
+    cases hpb : polyOfTerm (subst1ShiftX t1 (Term.substAt 0 (t2.liftAt 0) b)) with
+    | none => simp [hpa, hpb] at hz
+    | some pb =>
+      simp only [hpa, hpb] at hz
+      refine ⟨t1.eval (fun _ => m), t2.eval (fun _ => m + 1), ?_⟩
+      have hzero := poly_eval_all_zero _ hz (m : Int)
+      rw [Poly.eval_sub, polyOfTerm_eval _ pa m (fun _ => m) rfl hpa,
+          polyOfTerm_eval _ pb m (fun _ => m) rfl hpb,
+          eval_subst1ShiftX t1 _ m, eval_subst1ShiftX t1 _ m,
+          Term.eval_substAt, pnfInsertEnv_zero, Term.eval_substAt, pnfInsertEnv_zero,
+          eval_liftAt0_0] at hzero
+      omega
+
+/-! ## 7. Combined Diophantine Decider on `EPNF` -/
 
 def decideDiophantine (k : Nat) (φ : Formula 0) : Bool :=
   match φ.toEPNF with
   | .ex false body =>
     pnfExEqUnsat body ||
     match body with
-    | .qf (.eq a b) => ex1LinDivUnsatAbove k a b
+    | .qf (.eq a b) =>
+      ex1LinDivUnsatAbove k a b ||
+      ex1SqSandwichUnsatAbove k a b ||
+      ex1HasSmallWitness k a b (min k 12)
+    | .qf (.neq a b) =>
+      (BivPoly.sub a.toBivPoly b.toBivPoly).all (fun p => p.all (· == 0))
     | _ => false
   | .ex true body =>
     pnfExEqUnsat body ||
     match body with
-    | .qf (.eq a b) => findEx1UnsatAt k a b (min k 12)
+    | .qf (.eq a b) =>
+      findEx1UnsatAt k a b (min k 12) ||
+      ex1EvenDiv2Sat a b ||
+      ex1ShiftSatAbove0 a b
+    | .ex (.qf (.eq a b)) =>
+      ex2ShiftSatAbove0 a b
     | _ => false
   | .qf _ => false
 
@@ -802,10 +1179,23 @@ theorem decideDiophantine_sound (k : Nat) (φ : Formula 0) (h : decideDiophantin
         | qf q =>
           cases q with
           | eq a b =>
-            by_cases hle : m ≤ k
-            · exact hle
-            · exact absurd hm' (ex1LinDivUnsatAbove_sound k a b h2 m (by omega))
-          | neq _ _ | and _ _ | or _ _ => simp at h2
+            simp only [Bool.or_eq_true] at h2
+            rcases h2 with (hlin | hsq) | hw
+            · by_cases hle : m ≤ k
+              · exact hle
+              · exact absurd hm' (ex1LinDivUnsatAbove_sound k a b hlin m (by omega))
+            · by_cases hle : m ≤ k
+              · exact hle
+              · exact absurd hm' (ex1SqSandwichUnsatAbove_sound k a b hsq m (by omega))
+            · obtain ⟨c, hcle, hcw⟩ := ex1HasSmallWitness_sound k a b (min k 12) hw
+              have sc : Sat φ c := (φ.eval_toEPNF c).mp (by rw [he]; exact hcw)
+              have ec := huniq c sc; omega
+          | neq a b =>
+            rcases hm' with ⟨y, hy⟩
+            have hz := biv_eval_all_zero _ h2 (m : Int) (y : Int)
+            rw [BivPoly.eval_sub, Term.eval_toBivPoly a m y, Term.eval_toBivPoly b m y] at hz
+            exact absurd (by omega) hy
+          | and _ _ | or _ _ => simp at h2
         | ex _ | all _ => simp at h2
     | true =>
       simp only [Bool.or_eq_true] at h
@@ -819,11 +1209,29 @@ theorem decideDiophantine_sound (k : Nat) (φ : Formula 0) (h : decideDiophantin
         | qf q =>
           cases q with
           | eq a b =>
-            obtain ⟨c, hcle, hcu⟩ := findEx1UnsatAt_sound k a b (min k 12) h2
-            have sc : Sat φ c := (φ.eval_toEPNF c).mp (by rw [he]; exact hcu)
-            have ec := huniq c sc; omega
+            simp only [Bool.or_eq_true] at h2
+            rcases h2 with (hf | hev) | hsh
+            · obtain ⟨c, hcle, hcu⟩ := findEx1UnsatAt_sound k a b (min k 12) hf
+              have sc : Sat φ c := (φ.eval_toEPNF c).mp (by rw [he]; exact hcu)
+              have ec := huniq c sc; omega
+            · exact absurd (ex1EvenDiv2Sat_sound a b hev m) hm'
+            · by_cases h0 : m = 0
+              · omega
+              · obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero h0
+                exact absurd (ex1ShiftSatAbove0_sound a b hsh n) hm'
           | neq _ _ | and _ _ | or _ _ => simp at h2
-        | ex _ | all _ => simp at h2
+        | ex body2 =>
+          cases body2 with
+          | qf q =>
+            cases q with
+            | eq a b =>
+              by_cases h0 : m = 0
+              · omega
+              · obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero h0
+                exact absurd (ex2ShiftSatAbove0_sound a b h2 n) hm'
+            | neq _ _ | and _ _ | or _ _ => simp at h2
+          | ex _ | all _ => simp at h2
+        | all _ => simp at h2
 
 end RayoFOA
 

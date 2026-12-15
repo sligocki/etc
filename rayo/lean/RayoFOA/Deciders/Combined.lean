@@ -26,29 +26,41 @@ namespace RayoFOA
 def decideBound (k : Nat) (φ : Formula 0) : Bool :=
   decideNoFreeVar φ ||
   decidePolyQF k φ ||
-  decideUnusedEx k φ ||
-  decideDominatedExact (k + 2) 32 k φ ||
-  decideMultipleExact (k + 2) 32 (k + 4) φ ||
+  decideInnerExTaut φ ||
+  decideNotExNotExTaut φ ||
+  decideDominated 1 (min k 2) φ ||
+  decideProdOneXLe k φ ||
+  decideNotExExDom φ ||
+  decidePolyPos φ ||
   decideUnivInst φ ||
   decideUnivInst2 φ ||
-  decideInnerExTaut φ ||
-  decidePolyPos φ ||
-  decideConj k φ
+  decideConj k φ ||
+  decideUnusedEx k φ ||
+  decideDominatedExact 3 12 k φ ||
+  (evalExact 3 12 (fun _ => k + 1) φ == .ttrue && evalExact 3 12 (fun _ => k + 2) φ == .ttrue)
 
 theorem decideBound_sound (k : Nat) (φ : Formula 0) (h : decideBound k φ = true) :
     ∀ m : Nat, UniqueSol φ m → m ≤ k := by
   simp only [decideBound, Bool.or_eq_true] at h
-  rcases h with ((((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8) | h9) | h10
+  rcases h with ((((((((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8) | h9) | h10) | h11) | h12) | h13) | h14
   · intro m hm; exact absurd hm (decideNoFreeVar_sound φ h1 m)
   · exact decidePolyQF_sound k φ h2
-  · exact decideUnusedEx_sound k φ h3
-  · exact decideDominatedExact_sound (k + 2) 32 k φ h4
-  · intro m hm; exact absurd hm (decideMultipleExact_sound (k + 2) 32 (k + 4) φ h5 m)
-  · intro m hm; exact absurd hm.1 (decideUnivInst_sound φ h6 m)
-  · intro m hm; exact absurd hm.1 (decideUnivInst2_sound φ h7 m)
-  · intro m hm; exact absurd hm.1 (decideInnerExTaut_sound φ h8 m)
-  · intro m hm; exact absurd hm (decidePolyPos_sound φ h9 m)
-  · exact decideConj_sound k φ h10
+  · intro m hm; exact absurd hm.1 (decideInnerExTaut_sound φ h3 m)
+  · intro m hm; exact absurd hm (decideNotExNotExTaut_sound φ h4 m)
+  · intro m hm; exact Nat.le_trans (decideDominated_sound 1 (min k 2) φ h5 m hm) (Nat.min_le_left k 2)
+  · exact decideProdOneXLe_sound k φ h6
+  · exact decideNotExExDom_sound k φ h7
+  · intro m hm; exact absurd hm (decidePolyPos_sound φ h8 m)
+  · intro m hm; exact absurd hm.1 (decideUnivInst_sound φ h9 m)
+  · intro m hm; exact absurd hm.1 (decideUnivInst2_sound φ h10 m)
+  · exact decideConj_sound k φ h11
+  · exact decideUnusedEx_sound k φ h12
+  · exact decideDominatedExact_sound 3 12 k φ h13
+  · simp only [Bool.and_eq_true, beq_iff_eq] at h14
+    intro m ⟨_, huniq⟩
+    have e1 := huniq (k + 1) (evalExact_ttrue h14.1)
+    have e2 := huniq (k + 2) (evalExact_ttrue h14.2)
+    omega
 
 /-- Filter a cover down to only the holdout formulas not decided by `decideBound k`. -/
 def holdoutsOf (k : Nat) (cover : List (Formula 0)) : List (Formula 0) :=
@@ -132,5 +144,36 @@ theorem isRayoFOA_of_prunedExact (n k : Nat) (champ : Formula 0)
       have hmem : ψ ∈ holdoutsOf k (enumPrunedExact n) := by
         simp [holdoutsOf, hψ_mem, hdec]
       exact h_holdouts ψ hmem m hψ_uniq
+
+/-- Slice a list `[start, start + len)` for parallel chunked kernel verification. -/
+def listSlice {α : Type} (l : List α) (start len : Nat) : List α :=
+  (l.drop start).take len
+
+theorem mem_of_mem_holdoutsOf_slices (k : Nat) (l : List (Formula 0)) (c1 c2 c3 c4 : Nat)
+    (hcover : l.length ≤ c1 + c2 + c3 + c4) (φ : Formula 0) (hmem : φ ∈ holdoutsOf k l) :
+    φ ∈ holdoutsOf k (listSlice l 0 c1) ∨
+    φ ∈ holdoutsOf k (listSlice l c1 c2) ∨
+    φ ∈ holdoutsOf k (listSlice l (c1 + c2) c3) ∨
+    φ ∈ holdoutsOf k (listSlice l (c1 + c2 + c3) c4) := by
+  simp only [holdoutsOf, List.mem_filter] at hmem ⊢
+  obtain ⟨hl, hdec⟩ := hmem
+  have hsplit : l = listSlice l 0 c1 ++ listSlice l c1 c2 ++
+      listSlice l (c1 + c2) c3 ++ listSlice l (c1 + c2 + c3) c4 := by
+    simp only [listSlice, List.drop_zero]
+    have h1 := (List.take_append_drop c1 l).symm
+    have h2 := (List.take_append_drop c2 (l.drop c1)).symm
+    have h3 := (List.take_append_drop c3 (l.drop (c1 + c2))).symm
+    have h4 : (l.drop (c1 + c2 + c3)).take c4 = l.drop (c1 + c2 + c3) :=
+      List.take_of_length_le (by simp; omega)
+    rw [h4]
+    rw [List.drop_drop] at h2 h3
+    rw [List.append_assoc, List.append_assoc, ← h3, ← h2, ← h1]
+  rw [hsplit] at hl
+  simp only [List.mem_append] at hl
+  rcases hl with ((h1 | h2) | h3) | h4
+  · exact Or.inl ⟨h1, hdec⟩
+  · exact Or.inr (Or.inl ⟨h2, hdec⟩)
+  · exact Or.inr (Or.inr (Or.inl ⟨h3, hdec⟩))
+  · exact Or.inr (Or.inr (Or.inr ⟨h4, hdec⟩))
 
 end RayoFOA

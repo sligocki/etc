@@ -828,13 +828,14 @@ theorem exists_prunedTerm {d : Nat} (t : Term d) :
             · exact emit sb sa b' a' (Nat.add_comm sb sa) hb' ha' hszb hsza hbz' haz' hb1' ha1'
                 (by omega) (Or.inl hgt) (fun env => by rw [heva env, hevb env, Nat.mul_comm])
 
-/-- Build table `[L_0, ..., L_s]` of pruned formulas at depth `d` of exact size `0..s`. -/
-def enumPrunedFormulasTable : Nat → (d : Nat) → List (List (Formula d))
-  | 0, _ => [[]]
-  | s' + 1, d =>
-    let prev := enumPrunedFormulasTable s' d
-    let prevNext := enumPrunedFormulasTable s' (d + 1)
-    let termTbl := enumPrunedTermsTable d s'
+/-- Build table `[L_0, ..., L_s]` of pruned formulas at depth `d` given the
+    already-computed `termTbl` (for depth `d`) and `nextTbl` (for depth `d + 1`).
+    Runs in O(s) steps with zero redundant recursion across depths. -/
+def enumPrunedLayer (d : Nat) (termTbl : List (List (Term d)))
+    (nextTbl : List (List (Formula (d + 1)))) : Nat → List (List (Formula d))
+  | 0 => [[]]
+  | s' + 1 =>
+    let prev := enumPrunedLayer d termTbl nextTbl s'
     let taut : List (Formula d) := if s' == 2 then [.eq .zero .zero] else []
     let eqs := taut ++ (List.range (s' / 2 + 1)).flatMap fun sa =>
       let sb := s' - sa
@@ -843,7 +844,7 @@ def enumPrunedFormulasTable : Nat → (d : Nat) → List (List (Formula d))
           if sa < sb || a.cmp b == .lt then [.eq a b] else []
     let nots := (prev.getD s' []).flatMap fun f =>
       if f.isNot then [] else [.not f]
-    let exs := (prevNext.getD s' []).flatMap fun f =>
+    let exs := (nextTbl.getD s' []).flatMap fun f =>
       if f.usesVarAt 0 then [.ex f] else []
     let ands := (List.range (s' / 2 + 1)).flatMap fun sa =>
       let sb := s' - sa
@@ -852,13 +853,70 @@ def enumPrunedFormulasTable : Nat → (d : Nat) → List (List (Formula d))
           if sa < sb || a.cmp b == .lt then [.and a b] else []
     prev ++ [eqs ++ nots ++ exs ++ ands]
 
+/-- Build table `[L_0, ..., L_s]` of pruned formulas at depth `d` of exact size `0..s`.
+    Computes each depth `d, d+1, ..., d+s` only ONCE (linear in `s`, not exponential!). -/
+def enumPrunedFormulasTable : Nat → (d : Nat) → List (List (Formula d))
+  | 0, _ => [[]]
+  | s' + 1, d =>
+    let termTbl := enumPrunedTermsTable d s'
+    let nextTbl := enumPrunedFormulasTable s' (d + 1)
+    enumPrunedLayer d termTbl nextTbl (s' + 1)
+
 def enumPrunedFormulas (d s : Nat) : List (Formula d) :=
   (enumPrunedFormulasTable s d).getD s []
 
-private theorem enumPrunedFormulasTable_length :
-    ∀ (s d : Nat), (enumPrunedFormulasTable s d).length = s + 1
-  | 0, _ => rfl
-  | s' + 1, d => by simp [enumPrunedFormulasTable, enumPrunedFormulasTable_length s' d]
+private theorem enumPrunedLayer_length (d : Nat) (termTbl : List (List (Term d)))
+    (nextTbl : List (List (Formula (d + 1)))) :
+    ∀ s : Nat, (enumPrunedLayer d termTbl nextTbl s).length = s + 1
+  | 0 => rfl
+  | s' + 1 => by simp [enumPrunedLayer, enumPrunedLayer_length d termTbl nextTbl s']
+
+private theorem enumPrunedLayer_prefix (d : Nat) (termTbl : List (List (Term d)))
+    (nextTbl : List (List (Formula (d + 1)))) :
+    ∀ (s i : Nat), i ≤ s →
+      (enumPrunedLayer d termTbl nextTbl s).getD i [] =
+      (enumPrunedLayer d termTbl nextTbl i).getD i []
+  | 0, i, hi => by
+    have : i = 0 := by omega
+    subst this; rfl
+  | s' + 1, i, hi => by
+    rcases Nat.eq_or_lt_of_le hi with rfl | hlt
+    · rfl
+    · have hle : i ≤ s' := Nat.le_of_lt_succ hlt
+      have hlen : i < (enumPrunedLayer d termTbl nextTbl s').length := by
+        rw [enumPrunedLayer_length]; omega
+      simp only [enumPrunedLayer, List.getD_eq_getElem?_getD, List.getElem?_append_left hlen]
+      rw [← List.getD_eq_getElem?_getD]
+      exact enumPrunedLayer_prefix d termTbl nextTbl s' i hle
+
+private theorem enumPrunedLayer_congr (d : Nat)
+    (t1 t2 : List (List (Term d))) (n1 n2 : List (List (Formula (d + 1)))) :
+    ∀ s : Nat,
+      (∀ i < s, t1.getD i [] = t2.getD i []) →
+      (∀ i < s, n1.getD i [] = n2.getD i []) →
+      enumPrunedLayer d t1 n1 s = enumPrunedLayer d t2 n2 s
+  | 0, _, _ => rfl
+  | s' + 1, ht, hn => by
+    have hprev := enumPrunedLayer_congr d t1 t2 n1 n2 s'
+      (fun i hi => ht i (by omega)) (fun i hi => hn i (by omega))
+    simp only [enumPrunedLayer, hprev, hn s' (Nat.lt_succ_self s')]
+    have heqs :
+        ((List.range (s' / 2 + 1)).flatMap fun sa =>
+          (t1.getD sa []).flatMap fun a =>
+            (t1.getD (s' - sa) []).flatMap fun b =>
+              if sa < s' - sa || a.cmp b == .lt then [Formula.eq a b] else []) =
+        ((List.range (s' / 2 + 1)).flatMap fun sa =>
+          (t2.getD sa []).flatMap fun a =>
+            (t2.getD (s' - sa) []).flatMap fun b =>
+              if sa < s' - sa || a.cmp b == .lt then [Formula.eq a b] else []) := by
+      apply flatMap_congr
+      intro sa hsa
+      rw [List.mem_range] at hsa
+      rw [ht sa (by omega)]
+      apply flatMap_congr
+      intro a _
+      rw [ht (s' - sa) (by omega)]
+    rw [heqs]
 
 private theorem enumPrunedFormulasTable_prefix :
     ∀ (s d i : Nat), i ≤ s →
@@ -869,14 +927,27 @@ private theorem enumPrunedFormulasTable_prefix :
   | s' + 1, d, i, hi => by
     rcases Nat.eq_or_lt_of_le hi with rfl | hlt
     · rfl
-    · have hle : i ≤ s' := Nat.le_of_lt_succ hlt
-      have hlen : i < (enumPrunedFormulasTable s' d).length := by
-        rw [enumPrunedFormulasTable_length]; omega
-      simp only [enumPrunedFormulasTable, List.getD_eq_getElem?_getD, List.getElem?_append_left hlen]
-      rw [← List.getD_eq_getElem?_getD]
-      exact enumPrunedFormulasTable_prefix s' d i hle
+    · cases i with
+      | zero =>
+        simp only [enumPrunedFormulasTable]
+        rw [enumPrunedLayer_prefix d _ _ (s' + 1) 0 (Nat.zero_le _)]
+        rfl
+      | succ i' =>
+        simp only [enumPrunedFormulasTable]
+        rw [enumPrunedLayer_prefix d _ _ (s' + 1) (i' + 1) hi]
+        have hcongr := enumPrunedLayer_congr d
+          (enumPrunedTermsTable d s') (enumPrunedTermsTable d i')
+          (enumPrunedFormulasTable s' (d + 1)) (enumPrunedFormulasTable i' (d + 1))
+          (i' + 1)
+          (fun j hj => by
+            rw [enumPrunedTermsTable_prefix d s' j (by omega),
+                enumPrunedTermsTable_prefix d i' j (by omega)])
+          (fun j hj => by
+            rw [enumPrunedFormulasTable_prefix s' (d + 1) j (by omega),
+                enumPrunedFormulasTable_prefix i' (d + 1) j (by omega)])
+        rw [hcongr]
 
-private theorem enumPrunedFormulas_step (d s' : Nat) :
+theorem enumPrunedFormulas_step (d s' : Nat) :
     enumPrunedFormulas d (s' + 1) =
       ((if s' == 2 then [.eq .zero .zero] else []) ++
        (List.range (s' / 2 + 1)).flatMap fun sa =>
@@ -894,10 +965,27 @@ private theorem enumPrunedFormulas_step (d s' : Nat) :
           (enumPrunedFormulas d sb).flatMap fun b =>
             if sa < sb || a.cmp b == .lt then [.and a b] else []) := by
   simp only [enumPrunedFormulas, enumPrunedFormulasTable]
-  have hlen : (enumPrunedFormulasTable s' d).length = s' + 1 :=
-    enumPrunedFormulasTable_length s' d
+  rw [enumPrunedLayer]
+  have hlen : (enumPrunedLayer d (enumPrunedTermsTable d s')
+      (enumPrunedFormulasTable s' (d + 1)) s').length = s' + 1 :=
+    enumPrunedLayer_length d _ _ s'
   rw [List.getD_eq_getElem?_getD, List.getElem?_append_right (by omega), hlen, Nat.sub_self]
   simp only [List.getElem?_cons_zero, Option.getD_some]
+  have hget_prev : ∀ j ≤ s',
+      (enumPrunedLayer d (enumPrunedTermsTable d s')
+        (enumPrunedFormulasTable s' (d + 1)) s').getD j [] =
+      enumPrunedFormulas d j := by
+    intro j hj
+    have h1 : (enumPrunedFormulasTable (s' + 1) d).getD j [] =
+        (enumPrunedFormulasTable j d).getD j [] :=
+      enumPrunedFormulasTable_prefix (s' + 1) d j (by omega)
+    have h2 : (enumPrunedFormulasTable (s' + 1) d).getD j [] =
+        (enumPrunedLayer d (enumPrunedTermsTable d s')
+          (enumPrunedFormulasTable s' (d + 1)) s').getD j [] := by
+      simp only [enumPrunedFormulasTable]
+      rw [enumPrunedLayer_prefix d _ _ (s' + 1) j (by omega),
+          enumPrunedLayer_prefix d _ _ s' j hj]
+    rw [← h2, h1]; rfl
   have heq_eqs :
       ((List.range (s' / 2 + 1)).flatMap fun sa =>
         ((enumPrunedTermsTable d s').getD sa []).flatMap fun a =>
@@ -917,8 +1005,10 @@ private theorem enumPrunedFormulas_step (d s' : Nat) :
     rw [enumPrunedTermsTable_prefix d s' (s' - sa) (by omega)]
   have heq_ands :
       ((List.range (s' / 2 + 1)).flatMap fun sa =>
-        ((enumPrunedFormulasTable s' d).getD sa []).flatMap fun a =>
-          ((enumPrunedFormulasTable s' d).getD (s' - sa) []).flatMap fun b =>
+        ((enumPrunedLayer d (enumPrunedTermsTable d s')
+          (enumPrunedFormulasTable s' (d + 1)) s').getD sa []).flatMap fun a =>
+          ((enumPrunedLayer d (enumPrunedTermsTable d s')
+            (enumPrunedFormulasTable s' (d + 1)) s').getD (s' - sa) []).flatMap fun b =>
             if sa < s' - sa || a.cmp b == .lt then [Formula.and a b] else []) =
       ((List.range (s' / 2 + 1)).flatMap fun sa =>
         (enumPrunedFormulas d sa).flatMap fun a =>
@@ -927,12 +1017,11 @@ private theorem enumPrunedFormulas_step (d s' : Nat) :
     apply flatMap_congr
     intro sa hsa
     rw [List.mem_range] at hsa
-    simp only [enumPrunedFormulas]
-    rw [enumPrunedFormulasTable_prefix s' d sa (by omega)]
+    rw [hget_prev sa (by omega)]
     apply flatMap_congr
     intro a _
-    rw [enumPrunedFormulasTable_prefix s' d (s' - sa) (by omega)]
-  rw [heq_eqs, heq_ands]; rfl
+    rw [hget_prev (s' - sa) (by omega)]
+  rw [heq_eqs, heq_ands, hget_prev s' (Nat.le_refl s')]; rfl
 
 /-- Strong induction on size: every formula `φ` has an equivalent pruned formula
     `φ' ∈ enumPrunedFormulas d s'` with `s' ≤ φ.size`. -/

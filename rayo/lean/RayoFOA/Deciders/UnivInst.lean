@@ -407,8 +407,8 @@ private theorem sat_not_ex_of_fix_y2 (body : Formula 2) (c : Term 1) (ψ : Formu
       h).mp hv1
   exact hsat ⟨v1, v2, hbody⟩
 
-/-- Decider 4b: for `¬(∃y1. ∃y2. body)`, instantiate `y1` or `y2` with `0` or `1`
-    and delegate to `decideUnivInst`. -/
+/-- Decider 4b: for `¬(∃y1. ∃y2. body)`, instantiate `y1` or `y2` with
+    `0`, `1`, `2`, or `x` (`Term.var 1`) and delegate to `decideUnivInst`. -/
 def decideUnivInst2 : Formula 0 → Bool
   | .not (.ex (.ex body)) =>
     let tryY1 (c : Term 1) : Bool :=
@@ -419,7 +419,8 @@ def decideUnivInst2 : Formula 0 → Bool
       match body.instToDepth1QF 0 1 c with
       | some ψ => decideUnivInst (.not (.ex ψ))
       | none => false
-    tryY1 .zero || tryY1 (.succ .zero) || tryY2 .zero || tryY2 (.succ .zero)
+    tryY1 .zero || tryY1 (.succ .zero) || tryY1 (.succ (.succ .zero)) || tryY1 (.var 1) ||
+    tryY2 .zero || tryY2 (.succ .zero) || tryY2 (.succ (.succ .zero)) || tryY2 (.var 1)
   | _ => false
 
 theorem decideUnivInst2_sound (φ : Formula 0) (h : decideUnivInst2 φ = true) :
@@ -428,27 +429,35 @@ theorem decideUnivInst2_sound (φ : Formula 0) (h : decideUnivInst2 φ = true) :
   | .not (.ex (.ex body)) =>
     simp only [decideUnivInst2, Bool.or_eq_true] at h
     intro m hsat
-    rcases h with ((h1 | h2) | h3) | h4
-    · cases hi : body.instToDepth1QF 1 0 .zero with
-      | none => simp [hi] at h1
+    have goY1 : ∀ c : Term 1,
+        (match body.instToDepth1QF 1 0 c with
+         | some ψ => decideUnivInst (.not (.ex ψ))
+         | none => false) = true → False := by
+      intro c hc
+      cases hi : body.instToDepth1QF 1 0 c with
+      | none => simp [hi] at hc
       | some ψ =>
-        simp [hi] at h1
-        exact decideUnivInst_sound _ h1 m (sat_not_ex_of_fix_y1 body .zero ψ hi m hsat)
-    · cases hi : body.instToDepth1QF 1 0 (.succ .zero) with
-      | none => simp [hi] at h2
+        simp [hi] at hc
+        exact decideUnivInst_sound _ hc m (sat_not_ex_of_fix_y1 body c ψ hi m hsat)
+    have goY2 : ∀ c : Term 1,
+        (match body.instToDepth1QF 0 1 c with
+         | some ψ => decideUnivInst (.not (.ex ψ))
+         | none => false) = true → False := by
+      intro c hc
+      cases hi : body.instToDepth1QF 0 1 c with
+      | none => simp [hi] at hc
       | some ψ =>
-        simp [hi] at h2
-        exact decideUnivInst_sound _ h2 m (sat_not_ex_of_fix_y1 body (.succ .zero) ψ hi m hsat)
-    · cases hi : body.instToDepth1QF 0 1 .zero with
-      | none => simp [hi] at h3
-      | some ψ =>
-        simp [hi] at h3
-        exact decideUnivInst_sound _ h3 m (sat_not_ex_of_fix_y2 body .zero ψ hi m hsat)
-    · cases hi : body.instToDepth1QF 0 1 (.succ .zero) with
-      | none => simp [hi] at h4
-      | some ψ =>
-        simp [hi] at h4
-        exact decideUnivInst_sound _ h4 m (sat_not_ex_of_fix_y2 body (.succ .zero) ψ hi m hsat)
+        simp [hi] at hc
+        exact decideUnivInst_sound _ hc m (sat_not_ex_of_fix_y2 body c ψ hi m hsat)
+    rcases h with ((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8
+    · exact goY1 .zero h1
+    · exact goY1 (.succ .zero) h2
+    · exact goY1 (.succ (.succ .zero)) h3
+    · exact goY1 (.var 1) h4
+    · exact goY2 .zero h5
+    · exact goY2 (.succ .zero) h6
+    · exact goY2 (.succ (.succ .zero)) h7
+    · exact goY2 (.var 1) h8
   | .eq _ _ | .and _ _ | .ex _
   | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
   | .not (.ex (.eq _ _)) | .not (.ex (.not _)) | .not (.ex (.and _ _)) =>
@@ -481,23 +490,111 @@ private theorem term_eval_indep_var0 {d : Nat} (t : Term (d + 1)) (h : termNoVar
     simp only [termNoVar0, Bool.and_eq_true] at h
     simp [Term.eval, iha h.1, ihb h.2]
 
+/-- True if `t` evaluates to `0` whenever de Bruijn index `0` is `0`. -/
+private def termZeroAtVar0 {d : Nat} : Term d → Bool
+  | .zero => true
+  | .var i => i.val == 0
+  | .succ _ => false
+  | .add a b => termZeroAtVar0 a && termZeroAtVar0 b
+  | .mul a b => termZeroAtVar0 a || termZeroAtVar0 b
+
+private theorem term_eval_zero_at_var0 {d : Nat} (t : Term (d + 1)) (h : termZeroAtVar0 t = true)
+    (env : Fin (d + 1) → Nat) : t.eval (extendEnv 0 env) = 0 := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    rcases i with ⟨idx, hidx⟩
+    cases idx with
+    | zero => rfl
+    | succ j => simp [termZeroAtVar0] at h
+  | succ _ => simp [termZeroAtVar0] at h
+  | add a b iha ihb =>
+    simp only [termZeroAtVar0, Bool.and_eq_true] at h
+    simp [Term.eval, iha h.1, ihb h.2]
+  | mul a b iha ihb =>
+    simp only [termZeroAtVar0, Bool.or_eq_true] at h
+    simp only [Term.eval]
+    rcases h with ha | hb
+    · rw [iha ha]; simp
+    · rw [ihb hb]; simp
+
+/-- True if `t` is strictly increasing in var 0 between `0` and `1`:
+    `t.eval (extendEnv 0 env) < t.eval (extendEnv 1 env)`. -/
+private def termStrictInVar0 {d : Nat} : Term d → Bool
+  | .var i => i.val == 0
+  | .succ s => termStrictInVar0 s
+  | .add a b => (termStrictInVar0 a && termNoVar0 b) || (termNoVar0 a && termStrictInVar0 b) ||
+                (termStrictInVar0 a && termStrictInVar0 b)
+  | .mul a b =>
+    match a, b with
+    | .succ _, _ => termNoVar0 a && termStrictInVar0 b
+    | _, .succ _ => termStrictInVar0 a && termNoVar0 b
+    | _, _ => false
+  | .zero => false
+
+private theorem term_eval_strict_var0 {d : Nat} (t : Term (d + 1)) (h : termStrictInVar0 t = true)
+    (env : Fin (d + 1) → Nat) :
+    t.eval (extendEnv 0 env) < t.eval (extendEnv 1 env) := by
+  induction t with
+  | zero => simp [termStrictInVar0] at h
+  | var i =>
+    rcases i with ⟨idx, hidx⟩
+    cases idx with
+    | zero => simp [Term.eval, extendEnv]
+    | succ j => simp [termStrictInVar0] at h
+  | succ s ih =>
+    simp only [termStrictInVar0] at h
+    have := ih h; simp [Term.eval]; omega
+  | add a b iha ihb =>
+    simp only [termStrictInVar0, Bool.or_eq_true, Bool.and_eq_true] at h
+    simp only [Term.eval]
+    rcases h with (⟨ha, hb⟩ | ⟨ha, hb⟩) | ⟨ha, hb⟩
+    · have h1 := iha ha; have h2 := term_eval_indep_var0 b hb 0 1 env; omega
+    · have h1 := term_eval_indep_var0 a ha 0 1 env; have h2 := ihb hb; omega
+    · have h1 := iha ha; have h2 := ihb hb; omega
+  | mul a b iha ihb =>
+    cases a with
+    | succ a' =>
+      simp only [termStrictInVar0, Bool.and_eq_true] at h
+      have ha := term_eval_indep_var0 (.succ a') h.1 0 1 env
+      have hb := ihb h.2
+      simp only [Term.eval] at ha ⊢
+      rw [← ha]
+      exact Nat.mul_lt_mul_of_pos_left hb (Nat.succ_pos _)
+    | zero | var _ | add _ _ | mul _ _ =>
+      cases b with
+      | succ b' =>
+        simp only [termStrictInVar0, Bool.and_eq_true] at h
+        have ha := iha h.1
+        have hb := term_eval_indep_var0 (.succ b') h.2 0 1 env
+        simp only [Term.eval] at hb ⊢
+        rw [← hb]
+        exact Nat.mul_lt_mul_of_pos_right ha (Nat.succ_pos _)
+      | zero | var _ | add _ _ | mul _ _ => simp [termStrictInVar0] at h
+
 /-- True if `∃y. body` is guaranteed satisfiable for all outer environments `env`. -/
-private def exAlwaysSat {d : Nat} : Formula (d + 1) → Bool
+def exAlwaysSat {d : Nat} : Formula (d + 1) → Bool
   | .eq a b =>
     (a == .var ⟨0, Nat.zero_lt_succ _⟩ && termNoVar0 b) ||
-    (b == .var ⟨0, Nat.zero_lt_succ _⟩ && termNoVar0 a)
+    (b == .var ⟨0, Nat.zero_lt_succ _⟩ && termNoVar0 a) ||
+    (termZeroAtVar0 a && termZeroAtVar0 b) ||
+    match a, b with
+    | .succ a', .succ b' =>
+      (a' == .var ⟨0, Nat.zero_lt_succ _⟩ && termNoVar0 b') ||
+      (b' == .var ⟨0, Nat.zero_lt_succ _⟩ && termNoVar0 a')
+    | _, _ => false
   | .not (.eq a b) =>
-    (a == .var ⟨0, Nat.zero_lt_succ _⟩ && termNoVar0 b) ||
-    (b == .var ⟨0, Nat.zero_lt_succ _⟩ && termNoVar0 a)
+    (termNoVar0 a && termStrictInVar0 b) ||
+    (termStrictInVar0 a && termNoVar0 b)
   | _ => false
 
-private theorem exAlwaysSat_sound {d : Nat} (body : Formula (d + 1))
+theorem exAlwaysSat_sound {d : Nat} (body : Formula (d + 1))
     (h : exAlwaysSat body = true) (env : Fin (d + 1) → Nat) :
     ∃ v : Nat, body.eval (extendEnv v env) := by
   match body with
   | .eq a b =>
     simp only [exAlwaysSat, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-    rcases h with ⟨rfl, hb⟩ | ⟨rfl, ha⟩
+    rcases h with ((⟨rfl, hb⟩ | ⟨rfl, ha⟩) | ⟨ha0, hb0⟩) | hsucc
     · let v := b.eval (extendEnv 0 env)
       refine ⟨v, ?_⟩
       simp only [Formula.eval, Term.eval, extendEnv]
@@ -506,19 +603,37 @@ private theorem exAlwaysSat_sound {d : Nat} (body : Formula (d + 1))
       refine ⟨v, ?_⟩
       simp only [Formula.eval, Term.eval, extendEnv]
       exact (term_eval_indep_var0 a ha 0 v env).symm
+    · refine ⟨0, ?_⟩
+      simp only [Formula.eval, term_eval_zero_at_var0 a ha0 env, term_eval_zero_at_var0 b hb0 env]
+    · cases a with
+      | succ a' =>
+        cases b with
+        | succ b' =>
+          simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hsucc
+          rcases hsucc with ⟨rfl, hb⟩ | ⟨rfl, ha⟩
+          · let v := b'.eval (extendEnv 0 env)
+            refine ⟨v, ?_⟩
+            simp only [Formula.eval, Term.eval, extendEnv]
+            exact congrArg Nat.succ (term_eval_indep_var0 b' hb 0 v env)
+          · let v := a'.eval (extendEnv 0 env)
+            refine ⟨v, ?_⟩
+            simp only [Formula.eval, Term.eval, extendEnv]
+            exact congrArg Nat.succ (term_eval_indep_var0 a' ha 0 v env).symm
+        | zero | var _ | add _ _ | mul _ _ => simp at hsucc
+      | zero | var _ | add _ _ | mul _ _ => simp at hsucc
   | .not (.eq a b) =>
-    simp only [exAlwaysSat, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-    rcases h with ⟨rfl, hb⟩ | ⟨rfl, ha⟩
-    · let v := b.eval (extendEnv 0 env) + 1
-      refine ⟨v, ?_⟩
-      simp only [Formula.eval, Term.eval, extendEnv]
-      rw [term_eval_indep_var0 b hb v 0 env]
-      omega
-    · let v := a.eval (extendEnv 0 env) + 1
-      refine ⟨v, ?_⟩
-      simp only [Formula.eval, Term.eval, extendEnv]
-      rw [term_eval_indep_var0 a ha v 0 env]
-      omega
+    simp only [exAlwaysSat, Bool.or_eq_true, Bool.and_eq_true] at h
+    rcases h with ⟨ha, hb⟩ | ⟨ha, hb⟩
+    · have hlt := term_eval_strict_var0 b hb env
+      have haeq := term_eval_indep_var0 a ha 0 1 env
+      by_cases h0 : a.eval (extendEnv 0 env) = b.eval (extendEnv 0 env)
+      · exact ⟨1, by simp only [Formula.eval]; omega⟩
+      · exact ⟨0, by simp only [Formula.eval]; exact h0⟩
+    · have hlt := term_eval_strict_var0 a ha env
+      have hbeq := term_eval_indep_var0 b hb 0 1 env
+      by_cases h0 : a.eval (extendEnv 0 env) = b.eval (extendEnv 0 env)
+      · exact ⟨1, by simp only [Formula.eval]; omega⟩
+      · exact ⟨0, by simp only [Formula.eval]; exact h0⟩
   | .not (.not _) | .not (.and _ _) | .not (.ex _) | .and _ _ | .ex _ =>
     simp [exAlwaysSat] at h
 
@@ -543,5 +658,28 @@ theorem decideInnerExTaut_sound (φ : Formula 0) (h : decideInnerExTaut φ = tru
   | .ex (.eq _ _) | .ex (.and _ _) | .ex (.ex _)
   | .ex (.not (.eq _ _)) | .ex (.not (.not _)) | .ex (.not (.and _ _)) =>
     simp [decideInnerExTaut] at h
+
+/-- Decider 4d: if `φ = ¬(∃y1. ¬(∃y2. body))` and `exAlwaysSat body = true`,
+    then `Sat φ m` holds for ALL `m` (multiple solutions, hence no unique solution). -/
+def decideNotExNotExTaut : Formula 0 → Bool
+  | .not (.ex (.not (.ex body))) => exAlwaysSat body
+  | _ => false
+
+theorem decideNotExNotExTaut_sound (φ : Formula 0) (h : decideNotExNotExTaut φ = true) :
+    ∀ m : Nat, ¬ UniqueSol φ m := by
+  match φ with
+  | .not (.ex (.not (.ex body))) =>
+    intro m ⟨_, huniq⟩
+    have hsat : ∀ k : Nat, Sat (.not (.ex (.not (.ex body)))) k := fun k => by
+      rintro ⟨v1, hv1⟩
+      exact hv1 (exAlwaysSat_sound body h (extendEnv v1 (fun _ => k)))
+    have e0 := huniq 0 (hsat 0)
+    have e1 := huniq 1 (hsat 1)
+    omega
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.and _ _)) | .not (.ex (.ex _))
+  | .not (.ex (.not (.eq _ _))) | .not (.ex (.not (.not _))) | .not (.ex (.not (.and _ _))) =>
+    simp [decideNotExNotExTaut] at h
 
 end RayoFOA

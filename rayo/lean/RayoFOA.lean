@@ -17,3 +17,4 @@ import RayoFOA.Proofs.Size6
 import RayoFOA.Proofs.Size7
 import RayoFOA.Proofs.Size8
 import RayoFOA.Proofs.Size9
+import RayoFOA.Proofs.Size10

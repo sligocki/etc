@@ -145,8 +145,17 @@ private theorem sat_of_not_ex_inst (body : Formula 1) (t : Term 0) (ψ : Formula
       rfl rfl hb').mp hb'_sat
   exact h_sat ⟨t.eval (fun _ => m), hbody⟩
 
+/-- Extract a candidate witness `t : Term 0` from `body : Formula 1` when `body`
+    has the form `y = rhs(x)` or `lhs(x) = y`. Soundness does not depend on how
+    `tw` is chosen — `sat_of_not_ex_inst` is valid for any `Term 0`! -/
+private def extractWitness : Formula 1 → Option (Term 0)
+  | .eq (.var ⟨0, _⟩) rhs => rhs.subst0Gen .zero
+  | .eq lhs (.var ⟨0, _⟩) => lhs.subst0Gen .zero
+  | _ => none
+
 /-- Decider 4: returns `true` if `φ` is `¬(∃y. body)` and instantiating `y`
-    with `0`, `1`, `x`, `S(x)`, or `(0 ∧ 1)` yields a QF unsatisfiable formula. -/
+    with `0`, `1`, `x`, `S(x)`, a syntactic witness `tw`, or `(0 ∧ 1)` yields a
+    QF unsatisfiable formula. -/
 def decideUnivInst : Formula 0 → Bool
   | .not (.ex body) =>
     let t0 : Term 0 := .zero
@@ -157,11 +166,15 @@ def decideUnivInst : Formula 0 → Bool
       match instNotQF body t with
       | some ψ => decideQFUnsat ψ
       | none   => false
+    let wit : Bool :=
+      match extractWitness body with
+      | some tw => single tw
+      | none    => false
     let pair01 : Bool :=
       match instNotQF body t0, instNotQF body t1 with
       | some ψ0, some ψ1 => decideQFUnsat (.and ψ0 ψ1)
       | _, _             => false
-    single t0 || single t1 || single tx || single tsx || pair01
+    single t0 || single t1 || single tx || single tsx || wit || pair01
   | _ => false
 
 theorem decideUnivInst_sound (φ : Formula 0) (h : decideUnivInst φ = true) :
@@ -178,7 +191,7 @@ theorem decideUnivInst_sound (φ : Formula 0) (h : decideUnivInst φ = true) :
     | ex body =>
       simp only [decideUnivInst, Bool.or_eq_true] at h
       intro m hsat
-      rcases h with (((h0 | h1) | hx) | hsx) | h01
+      rcases h with ((((h0 | h1) | hx) | hsx) | hwit) | h01
       · cases hi : instNotQF body .zero with
         | none => simp [hi] at h0
         | some ψ =>
@@ -199,6 +212,15 @@ theorem decideUnivInst_sound (φ : Formula 0) (h : decideUnivInst φ = true) :
         | some ψ =>
           simp [hi] at hsx
           exact decideQFUnsat_sound ψ hsx m (sat_of_not_ex_inst body (.succ (.var 0)) ψ hi m hsat)
+      · cases hw : extractWitness body with
+        | none => simp [hw] at hwit
+        | some tw =>
+          simp [hw] at hwit
+          cases hi : instNotQF body tw with
+          | none => simp [hi] at hwit
+          | some ψ =>
+            simp [hi] at hwit
+            exact decideQFUnsat_sound ψ hwit m (sat_of_not_ex_inst body tw ψ hi m hsat)
       · cases hi0 : instNotQF body .zero with
         | none => simp [hi0] at h01
         | some ψ0 =>

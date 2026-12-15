@@ -1,12 +1,16 @@
 import RayoFOA.Defs
 import RayoFOA.Enum
+import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.FreeVar
 import RayoFOA.Deciders.Eval
+import RayoFOA.Deciders.EvalExact
 import RayoFOA.Deciders.PolyQF
 import RayoFOA.Deciders.UnivInst
 import RayoFOA.Deciders.UnusedEx
+import RayoFOA.Deciders.PolyPos
 import RayoFOA.Deciders.Combined
 import RayoFOA.Proofs.Size3
 import RayoFOA.Proofs.Size4
 import RayoFOA.Proofs.Size5
 import RayoFOA.Proofs.Size6
+import RayoFOA.Proofs.Size7

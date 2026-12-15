@@ -2,9 +2,11 @@ import RayoFOA.Defs
 import RayoFOA.Enum
 import RayoFOA.Deciders.FreeVar
 import RayoFOA.Deciders.Eval
+import RayoFOA.Deciders.EvalExact
 import RayoFOA.Deciders.PolyQF
 import RayoFOA.Deciders.UnivInst
 import RayoFOA.Deciders.UnusedEx
+import RayoFOA.Deciders.PolyPos
 
 /-!
 # Combined Decider & `IsRayoFOA` Proof Harness
@@ -23,20 +25,22 @@ def decideBound (k : Nat) (φ : Formula 0) : Bool :=
   decideNoFreeVar φ ||
   decidePolyQF k φ ||
   decideUnusedEx k φ ||
-  decideDominated (k + 2) k φ ||
-  decideMultiple (k + 2) (k + 4) φ ||
-  decideUnivInst φ
+  decideDominatedExact (k + 2) 32 k φ ||
+  decideMultipleExact (k + 2) 32 (k + 4) φ ||
+  decideUnivInst φ ||
+  decidePolyPos φ
 
 theorem decideBound_sound (k : Nat) (φ : Formula 0) (h : decideBound k φ = true) :
     ∀ m : Nat, UniqueSol φ m → m ≤ k := by
   simp only [decideBound, Bool.or_eq_true] at h
-  rcases h with ((((h1 | h2) | h3) | h4) | h5) | h6
+  rcases h with (((((h1 | h2) | h3) | h4) | h5) | h6) | h7
   · intro m hm; exact absurd hm (decideNoFreeVar_sound φ h1 m)
   · exact decidePolyQF_sound k φ h2
   · exact decideUnusedEx_sound k φ h3
-  · exact decideDominated_sound (k + 2) k φ h4
-  · intro m hm; exact absurd hm (decideMultiple_sound (k + 2) (k + 4) φ h5 m)
+  · exact decideDominatedExact_sound (k + 2) 32 k φ h4
+  · intro m hm; exact absurd hm (decideMultipleExact_sound (k + 2) 32 (k + 4) φ h5 m)
   · intro m hm; exact absurd hm.1 (decideUnivInst_sound φ h6 m)
+  · intro m hm; exact absurd hm (decidePolyPos_sound φ h7 m)
 
 /-- Filter a cover down to only the holdout formulas not decided by `decideBound k`. -/
 def holdoutsOf (k : Nat) (cover : List (Formula 0)) : List (Formula 0) :=

@@ -1,0 +1,6 @@
+name = "RayoFOA"
+version = "0.1.0"
+defaultTargets = ["RayoFOA"]
+
+[[lean_lib]]
+name = "RayoFOA"

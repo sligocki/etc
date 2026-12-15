@@ -30,10 +30,17 @@ def decideBound (k : Nat) (φ : Formula 0) : Bool :=
   decideNotExNotExTaut φ ||
   decideDominated 1 (min k 2) φ ||
   decideProdOneXLe k φ ||
-  decideNotExExDom φ ||
+  decideSuccDiv k φ ||
+  decideNotExExDom k φ ||
+  decideForallExUnsat φ ||
+  decideForallExDom k φ ||
+  decideExNotExIdent φ ||
   decidePolyPos φ ||
+  decideExBivBound k φ ||
+  decideNotExAddBound k φ ||
   decideUnivInst φ ||
   decideUnivInst2 φ ||
+  decideUnivInst3 φ ||
   decideConj k φ ||
   decideUnusedEx k φ ||
   decideDominatedExact 3 12 k φ ||
@@ -42,24 +49,31 @@ def decideBound (k : Nat) (φ : Formula 0) : Bool :=
 theorem decideBound_sound (k : Nat) (φ : Formula 0) (h : decideBound k φ = true) :
     ∀ m : Nat, UniqueSol φ m → m ≤ k := by
   simp only [decideBound, Bool.or_eq_true] at h
-  rcases h with ((((((((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8) | h9) | h10) | h11) | h12) | h13) | h14
+  rcases h with (((((((((((((((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8) | h9) | h10) | h11) | h12) | h13) | h14) | h15) | h16) | h17) | h18) | h19) | h20) | h21
   · intro m hm; exact absurd hm (decideNoFreeVar_sound φ h1 m)
   · exact decidePolyQF_sound k φ h2
   · intro m hm; exact absurd hm.1 (decideInnerExTaut_sound φ h3 m)
   · intro m hm; exact absurd hm (decideNotExNotExTaut_sound φ h4 m)
   · intro m hm; exact Nat.le_trans (decideDominated_sound 1 (min k 2) φ h5 m hm) (Nat.min_le_left k 2)
   · exact decideProdOneXLe_sound k φ h6
-  · exact decideNotExExDom_sound k φ h7
-  · intro m hm; exact absurd hm (decidePolyPos_sound φ h8 m)
-  · intro m hm; exact absurd hm.1 (decideUnivInst_sound φ h9 m)
-  · intro m hm; exact absurd hm.1 (decideUnivInst2_sound φ h10 m)
-  · exact decideConj_sound k φ h11
-  · exact decideUnusedEx_sound k φ h12
-  · exact decideDominatedExact_sound 3 12 k φ h13
-  · simp only [Bool.and_eq_true, beq_iff_eq] at h14
+  · exact decideSuccDiv_sound k φ h7
+  · exact decideNotExExDom_sound k φ h8
+  · intro m hm; exact absurd hm.1 (decideForallExUnsat_sound φ h9 m)
+  · exact decideForallExDom_sound k φ h10
+  · intro m hm; exact absurd hm (decideExNotExIdent_sound φ h11 m)
+  · intro m hm; exact absurd hm (decidePolyPos_sound φ h12 m)
+  · exact decideExBivBound_sound k φ h13
+  · exact decideNotExAddBound_sound k φ h14
+  · intro m hm; exact absurd hm.1 (decideUnivInst_sound φ h15 m)
+  · intro m hm; exact absurd hm.1 (decideUnivInst2_sound φ h16 m)
+  · intro m hm; exact absurd hm.1 (decideUnivInst3_sound φ h17 m)
+  · exact decideConj_sound k φ h18
+  · exact decideUnusedEx_sound k φ h19
+  · exact decideDominatedExact_sound 3 12 k φ h20
+  · simp only [Bool.and_eq_true, beq_iff_eq] at h21
     intro m ⟨_, huniq⟩
-    have e1 := huniq (k + 1) (evalExact_ttrue h14.1)
-    have e2 := huniq (k + 2) (evalExact_ttrue h14.2)
+    have e1 := huniq (k + 1) (evalExact_ttrue h21.1)
+    have e2 := huniq (k + 2) (evalExact_ttrue h21.2)
     omega
 
 /-- Filter a cover down to only the holdout formulas not decided by `decideBound k`. -/

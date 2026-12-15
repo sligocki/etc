@@ -15,9 +15,9 @@ import RayoFOA.Proofs.Size10Chunk4
 /-!
 # Proof that `Rayo_FOA(10) = 7`
 
-Decomposes `enumPrunedExact 10` symbolically by its top-level constructors via
-`enumPrunedFormulas_step`, delegating each small sub-slice to `Size10Chunk1..4`.
-Zero full-list `rfl` is ever evaluated, keeping peak memory low.
+Decomposes `enumPrunedExact 10` (4,533 formulas) symbolically by its top-level
+constructors via `enumPrunedFormulas_step`, delegating each sub-slice to
+`Size10Chunk1..4` (only 15 holdouts total).
 -/
 
 namespace RayoFOA
@@ -34,7 +34,7 @@ private theorem mem_wrapNot {l : List (Formula 0)} {f : Formula 0}
   exact ⟨f, hf, by simp [hnot]⟩
 
 private theorem mem_wrapEx {l : List (Formula 1)} {f : Formula 1}
-    (hf : f ∈ l) (huse : f.usesVarAt 0 = true) : Formula.ex f ∈ wrapEx l := by
+    (hf : f ∈ l) (huse : (f.usesVarAt 0 && !f.isSplittableAnd) = true) : Formula.ex f ∈ wrapEx l := by
   simp only [wrapEx, List.mem_flatMap]
   exact ⟨f, hf, by simp [huse]⟩
 
@@ -112,9 +112,9 @@ theorem rayoFOA_10 : IsRayoFOA 10 7 := by
         · have hho := mem_holdouts10 (mem_wrapNot hf_ex hnot) hfree hdec
           exact size10_chunk2_bound (.not f) hho m hm
         · simp only [List.mem_flatMap, List.mem_range] at hf_and
-          rcases hf_and with ⟨sa, hsa, a, ha, b, hb, hfeq⟩
+          rcases hf_and with ⟨sa, hsa, a, ha, hrest⟩
           have hf_sa : f ∈ andsAt 0 8 sa := by
-            simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hfeq⟩
+            simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, hrest⟩
           have hho := mem_holdouts10 (mem_wrapNot hf_sa hnot) hfree hdec
           match sa with
           | 0 => simp [andsAt, enumPrunedFormulas_zero] at hf_sa
@@ -126,7 +126,7 @@ theorem rayoFOA_10 : IsRayoFOA 10 7 := by
     · -- Top-level `ex`
       simp only [List.mem_flatMap] at hexs
       rcases hexs with ⟨f, hf, hφeq⟩
-      cases huse : f.usesVarAt 0 with
+      cases huse : (f.usesVarAt 0 && !f.isSplittableAnd) with
       | false => simp [huse] at hφeq
       | true =>
         simp only [huse, ↓reduceIte, List.mem_singleton] at hφeq
@@ -143,31 +143,31 @@ theorem rayoFOA_10 : IsRayoFOA 10 7 := by
           match sa with
           | 0 => simp [enumPrunedTerms_zero] at ha
           | 1 => rw [s10_exEqs_1] at hho; cases hho
-          | 2 => exact size10_chunk3_bound (.ex f) (Or.inl hho) m hm
-          | 3 => exact size10_chunk3_bound (.ex f) (Or.inr hho) m hm
+          | 2 => rw [s10_exEqs_2] at hho; cases hho
+          | 3 => exact size10_chunk3_bound (.ex f) hho m hm
           | 4 => rw [s10_exEqs_4] at hho; cases hho
           | sa' + 5 => omega
         · have hho := mem_holdouts10 (mem_wrapEx hf_not huse) hfree hdec
-          exact size10_chunk4_bound (.ex f) (Or.inl hho) m hm
+          rw [size10_chunk4_eq_not] at hho; cases hho
         · have hho := mem_holdouts10 (mem_wrapEx hf_ex huse) hfree hdec
           rw [s10_exExs] at hho; cases hho
         · simp only [List.mem_flatMap, List.mem_range] at hf_and
-          rcases hf_and with ⟨sa, hsa, a, ha, b, hb, hfeq⟩
+          rcases hf_and with ⟨sa, hsa, a, ha, hrest⟩
           have hf_sa : f ∈ andsAt 1 8 sa := by
-            simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hfeq⟩
+            simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, hrest⟩
           have hho := mem_holdouts10 (mem_wrapEx hf_sa huse) hfree hdec
           match sa with
           | 0 => simp [andsAt, enumPrunedFormulas_zero] at hf_sa
           | 1 => simp [andsAt, enumPrunedFormulas_one] at hf_sa
           | 2 => simp [andsAt, enumPrunedFormulas_two] at hf_sa
-          | 3 => exact size10_chunk4_bound (.ex f) (Or.inr (Or.inl hho)) m hm
-          | 4 => exact size10_chunk4_bound (.ex f) (Or.inr (Or.inr hho)) m hm
+          | 3 => rw [size10_chunk4_eq_and3] at hho; cases hho
+          | 4 => rw [size10_chunk4_eq_and4] at hho; cases hho
           | sa' + 5 => omega
     · -- Top-level `and`
       simp only [List.mem_flatMap, List.mem_range] at hands
-      rcases hands with ⟨sa, hsa, a, ha, b, hb, hφeq⟩
+      rcases hands with ⟨sa, hsa, a, ha, hrest⟩
       have hmem_sa : φ ∈ andsAt 0 9 sa := by
-        simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hφeq⟩
+        simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, hrest⟩
       have hho := mem_holdouts10 hmem_sa hfree hdec
       match sa with
       | 0 => simp [andsAt, enumPrunedFormulas_zero] at hmem_sa

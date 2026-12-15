@@ -1,6 +1,6 @@
 import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.Combined
-import RayoFOA.Proofs.Size10Chunk1
+import RayoFOA.Proofs.Size10
 
 /-!
 # Size 11 — Constructor Sub-Slices (Zero-Holdout Slices)

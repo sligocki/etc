@@ -8,9 +8,12 @@ import RayoFOA.Deciders.PolyQF
 import RayoFOA.Deciders.UnivInst
 import RayoFOA.Deciders.UnusedEx
 import RayoFOA.Deciders.PolyPos
+import RayoFOA.Deciders.Conj
 import RayoFOA.Deciders.Combined
 import RayoFOA.Proofs.Size3
 import RayoFOA.Proofs.Size4
 import RayoFOA.Proofs.Size5
 import RayoFOA.Proofs.Size6
 import RayoFOA.Proofs.Size7
+import RayoFOA.Proofs.Size8
+import RayoFOA.Proofs.Size9

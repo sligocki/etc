@@ -1,5 +1,6 @@
 import RayoFOA.Defs
 import RayoFOA.Enum
+import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.FreeVar
 import RayoFOA.Deciders.Eval
 import RayoFOA.Deciders.EvalExact
@@ -7,6 +8,7 @@ import RayoFOA.Deciders.PolyQF
 import RayoFOA.Deciders.UnivInst
 import RayoFOA.Deciders.UnusedEx
 import RayoFOA.Deciders.PolyPos
+import RayoFOA.Deciders.Conj
 
 /-!
 # Combined Decider & `IsRayoFOA` Proof Harness
@@ -28,19 +30,25 @@ def decideBound (k : Nat) (φ : Formula 0) : Bool :=
   decideDominatedExact (k + 2) 32 k φ ||
   decideMultipleExact (k + 2) 32 (k + 4) φ ||
   decideUnivInst φ ||
-  decidePolyPos φ
+  decideUnivInst2 φ ||
+  decideInnerExTaut φ ||
+  decidePolyPos φ ||
+  decideConj k φ
 
 theorem decideBound_sound (k : Nat) (φ : Formula 0) (h : decideBound k φ = true) :
     ∀ m : Nat, UniqueSol φ m → m ≤ k := by
   simp only [decideBound, Bool.or_eq_true] at h
-  rcases h with (((((h1 | h2) | h3) | h4) | h5) | h6) | h7
+  rcases h with ((((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8) | h9) | h10
   · intro m hm; exact absurd hm (decideNoFreeVar_sound φ h1 m)
   · exact decidePolyQF_sound k φ h2
   · exact decideUnusedEx_sound k φ h3
   · exact decideDominatedExact_sound (k + 2) 32 k φ h4
   · intro m hm; exact absurd hm (decideMultipleExact_sound (k + 2) 32 (k + 4) φ h5 m)
   · intro m hm; exact absurd hm.1 (decideUnivInst_sound φ h6 m)
-  · intro m hm; exact absurd hm (decidePolyPos_sound φ h7 m)
+  · intro m hm; exact absurd hm.1 (decideUnivInst2_sound φ h7 m)
+  · intro m hm; exact absurd hm.1 (decideInnerExTaut_sound φ h8 m)
+  · intro m hm; exact absurd hm (decidePolyPos_sound φ h9 m)
+  · exact decideConj_sound k φ h10
 
 /-- Filter a cover down to only the holdout formulas not decided by `decideBound k`. -/
 def holdoutsOf (k : Nat) (cover : List (Formula 0)) : List (Formula 0) :=
@@ -105,5 +113,24 @@ theorem numeralFormula_uniqueSol (k : Nat) : UniqueSol (numeralFormula k) k := b
   · intro m hm
     simp [Sat, numeralFormula, Formula.eval, Term.eval, Term.eval_numeral] at hm
     exact hm
+
+/-- Incremental step harness: prove `IsRayoFOA n k` using only exact-size pruned
+    formulas `enumPrunedExact n`, delegating all smaller sizes `s < n` to `h_smaller`. -/
+theorem isRayoFOA_of_prunedExact (n k : Nat) (champ : Formula 0)
+    (h_size : champ.size = n)
+    (h_uniq : UniqueSol champ k)
+    (h_smaller : ∀ s < n, ∀ φ : Formula 0, φ.size = s → ∀ m : Nat, UniqueSol φ m → m ≤ k)
+    (h_holdouts : ∀ φ ∈ holdoutsOf k (enumPrunedExact n), ∀ m : Nat, UniqueSol φ m → m ≤ k) :
+    IsRayoFOA n k := by
+  refine ⟨⟨champ, h_size, h_uniq⟩, ?_⟩
+  intro φ hφ m hm
+  rcases enumPrunedExact_step n φ hφ m hm with ⟨s', hs', ψ, hsz, hψ⟩ | ⟨ψ, hψ_mem, hψ_uniq⟩
+  · exact h_smaller s' hs' ψ hsz m hψ
+  · cases hdec : decideBound k ψ with
+    | true => exact decideBound_sound k ψ hdec m hψ_uniq
+    | false =>
+      have hmem : ψ ∈ holdoutsOf k (enumPrunedExact n) := by
+        simp [holdoutsOf, hψ_mem, hdec]
+      exact h_holdouts ψ hmem m hψ_uniq
 
 end RayoFOA

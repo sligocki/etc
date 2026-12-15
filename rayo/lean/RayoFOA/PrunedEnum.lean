@@ -536,7 +536,7 @@ theorem Term.lowerAt_of_not_usesVarAt {d : Nat} (k : Nat) (hk : k ≤ d + 1) (t 
     exact ⟨.mul a' b', by simp [Term.lowerAt, ha', hb']⟩
 
 theorem Formula.lowerAt_of_not_usesVarAt {d : Nat} (k : Nat) :
-    ∀ (hk : k ≤ d + 1) (φ : Formula (d + 1)),
+    k ≤ d + 1 → ∀ (φ : Formula (d + 1)),
       φ.usesVarAt k = false → ∃ φ', φ.lowerAt k = some φ'
   | hk, .eq a b, h => by
     simp only [Formula.usesVarAt, Bool.or_eq_false_iff] at h
@@ -1123,5 +1123,36 @@ theorem enumPrunedCover_isSoundCover (n : Nat) : IsSoundCover n (enumPrunedCover
   refine ⟨φ', ?_, huniq'⟩
   simp only [enumPrunedCover, List.mem_filter, List.mem_flatMap, List.mem_range]
   exact ⟨⟨s', by omega, hmem⟩, huses⟩
+
+/-- Exact-size pruned formulas at depth `0` that mention the free variable `x`. -/
+def enumPrunedExact (n : Nat) : List (Formula 0) :=
+  (enumPrunedFormulas 0 n).filter Formula.usesFreeVar
+
+theorem enumPrunedExact_step (n : Nat) (φ : Formula 0) (h_size : φ.size = n)
+    (m : Nat) (h_uniq : UniqueSol φ m) :
+    (∃ s' < n, ∃ ψ : Formula 0, ψ.size = s' ∧ UniqueSol ψ m) ∨
+    (∃ ψ ∈ enumPrunedExact n, UniqueSol ψ m) := by
+  obtain ⟨s', hs', φ', hmem, hsz, hev⟩ := exists_prunedFormula_aux n φ (by omega)
+  have huniq' : UniqueSol φ' m := by
+    refine ⟨(hev (fun _ => m)).mpr h_uniq.1, ?_⟩
+    intro m' hm'
+    exact h_uniq.2 m' ((hev (fun _ => m')).mp hm')
+  rcases Nat.lt_or_eq_of_le (by omega : s' ≤ n) with hlt | rfl
+  · exact Or.inl ⟨s', hlt, φ', hsz, huniq'⟩
+  · have huses : φ'.usesFreeVar = true := by
+      cases hu : φ'.usesFreeVar with
+      | true => rfl
+      | false =>
+        exfalso
+        exact decideNoFreeVar_sound φ' (by simp [decideNoFreeVar, hu]) m huniq'
+    exact Or.inr ⟨φ', by simp [enumPrunedExact, hmem, huses], huniq'⟩
+
+/-- Every `Formula d` has AST size at least 3. -/
+theorem Formula.size_ge_three {d : Nat} (φ : Formula d) : 3 ≤ φ.size := by
+  induction φ with
+  | eq a b => have := a.size_pos; have := b.size_pos; simp [Formula.size]; omega
+  | not f ih => simp [Formula.size]; omega
+  | ex f ih => simp [Formula.size]; omega
+  | and a b iha ihb => simp [Formula.size]; omega
 
 end RayoFOA

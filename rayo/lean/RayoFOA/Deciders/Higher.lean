@@ -145,7 +145,7 @@ theorem exAllExRefute_sound (a b : Term 3) (h : exAllExRefute a b = true) (x y1 
 
 /-! ## 3. `∃∀∀(≠)` Refutation by Pair-Witness Identity -/
 
-private def pairWitnessTerms : List (Term 1) :=
+def pairWitnessTerms : List (Term 1) :=
   [ .zero
   , .succ .zero
   , .var ⟨0, by omega⟩                               -- y1

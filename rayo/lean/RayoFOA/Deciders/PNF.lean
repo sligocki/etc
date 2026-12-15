@@ -312,36 +312,54 @@ theorem QF.eval_substAt {d : Nat} (k : Nat) (r : Term d) (q : QF (d + 1)) (env :
   | and a b iha ihb => simp [QF.substAt, QF.eval, iha, ihb]
   | or a b iha ihb => simp [QF.substAt, QF.eval, iha, ihb]
 
-def PNF.substAt : {d : Nat} → Nat → Term d → PNF (d + 1) → PNF d
-  | _, k, r, .qf q  => .qf (QF.substAt k r q)
-  | _, k, r, .all p => .all (PNF.substAt (k + 1) (r.liftAt 0) p)
-  | _, k, r, .ex p  => .ex (PNF.substAt (k + 1) (r.liftAt 0) p)
+def PNF.substAtAux : {d : Nat} → Nat → Nat → Term d → PNF (d + 1) → PNF d
+  | _, _, k, r, .qf q  => .qf (QF.substAt k r q)
+  | _, 0, _, _, _      => .qf (.eq .zero .zero)
+  | _, fuel + 1, k, r, .all p => .all (PNF.substAtAux fuel (k + 1) (r.liftAt 0) p)
+  | _, fuel + 1, k, r, .ex p  => .ex (PNF.substAtAux fuel (k + 1) (r.liftAt 0) p)
 
-theorem PNF.eval_substAt : {d : Nat} → (k : Nat) → (hk : k ≤ d + 1) → (r : Term d) → (p : PNF (d + 1)) →
-    (env : Fin (d + 1) → Nat) → (PNF.substAt k r p).eval env ↔ p.eval (pnfInsertEnv k (r.eval env) env)
-  | _, k, _, r, .qf q, env => by simp only [PNF.substAt, PNF.eval]; exact QF.eval_substAt k r q env
-  | _, k, hk, r, .all p, env => by
-    simp only [PNF.substAt, PNF.eval]
+def PNF.depth : {d : Nat} → PNF d → Nat
+  | _, .qf _  => 0
+  | _, .all p => p.depth + 1
+  | _, .ex p  => p.depth + 1
+
+def PNF.substAt {d : Nat} (k : Nat) (r : Term d) (p : PNF (d + 1)) : PNF d :=
+  PNF.substAtAux p.depth k r p
+
+private theorem PNF.eval_substAtAux : {d : Nat} → (fuel : Nat) → (k : Nat) → (hk : k ≤ d + 1) →
+    (r : Term d) → (p : PNF (d + 1)) → (hfuel : p.depth ≤ fuel) →
+    (env : Fin (d + 1) → Nat) → (PNF.substAtAux fuel k r p).eval env ↔ p.eval (pnfInsertEnv k (r.eval env) env)
+  | _, _, k, _, r, .qf q, _, env => by simp only [PNF.substAtAux, PNF.eval]; exact QF.eval_substAt k r q env
+  | _, 0, _, _, _, .all _, hfuel, _ => by simp [PNF.depth] at hfuel
+  | _, 0, _, _, _, .ex _, hfuel, _ => by simp [PNF.depth] at hfuel
+  | _, fuel + 1, k, hk, r, .all p, hfuel, env => by
+    simp only [PNF.substAtAux, PNF.eval]
     have hlift : ∀ w, (r.liftAt 0).eval (extendEnv w env) = r.eval env := fun w => by
       rw [← pnfInsertEnv_zero]; exact r.eval_liftAt 0 (Nat.zero_le _) w env
+    have hd : p.depth ≤ fuel := by simp [PNF.depth] at hfuel; omega
     constructor
     · intro h w
-      have hw := (PNF.eval_substAt (k + 1) (by omega) (r.liftAt 0) p (extendEnv w env)).mp (h w)
+      have hw := (PNF.eval_substAtAux fuel (k + 1) (by omega) (r.liftAt 0) p hd (extendEnv w env)).mp (h w)
       rw [hlift w, ← pnfInsertEnv_succ k hk] at hw; exact hw
     · intro h w
-      refine (PNF.eval_substAt (k + 1) (by omega) (r.liftAt 0) p (extendEnv w env)).mpr ?_
+      refine (PNF.eval_substAtAux fuel (k + 1) (by omega) (r.liftAt 0) p hd (extendEnv w env)).mpr ?_
       rw [hlift w, ← pnfInsertEnv_succ k hk]; exact h w
-  | _, k, hk, r, .ex p, env => by
-    simp only [PNF.substAt, PNF.eval]
+  | _, fuel + 1, k, hk, r, .ex p, hfuel, env => by
+    simp only [PNF.substAtAux, PNF.eval]
     have hlift : ∀ w, (r.liftAt 0).eval (extendEnv w env) = r.eval env := fun w => by
       rw [← pnfInsertEnv_zero]; exact r.eval_liftAt 0 (Nat.zero_le _) w env
+    have hd : p.depth ≤ fuel := by simp [PNF.depth] at hfuel; omega
     constructor
     · rintro ⟨w, hw⟩
-      have hw' := (PNF.eval_substAt (k + 1) (by omega) (r.liftAt 0) p (extendEnv w env)).mp hw
+      have hw' := (PNF.eval_substAtAux fuel (k + 1) (by omega) (r.liftAt 0) p hd (extendEnv w env)).mp hw
       rw [hlift w, ← pnfInsertEnv_succ k hk] at hw'; exact ⟨w, hw'⟩
     · rintro ⟨w, hw⟩
-      refine ⟨w, (PNF.eval_substAt (k + 1) (by omega) (r.liftAt 0) p (extendEnv w env)).mpr ?_⟩
+      refine ⟨w, (PNF.eval_substAtAux fuel (k + 1) (by omega) (r.liftAt 0) p hd (extendEnv w env)).mpr ?_⟩
       rw [hlift w, ← pnfInsertEnv_succ k hk]; exact hw
+
+theorem PNF.eval_substAt {d : Nat} (k : Nat) (hk : k ≤ d + 1) (r : Term d) (p : PNF (d + 1))
+    (env : Fin (d + 1) → Nat) : (PNF.substAt k r p).eval env ↔ p.eval (pnfInsertEnv k (r.eval env) env) :=
+  PNF.eval_substAtAux p.depth k hk r p (Nat.le_refl _) env
 
 theorem PNF.eval_subst0 {d : Nat} (r : Term d) (p : PNF (d + 1)) (env : Fin (d + 1) → Nat) :
     (PNF.substAt 0 r p).eval env ↔ p.eval (extendEnv (r.eval env) env) := by
@@ -400,7 +418,7 @@ theorem Term.eval_simp {d : Nat} (t : Term d) (env : Fin (d + 1) → Nat) :
       | var _ | add _ _ | mul _ _ => simp [Term.eval]
 
 /-- Lower a `Term (d + 1)` that does not use `var 0` to `Term d`. -/
-private def Term.lower0? {d : Nat} : Term (d + 1) → Option (Term d)
+def Term.lower0? {d : Nat} : Term (d + 1) → Option (Term d)
   | .zero => some .zero
   | .var ⟨0, _⟩ => none
   | .var ⟨i + 1, h⟩ => some (.var ⟨i, Nat.lt_of_succ_lt_succ h⟩)
@@ -415,7 +433,7 @@ private def Term.lower0? {d : Nat} : Term (d + 1) → Option (Term d)
     | _, _ => none
 
 /-- Lower a `Term (d + k)` that does not use `var 0 .. var (k - 1)` down to `Term d`. -/
-private def Term.lowerAt? {d : Nat} (k : Nat) : Term (d + k) → Option (Term d)
+def Term.lowerAt? {d : Nat} (k : Nat) : Term (d + k) → Option (Term d)
   | .zero => some .zero
   | .var i =>
     if h : k ≤ i.val then some (.var ⟨i.val - k, by omega⟩) else none
@@ -430,20 +448,21 @@ private def Term.lowerAt? {d : Nat} (k : Nat) : Term (d + k) → Option (Term d)
     | _, _ => none
 
 /-- Collect candidate witness terms `t : Term d` for `var k` from `var k = t` or `var k ≠ t` in `QF (d + k + 1)`. -/
-private def QF.varKWitnesses {d : Nat} (k : Nat) : QF (d + k + 1) → List (Term d)
+def QF.varKWitnesses {d : Nat} (k : Nat) : QF (d + k + 1) → List (Term d)
   | .eq a b | .neq a b =>
     let vk : Term (d + k + 1) := .var ⟨k, by omega⟩
     (if a == vk then match b.lowerAt? (k + 1) with | some t => [t] | none => [] else []) ++
     (if b == vk then match a.lowerAt? (k + 1) with | some t => [t] | none => [] else [])
   | .and a b | .or a b => a.varKWitnesses k ++ b.varKWitnesses k
 
-private def PNF.varKWitnesses {d : Nat} (k : Nat) : PNF (d + k + 1) → List (Term d)
-  | .qf q  => q.varKWitnesses k
-  | .all p => p.varKWitnesses (k + 1)
-  | .ex p  => p.varKWitnesses (k + 1)
+def PNF.varKWitnessesAux {d : Nat} : (fuel : Nat) → (k : Nat) → PNF (d + k + 1) → List (Term d)
+  | 0, _, _ => []
+  | _, k, .qf q  => q.varKWitnesses k
+  | fuel + 1, k, .all p => PNF.varKWitnessesAux fuel (k + 1) p
+  | fuel + 1, k, .ex p  => PNF.varKWitnessesAux fuel (k + 1) p
 
-private def PNF.var0Witnesses {d : Nat} (p : PNF (d + 1)) : List (Term d) :=
-  p.varKWitnesses 0
+def PNF.var0Witnesses {d : Nat} (p : PNF (d + 1)) : List (Term d) :=
+  PNF.varKWitnessesAux 8 0 p
 
 /-- True if `q : QF d` holds for ALL environments `env`. -/
 def QF.isAlwaysTrue {d : Nat} : QF d → Bool
@@ -525,7 +544,7 @@ theorem QF.not_eval_of_isAlwaysFalse {d : Nat} (q : QF d) (h : q.isAlwaysFalse =
     · exact iha h.1 ha
     · exact ihb h.2 hb
 
-private def baseTerms (d : Nat) : List (Term d) :=
+def baseTerms (d : Nat) : List (Term d) :=
   [ .zero, .succ .zero, .var ⟨d, Nat.lt_succ_self d⟩, .succ (.var ⟨d, Nat.lt_succ_self d⟩) ] ++
   (List.finRange d).map fun i => .var ⟨i.val, Nat.lt_succ_of_lt i.isLt⟩
 
@@ -675,7 +694,7 @@ private theorem Term.eval_lower0? {d : Nat} (t : Term (d + 1)) (t' : Term d)
       | some b' => simp [ha, hb] at h; subst h; simp [Term.eval, iha a' ha, ihb b' hb]
 
 /-- Extract a binding `var 0 = t` (or `t = var 0`) from a top-level conjunction in `QF (d + 1)`. -/
-private def QF.extractVar0Eq {d : Nat} : QF (d + 1) → Option (Term d × QF (d + 1))
+def QF.extractVar0Eq {d : Nat} : QF (d + 1) → Option (Term d × QF (d + 1))
   | .and (.eq a b) q =>
     let v0 : Term (d + 1) := .var ⟨0, Nat.zero_lt_succ _⟩
     if a == v0 then match b.lower0? with | some t => some (t, q) | none => none
@@ -745,12 +764,13 @@ private theorem QF.eval_extractVar0Eq {d : Nat} (q : QF (d + 1)) (t : Term d) (r
 def PNF.elimEq : {d : Nat} → PNF d → PNF d
   | _, .qf q => .qf q
   | _, .all p => .all p.elimEq
-  | _, .ex (.qf q) =>
-    match q.extractVar0Eq with
-    | some (t, rest) => .qf (QF.substAt 0 t rest)
-    | none => .ex (.qf q)
-  | _, .ex (.all p) => .ex (.all p.elimEq)
-  | _, .ex (.ex p) => .ex (PNF.elimEq (.ex p))
+  | _, .ex p =>
+    match p.elimEq with
+    | .qf q =>
+      match q.extractVar0Eq with
+      | some (t, rest) => .qf (QF.substAt 0 t rest)
+      | none => .ex (.qf q)
+    | p' => .ex p'
 
 theorem PNF.eval_elimEq : {d : Nat} → (p : PNF d) → (env : Fin (d + 1) → Nat) →
     p.elimEq.eval env ↔ p.eval env
@@ -759,21 +779,33 @@ theorem PNF.eval_elimEq : {d : Nat} → (p : PNF d) → (env : Fin (d + 1) → N
     simp only [PNF.elimEq, PNF.eval]
     exact ⟨fun h v => (p.eval_elimEq (extendEnv v env)).mp (h v),
            fun h v => (p.eval_elimEq (extendEnv v env)).mpr (h v)⟩
-  | _, .ex (.qf q), env => by
+  | _, .ex p, env => by
     simp only [PNF.elimEq]
-    cases hx : q.extractVar0Eq with
-    | none => exact Iff.rfl
-    | some p =>
-      rcases p with ⟨t, rest⟩
-      exact (QF.eval_extractVar0Eq q t rest hx env).symm
-  | _, .ex (.all p), env => by
-    simp only [PNF.elimEq, PNF.eval]
-    exact ⟨fun ⟨v, hv⟩ => ⟨v, fun w => (p.eval_elimEq (extendEnv w (extendEnv v env))).mp (hv w)⟩,
-           fun ⟨v, hv⟩ => ⟨v, fun w => (p.eval_elimEq (extendEnv w (extendEnv v env))).mpr (hv w)⟩⟩
-  | _, .ex (.ex p), env => by
-    simp only [PNF.elimEq, PNF.eval]
-    exact ⟨fun ⟨v, hv⟩ => ⟨v, (PNF.eval_elimEq (.ex p) (extendEnv v env)).mp hv⟩,
-           fun ⟨v, hv⟩ => ⟨v, (PNF.eval_elimEq (.ex p) (extendEnv v env)).mpr hv⟩⟩
+    cases hp : p.elimEq with
+    | qf q =>
+      cases hq : q.extractVar0Eq with
+      | none =>
+        simp only [hq, PNF.eval]
+        exact exists_congr fun v => by
+          have := p.eval_elimEq (extendEnv v env)
+          rw [hp] at this; exact this
+      | some pair =>
+        rcases pair with ⟨t, rest⟩
+        simp only [hq, PNF.eval]
+        rw [← QF.eval_extractVar0Eq q t rest hq env]
+        exact exists_congr fun v => by
+          have := p.eval_elimEq (extendEnv v env)
+          rw [hp] at this; exact this
+    | all p' =>
+      simp only [PNF.eval]
+      exact exists_congr fun v => by
+        have := p.eval_elimEq (extendEnv v env)
+        rw [hp] at this; exact this
+    | ex p' =>
+      simp only [PNF.eval]
+      exact exists_congr fun v => by
+        have := p.eval_elimEq (extendEnv v env)
+        rw [hp] at this; exact this
 
 /-- Existential-outermost PNF: either quantifier-free (`qf`) or `¬? (∃y1. body)`. -/
 inductive EPNF where
@@ -823,7 +855,7 @@ inductive BodyResult where
   | unsatAt (c : Nat)
 
 /-- Unsat-above-`k` check for a depth-1 `QF` matrix under `∃y1`. -/
-private def qf1UnsatAbove (k : Nat) : QF 1 → Bool
+def qf1UnsatAbove (k : Nat) : QF 1 → Bool
   | .eq a b  => eqBivUnsatAbove k a b || decideBivMod (.ex (.eq a b))
   | .and a b => qf1UnsatAbove k a || qf1UnsatAbove k b
   | .or a b  => qf1UnsatAbove k a && qf1UnsatAbove k b
@@ -851,7 +883,7 @@ private theorem qf1UnsatAbove_sound (k : Nat) (q : QF 1) (h : qf1UnsatAbove k q 
   | neq _ _ => simp [qf1UnsatAbove] at h
 
 /-- Unsat-above-`k` check for a depth-2 `QF` matrix under `∃y1. ∃y2`. -/
-private def qf2Unsat : QF 2 → Bool
+def qf2Unsat : QF 2 → Bool
   | .eq a b  => a.gtTerm2 b || b.gtTerm2 a || eqProdOneUnsat a b
   | .and a b => qf2Unsat a || qf2Unsat b
   | .or a b  => qf2Unsat a && qf2Unsat b
@@ -880,7 +912,7 @@ private theorem qf2Unsat_sound (q : QF 2) (h : qf2Unsat q = true) (env : Fin 3 �
   | neq _ _ => simp [qf2Unsat] at h
 
 /-- Pointwise unsat check at `x = c` for a depth-2 `QF` matrix under `∃y1. ∃y2`. -/
-private def qf2UnsatAt (c : Nat) : QF 2 → Bool
+def qf2UnsatAt (c : Nat) : QF 2 → Bool
   | .eq a b  => eqBivUnsat2 (a.substX2 c) (b.substX2 c)
   | .and a b => qf2UnsatAt c a || qf2UnsatAt c b
   | .or a b  => qf2UnsatAt c a && qf2UnsatAt c b
@@ -906,7 +938,7 @@ private theorem qf2UnsatAt_sound (c : Nat) (q : QF 2) (h : qf2UnsatAt c q = true
     · exact ihb h.2 hb
   | neq _ _ => simp [qf2UnsatAt] at h
 
-private def bodyUnsatAbove (k : Nat) : PNF 1 → Bool
+def bodyUnsatAbove (k : Nat) : PNF 1 → Bool
   | .qf q        => qf1UnsatAbove k q
   | .ex (.qf q)  => qf2Unsat q
   | _            => false
@@ -918,7 +950,7 @@ private theorem bodyUnsatAbove_sound (k : Nat) (body : PNF 1) (h : bodyUnsatAbov
   | .ex (.qf q) => rintro ⟨y1, y2, hy⟩; exact qf2Unsat_sound q h _ hy
   | .all _ | .ex (.all _) | .ex (.ex _) => simp [bodyUnsatAbove] at h
 
-private def orOpt {α : Type} : Option α → Option α → Option α
+def orOpt {α : Type} : Option α → Option α → Option α
   | some a, _ => some a
   | none, b   => b
 
@@ -934,7 +966,7 @@ private theorem iteOpt_eq_some {α : Type} {b : Bool} {v res : α}
   | true => simp at h; exact ⟨rfl, h.symm⟩
   | false => simp at h
 
-private def decideBodySmall (k : Nat) (body : PNF 1) : Option BodyResult :=
+def decideBodySmall (k : Nat) (body : PNF 1) : Option BodyResult :=
   match body with
   | .ex (.qf q) =>
     orOpt (if qf2UnsatAt 0 q then some (.unsatAt 0) else none) <|

@@ -97,105 +97,69 @@ theorem eqParityUnsat_sound {d : Nat} (a b : Term d) (h : eqParityUnsat a b = tr
 
 /-! ## 2. Structural Monotonicity & Factor-Gap Unsat -/
 
-def Term.leTerm {d : Nat} : Term d → Term d → Bool
-  | .zero, _ => true
-  | a, b =>
-    if a == b then true
-    else match a, b with
-      | .succ a', .succ b' => a'.leTerm b'
-      | a, .succ b' => a.leTerm b'
-      | .add a1 a2, .add b1 b2 =>
-        (a1.leTerm b1 && a2.leTerm b2) || (a1.leTerm b2 && a2.leTerm b1)
-      | a, .add b1 b2 => a.leTerm b1 || a.leTerm b2
-      | .mul a1 a2, .mul b1 b2 =>
-        (a1.leTerm b1 && a2.leTerm b2) || (a1.leTerm b2 && a2.leTerm b1)
-      | _, _ => false
+def Term.leTerm {d : Nat} (a : Term d) : Term d → Bool
+  | .zero => a == .zero
+  | .var j => a == .zero || a == .var j
+  | .succ b' =>
+    match a with
+    | .zero => true
+    | .succ a' => a'.leTerm b'
+    | _ => a.leTerm b'
+  | .add b1 b2 =>
+    match a with
+    | .zero => true
+    | .add a1 a2 =>
+      (a1.leTerm b1 && a2.leTerm b2) || (a1.leTerm b2 && a2.leTerm b1) ||
+      a.leTerm b1 || a.leTerm b2
+    | _ => a.leTerm b1 || a.leTerm b2
+  | .mul b1 b2 =>
+    match a with
+    | .zero => true
+    | .mul a1 a2 =>
+      (a1.leTerm b1 && a2.leTerm b2) || (a1.leTerm b2 && a2.leTerm b1)
+    | _ => false
 
 theorem Term.leTerm_sound {d : Nat} (a b : Term d) (h : a.leTerm b = true)
     (env : Fin (d + 1) → Nat) : a.eval env ≤ b.eval env := by
-  match a, b with
-  | .zero, _ => simp [Term.eval]
-  | .var i, .zero => simp [Term.leTerm] at h
-  | .var i, .var j =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · simp at h
-  | .var i, .succ b' =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · exact Nat.le_trans (Term.leTerm_sound (.var i) b' h env) (Nat.le_succ _)
-  | .var i, .add b1 b2 =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · simp only [Bool.or_eq_true] at h
-      rcases h with h1 | h2
-      · exact Nat.le_trans (Term.leTerm_sound (.var i) b1 h1 env) (Nat.le_add_right _ _)
-      · exact Nat.le_trans (Term.leTerm_sound (.var i) b2 h2 env) (Nat.le_add_left _ _)
-  | .var i, .mul b1 b2 =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · simp at h
-  | .succ a', .zero => simp [Term.leTerm] at h
-  | .succ a', .var j => simp [Term.leTerm] at h
-  | .succ a', .succ b' =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · exact Nat.succ_le_succ (Term.leTerm_sound a' b' h env)
-  | .succ a', .add b1 b2 =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · simp only [Bool.or_eq_true] at h
-      rcases h with h1 | h2
-      · exact Nat.le_trans (Term.leTerm_sound (.succ a') b1 h1 env) (Nat.le_add_right _ _)
-      · exact Nat.le_trans (Term.leTerm_sound (.succ a') b2 h2 env) (Nat.le_add_left _ _)
-  | .succ a', .mul b1 b2 => simp [Term.leTerm] at h
-  | .add a1 a2, .zero => simp [Term.leTerm] at h
-  | .add a1 a2, .var j => simp [Term.leTerm] at h
-  | .add a1 a2, .succ b' =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · exact Nat.le_trans (Term.leTerm_sound (.add a1 a2) b' h env) (Nat.le_succ _)
-  | .add a1 a2, .add b1 b2 =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · simp only [Bool.or_eq_true, Bool.and_eq_true] at h
-      rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
-      · exact Nat.add_le_add (Term.leTerm_sound a1 b1 h1 env) (Term.leTerm_sound a2 b2 h2 env)
+  induction b generalizing a with
+  | zero =>
+    simp only [Term.leTerm, beq_iff_eq] at h; subst h; exact Nat.le_refl _
+  | var j =>
+    simp only [Term.leTerm, Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | rfl
+    · exact Nat.zero_le _
+    · exact Nat.le_refl _
+  | succ b' ih =>
+    cases a with
+    | zero => exact Nat.zero_le _
+    | succ a' => exact Nat.succ_le_succ (ih a' h)
+    | var _ | add _ _ | mul _ _ => exact Nat.le_trans (ih _ h) (Nat.le_succ _)
+  | add b1 b2 ih1 ih2 =>
+    cases a with
+    | zero => exact Nat.zero_le _
+    | add a1 a2 =>
+      simp only [Term.leTerm, Bool.or_eq_true, Bool.and_eq_true] at h
+      rcases h with ((⟨h1, h2⟩ | ⟨h1, h2⟩) | h1) | h2
+      · exact Nat.add_le_add (ih1 a1 h1) (ih2 a2 h2)
       · rw [Term.eval, Term.eval, Nat.add_comm (b1.eval env)]
-        exact Nat.add_le_add (Term.leTerm_sound a1 b2 h1 env) (Term.leTerm_sound a2 b1 h2 env)
-  | .add a1 a2, .mul b1 b2 => simp [Term.leTerm] at h
-  | .mul a1 a2, .zero => simp [Term.leTerm] at h
-  | .mul a1 a2, .var j => simp [Term.leTerm] at h
-  | .mul a1 a2, .succ b' =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · exact Nat.le_trans (Term.leTerm_sound (.mul a1 a2) b' h env) (Nat.le_succ _)
-  | .mul a1 a2, .add b1 b2 =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · simp only [Bool.or_eq_true] at h
+        exact Nat.add_le_add (ih2 a1 h1) (ih1 a2 h2)
+      · exact Nat.le_trans (ih1 _ h1) (Nat.le_add_right _ _)
+      · exact Nat.le_trans (ih2 _ h2) (Nat.le_add_left _ _)
+    | var _ | succ _ | mul _ _ =>
+      simp only [Term.leTerm, Bool.or_eq_true] at h
       rcases h with h1 | h2
-      · exact Nat.le_trans (Term.leTerm_sound (.mul a1 a2) b1 h1 env) (Nat.le_add_right _ _)
-      · exact Nat.le_trans (Term.leTerm_sound (.mul a1 a2) b2 h2 env) (Nat.le_add_left _ _)
-  | .mul a1 a2, .mul b1 b2 =>
-    unfold Term.leTerm at h
-    split at h
-    · rename_i heq; simp only [beq_iff_eq] at heq; rw [heq]; exact Nat.le_refl _
-    · simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+      · exact Nat.le_trans (ih1 _ h1) (Nat.le_add_right _ _)
+      · exact Nat.le_trans (ih2 _ h2) (Nat.le_add_left _ _)
+  | mul b1 b2 ih1 ih2 =>
+    cases a with
+    | zero => exact Nat.zero_le _
+    | mul a1 a2 =>
+      simp only [Term.leTerm, Bool.or_eq_true, Bool.and_eq_true] at h
       rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
-      · exact Nat.mul_le_mul (Term.leTerm_sound a1 b1 h1 env) (Term.leTerm_sound a2 b2 h2 env)
+      · exact Nat.mul_le_mul (ih1 a1 h1) (ih2 a2 h2)
       · rw [Term.eval, Term.eval, Nat.mul_comm (b1.eval env)]
-        exact Nat.mul_le_mul (Term.leTerm_sound a1 b2 h1 env) (Term.leTerm_sound a2 b1 h2 env)
+        exact Nat.mul_le_mul (ih2 a1 h1) (ih1 a2 h2)
+    | var _ | succ _ | add _ _ => simp [Term.leTerm] at h
 
 def Term.ltTerm {d : Nat} (a : Term d) : Term d → Bool
   | .succ b' => a.leTerm b'
@@ -327,7 +291,7 @@ theorem BivPoly.evalX_eval (c : Int) (bp : BivPoly) (y : Int) :
     simp only [BivPoly.evalX, List.map_cons, BivPoly.eval, Poly.eval]
     rw [← BivPoly.evalX, ih]
 
-private def allNeqUpTo (p : Poly) : Nat → Bool
+def allNeqUpTo (p : Poly) : Nat → Bool
   | 0 => p.eval 0 != 0
   | n + 1 => (p.eval (n + 1) != 0) && allNeqUpTo p n
 
@@ -620,7 +584,7 @@ theorem bivAsLinX_eval (bp : BivPoly) (P Q : Poly) (h : bivAsLinX bp = some (P, 
           · simp at h
 
 /-- Check that for a fixed `y`, `P(y) + Q(y) * x = 0` has NO solution `x : Nat` with `x > k`. -/
-private def noXAboveAtY (k : Nat) (P Q : Poly) (y : Nat) : Bool :=
+def noXAboveAtY (k : Nat) (P Q : Poly) (y : Nat) : Bool :=
   let pv := P.eval (y : Int)
   let qv := Q.eval (y : Int)
   if qv == 0 then pv != 0
@@ -648,7 +612,7 @@ private theorem noXAboveAtY_sound (k : Nat) (P Q : Poly) (y : Nat)
     simp [hmod, hdiv] at h
     omega
 
-private def allNoXAboveUpTo (k : Nat) (P Q : Poly) : Nat → Bool
+def allNoXAboveUpTo (k : Nat) (P Q : Poly) : Nat → Bool
   | 0 => noXAboveAtY k P Q 0
   | n + 1 => noXAboveAtY k P Q (n + 1) && allNoXAboveUpTo k P Q n
 
@@ -778,7 +742,7 @@ private theorem no_int_sq_between (u m : Int) (hm : 0 ≤ m)
   simp only [Int.natCast_one] at hcast; omega
 
 /-- Check if `D(v)` is strictly sandwiched between `(2*v + b)²` and `(2*v + b + 1)²` for all `v ≥ lo`. -/
-private def polySqSandwichAt (lo : Nat) (D : Poly) (b : Int) : Bool :=
+def polySqSandwichAt (lo : Nat) (D : Poly) (b : Int) : Bool :=
   let m : Poly := [b, 2]
   let m1 : Poly := [b + 1, 2]
   let loDiff := Poly.sub D (Poly.mul m m)
@@ -804,7 +768,7 @@ private theorem polySqSandwichAt_sound (lo : Nat) (D : Poly) (b : Int)
 
 /-- Check if `P(v) + c1 * w + c2 * w² = 0` (`c2 = ±1`, `c1` constant) has no solution for `v ≥ lo`
     by completing the square: `(2*w + c1/c2)² = c1² - 4*c2*P(v)` sandwiched between consecutive squares. -/
-private def quadSqSandwich (lo : Nat) (bp : BivPoly) : Bool :=
+def quadSqSandwich (lo : Nat) (bp : BivPoly) : Bool :=
   match bp with
   | [P, [c1], [c2]] =>
     if c2 == 1 || c2 == -1 then
@@ -907,7 +871,7 @@ theorem ex1SqSandwichUnsatAbove_sound (k : Nat) (a b : Term 1)
     exact quadSqSandwich_sound 0 _ h2 y (Nat.zero_le y) (x : Int) hdiff
 
 /-- Check if `∃y1. a = b` has a small witness `(x, y1)` with `x ≤ min k 12` and `y1 ≤ 12`. -/
-private def ex1HasWitnessAtX (a b : Term 1) (x : Nat) : Nat → Bool
+def ex1HasWitnessAtX (a b : Term 1) (x : Nat) : Nat → Bool
   | 0 => a.eval (extendEnv 0 (fun _ => x)) == b.eval (extendEnv 0 (fun _ => x))
   | y + 1 => (a.eval (extendEnv (y + 1) (fun _ => x)) == b.eval (extendEnv (y + 1) (fun _ => x))) ||
              ex1HasWitnessAtX a b x y
@@ -923,7 +887,7 @@ private theorem ex1HasWitnessAtX_sound (a b : Term 1) (x n : Nat)
     · exact ⟨m + 1, h1⟩
     · exact ih h2
 
-private def ex1HasSmallWitness (k : Nat) (a b : Term 1) : Nat → Bool
+def ex1HasSmallWitness (k : Nat) (a b : Term 1) : Nat → Bool
   | 0 => ex1HasWitnessAtX a b 0 12
   | x + 1 => (x + 1 ≤ k && ex1HasWitnessAtX a b (x + 1) 12) || ex1HasSmallWitness k a b x
 
@@ -1024,14 +988,14 @@ theorem ex1EvenDiv2Sat_sound (a b : Term 1) (h : ex1EvenDiv2Sat a b = true) (x :
         have hz := poly_eval_all_zero r hQ.2 (x : Int)
         simp only [Poly.eval, hQ.1, hz]; omega
 
-private def dShiftX1 {d : Nat} : Term d → Term d
+def dShiftX1 {d : Nat} : Term d → Term d
   | .zero => .zero
   | .var i => if i.val == d then .succ (.var i) else .var i
   | .succ t => .succ (dShiftX1 t)
   | .add a b => .add (dShiftX1 a) (dShiftX1 b)
   | .mul a b => .mul (dShiftX1 a) (dShiftX1 b)
 
-private def dEnvShiftX1 {d : Nat} (env : Fin (d + 1) → Nat) : Fin (d + 1) → Nat :=
+def dEnvShiftX1 {d : Nat} (env : Fin (d + 1) → Nat) : Fin (d + 1) → Nat :=
   fun i => if i.val == d then env i + 1 else env i
 
 private theorem eval_dShiftX1 {d : Nat} (t : Term d) (env : Fin (d + 1) → Nat) :
@@ -1048,7 +1012,7 @@ private theorem eval_dShiftX1 {d : Nat} (t : Term d) (env : Fin (d + 1) → Nat)
   | mul a b iha ihb => simp [dShiftX1, Term.eval, iha, ihb]
 
 /-- Substitute `x := S(var 0)` and `y1 := t` into `Term 1` to get `Term 0` (in `m = x - 1`). -/
-private def subst1ShiftX (t : Term 0) (u : Term 1) : Term 0 :=
+def subst1ShiftX (t : Term 0) (u : Term 1) : Term 0 :=
   Term.substAt 0 t (dShiftX1 u)
 
 private theorem eval_subst1ShiftX (t : Term 0) (u : Term 1) (m : Nat) :
@@ -1060,7 +1024,7 @@ private theorem eval_subst1ShiftX (t : Term 0) (u : Term 1) (m : Nat) :
     funext ⟨i, hi⟩; match i with | 0 => rfl | 1 => rfl
   rw [henv]
 
-private def shiftWitnessTerms0 : List (Term 0) :=
+def shiftWitnessTerms0 : List (Term 0) :=
   let m : Term 0 := .var ⟨0, by omega⟩
   [ .zero, .succ .zero, .succ (.succ .zero), m, .succ m, .succ (.succ m),
     .add m m, .succ (.add m m), .add (.mul m m) (.add m m), .add (.add m m) (.succ (.succ .zero)) ]

@@ -664,6 +664,228 @@ fn build_formula(a: usize, c: usize, rhs: Term) -> Formula {
     Formula::exists(Formula::eq(lhs, rhs))
 }
 
+fn remap_var(t: &Term, from: u8, to: u8) -> Term {
+    match t {
+        Term::Zero => Term::Zero,
+        Term::Var(v) if *v == from => Term::Var(to),
+        Term::Var(v) => Term::Var(*v),
+        Term::Succ(inner) => Term::succ(remap_var(inner, from, to)),
+        Term::Add(a, b) => Term::add(remap_var(a, from, to), remap_var(b, from, to)),
+        Term::Mul(a, b) => Term::mul(remap_var(a, from, to), remap_var(b, from, to)),
+    }
+}
+
+fn build_pow_term(var: u8, k: usize) -> Term {
+    let mut t = Term::var(var);
+    for _ in 1..k {
+        t = Term::mul(Term::var(var), t);
+    }
+    t
+}
+
+/// Build `∃y1. ∃y2. (y1 = q_of_y2 ∧ S^a(x * S^c(y2)) = r_of_y1_y2)`.
+fn build_alias1_formula(a: usize, c: usize, q_of_y2: Term, r_of_y1_y2: Term) -> Formula {
+    let mut y2_plus_c = Term::var(2);
+    for _ in 0..c {
+        y2_plus_c = Term::succ(y2_plus_c);
+    }
+    let mut lhs = Term::mul(Term::var(0), y2_plus_c);
+    for _ in 0..a {
+        lhs = Term::succ(lhs);
+    }
+    Formula::exists(Formula::exists(Formula::and(
+        Formula::eq(Term::var(1), q_of_y2),
+        Formula::eq(lhs, r_of_y1_y2),
+    )))
+}
+
+/// Build `∃y1. ∃y2. ∃y3. (y2 = y3^m2 ∧ (y1 = y2^m1 ∧ S^a(x * S^c(y3)) = r_of_y1_y2_y3))`.
+fn build_alias2_formula(
+    a: usize,
+    c: usize,
+    m1: usize,
+    m2: usize,
+    r_of_y1_y2_y3: Term,
+) -> Formula {
+    let mut y3_plus_c = Term::var(3);
+    for _ in 0..c {
+        y3_plus_c = Term::succ(y3_plus_c);
+    }
+    let mut lhs = Term::mul(Term::var(0), y3_plus_c);
+    for _ in 0..a {
+        lhs = Term::succ(lhs);
+    }
+    Formula::exists(Formula::exists(Formula::exists(Formula::and(
+        Formula::eq(Term::var(2), build_pow_term(3, m2)),
+        Formula::and(
+            Formula::eq(Term::var(1), build_pow_term(2, m1)),
+            Formula::eq(lhs, r_of_y1_y2_y3),
+        ),
+    ))))
+}
+
+/// Evaluate a term over `Var(1)` (`u`) and `Var(2)` (`v`) in `i128` (fast path).
+fn eval_term2_i128(t: &Term, u: i128, v: i128) -> Option<i128> {
+    match t {
+        Term::Zero => Some(0),
+        Term::Var(1) => Some(u),
+        Term::Var(2) => Some(v),
+        Term::Var(_) => None,
+        Term::Succ(inner) => eval_term2_i128(inner, u, v)?.checked_add(1),
+        Term::Add(a, b) => eval_term2_i128(a, u, v)?.checked_add(eval_term2_i128(b, u, v)?),
+        Term::Mul(a, b) => eval_term2_i128(a, u, v)?.checked_mul(eval_term2_i128(b, u, v)?),
+    }
+}
+
+/// Evaluate a term over `Var(1)` (`u`) and `Var(2)` (`v`) in `BigInt`.
+fn eval_term2_bigint(t: &Term, u: &BigInt, v: &BigInt) -> BigInt {
+    match t {
+        Term::Zero => BigInt::zero(),
+        Term::Var(1) => u.clone(),
+        Term::Var(2) => v.clone(),
+        Term::Var(_) => BigInt::zero(),
+        Term::Succ(inner) => eval_term2_bigint(inner, u, v) + 1,
+        Term::Add(a, b) => eval_term2_bigint(a, u, v) + eval_term2_bigint(b, u, v),
+        Term::Mul(a, b) => eval_term2_bigint(a, u, v) * eval_term2_bigint(b, u, v),
+    }
+}
+
+/// Evaluate a term over `Var(1)` (`u`) and `Var(2)` (`v`) in `BigUint`.
+fn eval_term2_biguint(t: &Term, u: &BigUint, v: &BigUint) -> BigUint {
+    match t {
+        Term::Zero => BigUint::zero(),
+        Term::Var(1) => u.clone(),
+        Term::Var(2) => v.clone(),
+        Term::Var(_) => BigUint::zero(),
+        Term::Succ(inner) => eval_term2_biguint(inner, u, v) + 1u32,
+        Term::Add(a, b) => eval_term2_biguint(a, u, v) + eval_term2_biguint(b, u, v),
+        Term::Mul(a, b) => eval_term2_biguint(a, u, v) * eval_term2_biguint(b, u, v),
+    }
+}
+
+/// Build pruned 2-variable terms `R(Var(1), Var(2))` up to `max_size`.
+fn build_rhs2_terms(max_size: usize) -> Vec<Vec<Term>> {
+    let mut by_size: Vec<Vec<Term>> = vec![Vec::new(); max_size + 1];
+    if max_size >= 1 {
+        by_size[1] = vec![Term::Zero, Term::Var(1), Term::Var(2)];
+    }
+
+    let is_one_t = |t: &Term| matches!(t, Term::Succ(i) if **i == Term::Zero);
+
+    for s in 2..=max_size {
+        let mut cur = Vec::new();
+        for t in &by_size[s - 1] {
+            cur.push(Term::succ(t.clone()));
+        }
+        if s >= 3 {
+            let rem = s - 1;
+            for sa in 1..=(rem / 2) {
+                let sb = rem - sa;
+                let mut try_pair = |a: &Term, b: &Term| {
+                    if *a == Term::Zero || *b == Term::Zero {
+                        return;
+                    }
+                    let add_ok = !matches!(a, Term::Succ(_) | Term::Add(_, _))
+                        && !matches!(b, Term::Succ(_))
+                        && match b {
+                            Term::Add(bh, _) => {
+                                let bhs = bh.size();
+                                sa < bhs || (sa == bhs && a <= bh.as_ref())
+                            }
+                            _ => true,
+                        };
+                    if add_ok {
+                        cur.push(Term::add(a.clone(), b.clone()));
+                    }
+                    let mul_ok = !is_one_t(a)
+                        && !is_one_t(b)
+                        && !matches!(a, Term::Mul(_, _))
+                        && match b {
+                            Term::Mul(bh, _) => {
+                                let bhs = bh.size();
+                                sa < bhs || (sa == bhs && a <= bh.as_ref())
+                            }
+                            _ => true,
+                        };
+                    if mul_ok {
+                        cur.push(Term::mul(a.clone(), b.clone()));
+                    }
+                };
+
+                if sa < sb {
+                    for a in &by_size[sa] {
+                        for b in &by_size[sb] {
+                            try_pair(a, b);
+                        }
+                    }
+                } else {
+                    let list = &by_size[sa];
+                    for (i, a) in list.iter().enumerate() {
+                        for b in &list[i..] {
+                            try_pair(a, b);
+                        }
+                    }
+                }
+            }
+        }
+        cur.sort();
+        by_size[s] = cur;
+    }
+    by_size
+}
+
+/// Check if `x * (y + c) + a = P(y)` has a provably unique prime-remainder
+/// solution where `rem_big = P(-c) - a` and `eval_p(y)` computes `P(y)`.
+fn check_unique_prime_rem(
+    rem_i128: Option<i128>,
+    rem_big_fn: impl FnOnce() -> BigInt,
+    eval_p: impl FnOnce(&BigUint) -> BigUint,
+    a: u64,
+    c: u64,
+) -> Option<BigUint> {
+    if c < 2 {
+        return None;
+    }
+    if let Some(r_i128) = rem_i128 {
+        if r_i128 == 0 {
+            return None;
+        }
+        let abs_u128 = r_i128.unsigned_abs();
+        if let Ok(r_u64) = u64::try_from(abs_u128) {
+            if r_u64 >= c && is_prime_u64(r_u64) {
+                let y = BigUint::from(r_u64 - c);
+                let py = eval_p(&y);
+                let a_big = BigUint::from(a);
+                if py >= a_big {
+                    let num = py - a_big;
+                    let denom = BigUint::from(r_u64);
+                    debug_assert!((&num % &denom).is_zero());
+                    return Some(num / denom);
+                }
+            }
+            return None;
+        }
+    }
+
+    let r = rem_big_fn();
+    if r.is_zero() {
+        return None;
+    }
+    let abs_r = r.magnitude();
+    let c_big = BigUint::from(c);
+    if *abs_r >= c_big && is_prime_big(abs_r) {
+        let y = abs_r - &c_big;
+        let py = eval_p(&y);
+        let a_big = BigUint::from(a);
+        if py >= a_big {
+            let num = py - a_big;
+            debug_assert!((&num % abs_r).is_zero());
+            return Some(num / abs_r);
+        }
+    }
+    None
+}
+
 /// Deterministic Miller-Rabin for `u64` (exact for all `n < 2^64`).
 fn is_prime_u64(n: u64) -> bool {
     if n < 2 {
@@ -992,7 +1214,8 @@ fn print_usage() {
            --up-to <N>       Run for each size from --from (default 13) up to N\n\
            --from <M>        Starting size for --up-to (default: 13)\n\
            --max-a <A>       Max outer S^a on LHS (default: 3)\n\
-           --max-direct <M>  Max size for direct polynomial search (default: 29)\n\
+           --max-direct <M>  Max size for direct polynomial search (default: 33)\n\
+           --no-aliases      Disable aliased P(y) search (1-alias & 2-alias)\n\
            --no-chains       Disable power-chain DP augmentation\n\
            --table-cap <S>   Max y-poly AST size kept in RAM (default: 18)\n\
            --pretty          Format formulas in compact math notation\n\
@@ -1013,6 +1236,7 @@ fn main() {
     let mut from_size: usize = 13;
     let mut max_a: usize = 3;
     let mut max_direct: usize = 33;
+    let mut use_aliases = true;
     let mut use_chains = true;
     let mut table_cap: usize = DEFAULT_TABLE_CAP;
     let mut pretty = false;
@@ -1042,6 +1266,9 @@ fn main() {
             "--max-direct" => {
                 i += 1;
                 max_direct = args[i].parse().expect("invalid --max-direct");
+            }
+            "--no-aliases" => {
+                use_aliases = false;
             }
             "--no-chains" => {
                 use_chains = false;
@@ -1096,6 +1323,33 @@ fn main() {
         table_cap,
         build_start.elapsed().as_secs_f64()
     );
+
+    // Precompute small alias definitions Q(y) (size 3..=9, deg >= 2) and
+    // 2-variable RHS terms R(y1, y2) (size 1..=12) for aliased P(y) search.
+    const MAX_ALIAS_Q_SIZE: usize = 9;
+    const MAX_ALIAS_R_SIZE: usize = 12;
+    let (alias_qs, rhs2_by_size): (Vec<(usize, u32)>, Vec<Vec<Term>>) = if use_aliases {
+        let mut qs = Vec::new();
+        for sq in 3..=MAX_ALIAS_Q_SIZE.min(table.cap()) {
+            for &id in &table.by_size[sq] {
+                if coeffs_degree(&table.nodes[id as usize].coeffs) >= 2 {
+                    qs.push((sq, id));
+                }
+            }
+        }
+        let rhs2_all = build_rhs2_terms(MAX_ALIAS_R_SIZE);
+        let rhs2_filtered: Vec<Vec<Term>> = rhs2_all
+            .into_iter()
+            .map(|list| {
+                list.into_iter()
+                    .filter(|t| (t.var_mask() & 2) != 0)
+                    .collect()
+            })
+            .collect();
+        (qs, rhs2_filtered)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -1169,6 +1423,236 @@ fn main() {
         } else {
             None
         };
+
+        // 1b. 1-alias P(y): `∃y1. ∃y2. (y1 = Q(y2) ∧ S^a(x * S^c(y2)) = R(y1, y2))`
+        //     AST size = 9 + a + c + size(Q) + size(R)
+        if use_aliases && n >= 18 {
+            let alias1_best: Option<Champion> = pool.install(|| {
+                let mut jobs = Vec::new();
+                for a in 0..=max_a.min(2) {
+                    for c in 2..=8 {
+                        for &(sq, qid) in &alias_qs {
+                            let prefix = 9 + a + c + sq;
+                            if prefix >= n {
+                                continue;
+                            }
+                            let sr = n - prefix;
+                            if sr >= 1 && sr < rhs2_by_size.len() && !rhs2_by_size[sr].is_empty() {
+                                jobs.push((a, c, qid, sr));
+                            }
+                        }
+                    }
+                }
+
+                jobs.into_par_iter()
+                    .filter_map(|(a, c, qid, sr)| {
+                        let q_coeffs = &table.nodes[qid as usize].coeffs;
+                        let q_neg_i128 = eval_neg_i128(q_coeffs, c as u64);
+                        let q_neg_big = eval_neg_big(q_coeffs, c as u64);
+                        let neg_c_i128 = -(c as i128);
+                        let neg_c_big = -BigInt::from(c as u64);
+
+                        let mut local_best: Option<(BigUint, &Term)> = None;
+                        for r_term in &rhs2_by_size[sr] {
+                            if a > 0 && matches!(r_term, Term::Succ(_)) {
+                                continue;
+                            }
+                            let rem_i128 = q_neg_i128.and_then(|qn| {
+                                eval_term2_i128(r_term, qn, neg_c_i128)?.checked_sub(a as i128)
+                            });
+                            if let Some(x) = check_unique_prime_rem(
+                                rem_i128,
+                                || {
+                                    eval_term2_bigint(r_term, &q_neg_big, &neg_c_big)
+                                        - BigInt::from(a as u64)
+                                },
+                                |y| {
+                                    let qy = eval_biguint(q_coeffs, y);
+                                    eval_term2_biguint(r_term, &qy, y)
+                                },
+                                a as u64,
+                                c as u64,
+                            ) {
+                                let is_better = match &local_best {
+                                    None => true,
+                                    Some((cur, _)) => x > *cur,
+                                };
+                                if is_better {
+                                    local_best = Some((x, r_term));
+                                }
+                            }
+                        }
+                        local_best.map(|(x, r_term)| {
+                            let q_y2 = remap_var(&table.reconstruct_term(qid), 1, 2);
+                            let f = build_alias1_formula(a, c, q_y2, r_term.clone());
+                            Champion::from_direct(x, f)
+                        })
+                    })
+                    .reduce_with(|b1, b2| if b2.is_better_than(&b1) { b2 } else { b1 })
+            });
+
+            if let Some(cand) = alias1_best {
+                let is_better = match &best {
+                    None => true,
+                    Some(cur) => cand.is_better_than(cur),
+                };
+                if is_better {
+                    best = Some(cand);
+                }
+            }
+        }
+
+        // 1c. 2-alias P(y): `∃y1. ∃y2. ∃y3. (y2 = y3^m2 ∧ (y1 = y2^m1 ∧ S^a(x * S^c(y3)) = R(y1, y3)))`
+        //     plus mixed monomials `y3^e3 * y2^e2 * y1^e1 + d` (e.g. M_31 = 2^31 - 1 at n = 35!).
+        //     AST size = 11 + a + c + 2*m1 + 2*m2 + size(R).
+        if use_aliases && n >= 26 {
+            let alias2_best: Option<Champion> = pool.install(|| {
+                let mut jobs = Vec::new();
+                for a in 0..=1 {
+                    for c in 2..=6 {
+                        for m2 in 2..=5 {
+                            for m1 in 2..=5 {
+                                let prefix = 11 + a + c + 2 * m1 + 2 * m2;
+                                if prefix >= n {
+                                    continue;
+                                }
+                                let sr = n - prefix;
+                                if sr >= 1 {
+                                    jobs.push((a, c, m1, m2, sr));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                jobs.into_par_iter()
+                    .filter_map(|(a, c, m1, m2, sr)| {
+                        let neg_c_big = -BigInt::from(c as u64);
+                        let y2_neg = neg_c_big.pow(m2 as u32);
+                        let y1_neg = y2_neg.pow(m1 as u32);
+                        let neg_c_i128 = -(c as i128);
+                        let y1_neg_i128 = i128::try_from(&y1_neg).ok();
+
+                        let mut local_best: Option<Champion> = None;
+
+                        // (i) R(y1, y3) from our 2-var table (remap Var(2) -> Var(3))
+                        if sr < rhs2_by_size.len() {
+                            for r_term in &rhs2_by_size[sr] {
+                                if a > 0 && matches!(r_term, Term::Succ(_)) {
+                                    continue;
+                                }
+                                let rem_i128 = y1_neg_i128.and_then(|u| {
+                                    eval_term2_i128(r_term, u, neg_c_i128)?.checked_sub(a as i128)
+                                });
+                                if let Some(x) = check_unique_prime_rem(
+                                    rem_i128,
+                                    || {
+                                        eval_term2_bigint(r_term, &y1_neg, &neg_c_big)
+                                            - BigInt::from(a as u64)
+                                    },
+                                    |y3| {
+                                        let y1 = y3.pow((m1 * m2) as u32);
+                                        eval_term2_biguint(r_term, &y1, y3)
+                                    },
+                                    a as u64,
+                                    c as u64,
+                                ) {
+                                    let cand = Champion::from_direct(
+                                        x,
+                                        build_alias2_formula(
+                                            a,
+                                            c,
+                                            m1,
+                                            m2,
+                                            remap_var(r_term, 2, 3),
+                                        ),
+                                    );
+                                    if local_best
+                                        .as_ref()
+                                        .map_or(true, |cur| cand.is_better_than(cur))
+                                    {
+                                        local_best = Some(cand);
+                                    }
+                                }
+                            }
+                        }
+
+                        // (ii) Mixed monomial `y3^e3 * y2^e2 * y1^e1 + d` (d ∈ {0, 1})
+                        for d in 0..=1usize {
+                            if a > 0 && d > 0 {
+                                continue;
+                            }
+                            if sr <= d {
+                                continue;
+                            }
+                            let prod_nodes = sr - d;
+                            if prod_nodes % 2 == 0 {
+                                continue;
+                            }
+                            let total_factors = (prod_nodes + 1) / 2;
+                            if total_factors < 2 || total_factors > 8 {
+                                continue;
+                            }
+                            for e1 in 1..=total_factors {
+                                for e2 in 1..=(total_factors - e1) {
+                                    let e3 = total_factors - e1 - e2;
+                                    let deg_total = e1 * m1 * m2 + e2 * m2 + e3;
+                                    let rem_big = neg_c_big.pow(deg_total as u32)
+                                        + BigInt::from(d as u64)
+                                        - BigInt::from(a as u64);
+                                    let rem_i128 = i128::try_from(&rem_big).ok();
+                                    if let Some(x) = check_unique_prime_rem(
+                                        rem_i128,
+                                        || rem_big.clone(),
+                                        |y3| y3.pow(deg_total as u32) + BigUint::from(d as u64),
+                                        a as u64,
+                                        c as u64,
+                                    ) {
+                                        let mut factors = Vec::with_capacity(total_factors);
+                                        for _ in 0..e3 {
+                                            factors.push(Term::var(3));
+                                        }
+                                        for _ in 0..e2 {
+                                            factors.push(Term::var(2));
+                                        }
+                                        for _ in 0..e1 {
+                                            factors.push(Term::var(1));
+                                        }
+                                        let mut prod = factors.pop().unwrap();
+                                        while let Some(fac) = factors.pop() {
+                                            prod = Term::mul(fac, prod);
+                                        }
+                                        let rhs = if d == 1 { Term::succ(prod) } else { prod };
+                                        let cand = Champion::from_direct(
+                                            x,
+                                            build_alias2_formula(a, c, m1, m2, rhs),
+                                        );
+                                        if local_best
+                                            .as_ref()
+                                            .map_or(true, |cur| cand.is_better_than(cur))
+                                        {
+                                            local_best = Some(cand);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        local_best
+                    })
+                    .reduce_with(|b1, b2| if b2.is_better_than(&b1) { b2 } else { b1 })
+            });
+
+            if let Some(cand) = alias2_best {
+                let is_better = match &best {
+                    None => true,
+                    Some(cur) => cand.is_better_than(cur),
+                };
+                if is_better {
+                    best = Some(cand);
+                }
+            }
+        }
 
         // 2. Power-chain DP: `∃y1. (x = y1^k ∧ prev[x := y1])` adds `2k + 3` AST nodes
         if use_chains {

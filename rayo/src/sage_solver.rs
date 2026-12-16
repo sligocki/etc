@@ -266,10 +266,24 @@ pub fn extract_sage_candidate(f: &Formula) -> Option<SageCandidate> {
     if let Some(c) = try_extract_conic(&p) {
         return Some(c);
     }
-    if let Some(c) = try_extract_quad_in_var(&p, false) {
-        return Some(c);
+    let q1 = try_extract_quad_in_var(&p, false);
+    let q2 = try_extract_quad_in_var(&p.swap_xy(), true);
+    match (q1, q2) {
+        (
+            Some(c1 @ SageCandidate::QuadInVar { a: a1, .. }),
+            Some(c2 @ SageCandidate::QuadInVar { a: a2, .. }),
+        ) => {
+            let const_a1 = a1[1..].iter().all(|&v| v == 0);
+            let const_a2 = a2[1..].iter().all(|&v| v == 0);
+            if const_a2 && !const_a1 {
+                Some(c2)
+            } else {
+                Some(c1)
+            }
+        }
+        (Some(c1), _) => Some(c1),
+        (None, q2) => q2,
     }
-    try_extract_quad_in_var(&p.swap_xy(), true)
 }
 
 /// Solve a batch of Sage candidates in a single SageMath subprocess.

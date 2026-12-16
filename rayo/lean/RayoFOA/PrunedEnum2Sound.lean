@@ -1116,5 +1116,62 @@ theorem enumPrunedSafeExact_step (n : Nat) (φ : Formula 0) (h_size : φ.size = 
             simp [enumPrunedExact, hψ'_fmem, huses']
           exact absurd hcmp (hψ₀_min ψ' hψ'_mem huniq')
 
+/-- Equivalence-level soundness for `enumPrunedSafeExact`: every size-`n` formula `φ`
+    is either independent of `x`, equivalent to a strictly smaller formula, or
+    equivalent to some `ψ ∈ enumPrunedSafeExact n`. Works for both `UniqueSol` and `MinSol`. -/
+theorem enumPrunedSafeExact_step_equiv (n : Nat) (φ : Formula 0) (h_size : φ.size = n) :
+    (∀ m : Nat, Sat φ m ↔ Sat φ 0) ∨
+    (∃ s' < n, ∃ ψ : Formula 0, ψ.size = s' ∧ ∀ m, Sat ψ m ↔ Sat φ m) ∨
+    (∃ ψ ∈ enumPrunedSafeExact n, ∀ m, Sat ψ m ↔ Sat φ m) := by
+  obtain ⟨s', hs', φ', hmem', hsz', hev'⟩ := exists_prunedFormula_aux n φ (by omega)
+  by_cases hlt : s' < n
+  · exact Or.inr (Or.inl ⟨s', hlt, φ', hsz', fun m => hev' (fun _ => m)⟩)
+  · have hseq : s' = n := by omega
+    rw [hseq] at hmem' hsz'
+    cases hfree : φ'.usesFreeVar with
+    | false =>
+      left; intro m
+      simp only [Sat]
+      rw [← hev' (fun _ => m), ← hev' (fun _ => 0)]
+      have hagree : AgreeBound (fun _ : Fin 1 => m) (fun _ : Fin 1 => 0) := by
+        intro i hi; exfalso; omega
+      exact Formula.eval_iff_of_not_usesFreeVar φ' hagree hfree
+    | true =>
+      have hmem_ex : φ' ∈ enumPrunedExact n := by simp [enumPrunedExact, hmem', hfree]
+      obtain ⟨ψ₀, hψ₀_mem, hψ₀_eq, hψ₀_min⟩ :=
+        exists_min_cmp (fun ψ => ∀ m, Sat ψ m ↔ Sat φ m) (enumPrunedExact n)
+          ⟨φ', hmem_ex, fun m => hev' (fun _ => m)⟩
+      cases hst : ψ₀.hasStrictPrunable with
+      | true =>
+        obtain ⟨ψ', hsz'', hev''⟩ := Formula.exists_smaller_of_hasStrictPrunable ψ₀ hst
+        have hψ₀_sz : ψ₀.size = n := by
+          simp only [enumPrunedExact, List.mem_filter] at hψ₀_mem
+          exact enumPrunedFormulas_size_eq hψ₀_mem.1
+        exact Or.inr (Or.inl ⟨ψ'.size, by omega, ψ', rfl,
+          fun m => (hev'' (fun _ => m)).trans (hψ₀_eq m)⟩)
+      | false =>
+        cases hsw : ψ₀.hasSwapPrunable with
+        | false =>
+          exact Or.inr (Or.inr ⟨ψ₀, by simp [enumPrunedSafeExact, Formula.hasPrunableSafe, hψ₀_mem, hst, hsw], hψ₀_eq⟩)
+        | true =>
+          have hψ₀_fmem : ψ₀ ∈ enumPrunedFormulas 0 n := by
+            simp only [enumPrunedExact, List.mem_filter] at hψ₀_mem; exact hψ₀_mem.1
+          rcases Formula.exists_lt_of_hasSwapPrunable ψ₀ hψ₀_fmem hsw with
+            ⟨ψ', hsz'', hev''⟩ | ⟨ψ', hψ'_fmem, hcmp, hev'', _, _, _, _⟩
+          · exact Or.inr (Or.inl ⟨ψ'.size, hsz'', ψ', rfl,
+              fun m => (hev'' (fun _ => m)).trans (hψ₀_eq m)⟩)
+          · have hψ'_eq : ∀ m, Sat ψ' m ↔ Sat φ m := fun m => (hev'' (fun _ => m)).trans (hψ₀_eq m)
+            cases hfree' : ψ'.usesFreeVar with
+            | false =>
+              left; intro m
+              rw [← hψ'_eq m, ← hψ'_eq 0]
+              have hagree : AgreeBound (fun _ : Fin 1 => m) (fun _ : Fin 1 => 0) := by
+                intro i hi; exfalso; omega
+              exact Formula.eval_iff_of_not_usesFreeVar ψ' hagree hfree'
+            | true =>
+              have hψ'_mem : ψ' ∈ enumPrunedExact n := by
+                simp [enumPrunedExact, hψ'_fmem, hfree']
+              exact absurd hcmp (hψ₀_min ψ' hψ'_mem hψ'_eq)
+
 end RayoFOA
 

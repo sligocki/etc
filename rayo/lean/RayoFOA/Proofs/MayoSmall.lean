@@ -75,11 +75,8 @@ theorem mayoFOA_7 : IsMayoFOA 7 4 := by
     | s' + 7 => omega
   · intro ψ hho _ _; rw [mayo7_holdouts_eq] at hho; cases hho
 
-private def mayo8_holdouts : List (Formula 0) :=
-  [ .not (.ex (.eq (.succ (.var 1)) (.add (.var 0) (.var 1)))) ]
-
 theorem mayo8_holdouts_eq :
-    holdoutsMayo 8 5 (enumPrunedFormulas 0 8) = mayo8_holdouts := by decide
+    holdoutsMayo 8 5 (enumPrunedFormulas 0 8) = [] := by decide
 
 theorem mayoFOA_8 : IsMayoFOA 8 5 := by
   rcases minSol_of_rayo rayoFOA_8 with ⟨φ, hsz, hmin⟩
@@ -93,12 +90,6 @@ theorem mayoFOA_8 : IsMayoFOA 8 5 := by
     | 6 => have := mayoFOA_6.2 ψ hψsz m hm; omega
     | 7 => have := mayoFOA_7.2 ψ hψsz m hm; omega
     | s' + 8 => omega
-  · intro ψ hho m hm
-    rw [mayo8_holdouts_eq] at hho
-    simp only [mayo8_holdouts, List.mem_cons, List.not_mem_nil, or_false] at hho
-    subst hho
-    -- ¬∃y1. S(x) = y1 + x: unsat (take y1 = 1)
-    exfalso; apply hm.1; refine ⟨1, ?_⟩
-    simp [Formula.eval, Term.eval, extendEnv]; omega
+  · intro ψ hho _ _; rw [mayo8_holdouts_eq] at hho; cases hho
 
 end RayoFOA

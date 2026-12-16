@@ -25,28 +25,20 @@ private theorem formula_size_ge_3_9 {d : Nat} (φ : Formula d) : 3 ≤ φ.size :
 
 private def mayo9_holdouts : List (Formula 0) :=
   [ .not (.ex (.eq (.succ (.var 0)) (.succ (.succ (.succ (.var 1))))))
-  , .not (.ex (.eq (.succ (.var 0)) (.succ (.add (.var 1) (.var 1)))))
   , .not (.ex (.eq (.succ (.var 0)) (.succ (.mul (.var 1) (.var 1)))))
-  , .not (.ex (.eq (.succ (.succ .zero)) (.add (.var 0) (.var 1))))
-  , .not (.ex (.eq (.succ (.succ (.var 1))) (.add (.var 0) (.var 1))))
   , .not (.ex (.eq (.add (.var 0) (.var 1)) (.mul (.var 1) (.var 1))))
-  , .not (.ex (.eq (.add (.var 1) (.var 1)) (.mul (.var 0) (.var 1))))
   , .not (.ex (.not (.eq (.succ (.var 0)) (.add (.var 0) (.var 1)))))
   , .not (.ex (.ex (.eq (.succ (.var 0)) (.add (.var 1) (.var 2)))))
   , .not (.ex (.ex (.eq (.succ (.var 1)) (.add (.var 0) (.var 2)))))
   , .not (.ex (.and (.eq .zero (.var 0)) (.eq (.var 0) (.var 1))))
   , .ex (.eq (.succ (.var 0)) (.add (.var 0) (.add (.var 1) (.var 1))))
   , .ex (.eq (.succ (.var 0)) (.mul (.var 0) (.mul (.var 1) (.var 1))))
-  , .ex (.eq (.succ (.var 0)) (.mul (.var 1) (.succ (.succ (.var 0)))))
   , .ex (.eq (.succ (.var 0)) (.add (.var 1) (.add (.var 0) (.var 1))))
   , .ex (.eq (.succ (.var 0)) (.mul (.var 1) (.mul (.var 0) (.var 1))))
-  , .ex (.eq (.succ (.var 1)) (.mul (.var 0) (.succ (.succ (.var 1)))))
   , .ex (.eq (.succ (.var 1)) (.add (.var 0) (.add (.var 0) (.var 1))))
   , .ex (.eq (.succ (.var 1)) (.mul (.var 0) (.mul (.var 0) (.var 1))))
   , .ex (.eq (.succ (.var 1)) (.add (.var 1) (.add (.var 0) (.var 0))))
   , .ex (.eq (.succ (.var 1)) (.mul (.var 1) (.mul (.var 0) (.var 0))))
-  , .ex (.eq (.add (.var 0) (.var 0)) (.succ (.add (.var 1) (.var 1))))
-  , .ex (.eq (.add (.var 1) (.var 1)) (.succ (.add (.var 0) (.var 0))))
   , .ex (.not (.ex (.eq (.succ (.var 2)) (.add (.var 0) (.var 1)))))
   , .ex (.not (.ex (.not (.eq (.var 0) (.add (.var 1) (.var 2))))))
   , .ex (.not (.ex (.not (.eq (.var 0) (.mul (.var 1) (.var 2))))))
@@ -103,25 +95,15 @@ theorem mayoFOA_9 : IsMayoFOA 9 6 := by
     rcases hho with
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | rfl
     · -- ¬∃y. S(y) = x + 3: unsat (take y = x + 2)
       exfalso; apply hm.1; refine ⟨m + 2, ?_⟩; simp [Formula.eval, Term.eval, extendEnv]
-    · -- ¬∃y. S(y) = S(x + x): unsat (take y = x + x)
-      exfalso; apply hm.1; refine ⟨m + m, ?_⟩; simp [Formula.eval, Term.eval, extendEnv]
     · -- ¬∃y. S(y) = S(x * x): unsat (take y = x * x)
       exfalso; apply hm.1; refine ⟨m * m, ?_⟩; simp [Formula.eval, Term.eval, extendEnv]
-    · -- ¬∃y. 2 = y + x: sat at x = 3
-      have h3 : Sat (.not (.ex (.eq (.succ (.succ .zero)) (.add (.var 0) (.var 1))))) 3 := by
-        rintro ⟨y, hy⟩; simp [Formula.eval, Term.eval, extendEnv] at hy
-      have := hm.2 3 h3; omega
-    · -- ¬∃y. S(S(x)) = y + x: unsat (take y = 2)
-      exfalso; apply hm.1; refine ⟨2, ?_⟩; simp [Formula.eval, Term.eval, extendEnv]; omega
     · -- ¬∃y. y + x = x * x: unsat (take y = x * x - x)
       exfalso; apply hm.1; refine ⟨m * m - m, ?_⟩; simp only [Formula.eval, Term.eval, extendEnv]
       have : m ≤ m * m := by cases m with | zero => simp | succ k => exact Nat.le_mul_of_pos_left _ (by omega)
       omega
-    · -- ¬∃y. x + x = y * x: unsat (take y = 2)
-      exfalso; apply hm.1; refine ⟨2, ?_⟩; simp [Formula.eval, Term.eval, extendEnv]; omega
     · -- ¬∃y. ¬(S(y) = y + x): sat at x = 1
       have h1 : Sat (.not (.ex (.not (.eq (.succ (.var 0)) (.add (.var 0) (.var 1)))))) 1 := by
         rintro ⟨y, hy⟩; apply hy; simp [Formula.eval, Term.eval, extendEnv]
@@ -139,17 +121,11 @@ theorem mayoFOA_9 : IsMayoFOA 9 6 := by
     · -- ∃y. S(y) = y * (x * x): unsat
       exfalso; rcases hm.1 with ⟨y, hy⟩; simp only [Formula.eval, Term.eval, extendEnv] at hy
       exact no_succ_eq_mul_sq y m hy
-    · -- ∃y. S(y) = x * S(S(y)): unsat
-      exfalso; rcases hm.1 with ⟨y, hy⟩; simp only [Formula.eval, Term.eval, extendEnv] at hy
-      exact no_succ_eq_mul_succ2 y m hy
     · -- ∃y. S(y) = x + (y + x): unsat
       exfalso; rcases hm.1 with ⟨y, hy⟩; simp [Formula.eval, Term.eval, extendEnv] at hy; omega
     · -- ∃y. S(y) = x * (y * x): unsat
       exfalso; rcases hm.1 with ⟨y, hy⟩; simp only [Formula.eval, Term.eval, extendEnv] at hy
       rw [Nat.mul_left_comm] at hy; exact no_succ_eq_mul_sq y m hy
-    · -- ∃y. S(x) = y * S(S(x)): unsat
-      exfalso; rcases hm.1 with ⟨y, hy⟩; simp only [Formula.eval, Term.eval, extendEnv] at hy
-      exact no_succ_eq_mul_succ2 m y hy
     · -- ∃y. S(x) = y + (y + x): unsat
       exfalso; rcases hm.1 with ⟨y, hy⟩; simp [Formula.eval, Term.eval, extendEnv] at hy; omega
     · -- ∃y. S(x) = y * (y * x): unsat
@@ -160,10 +136,6 @@ theorem mayoFOA_9 : IsMayoFOA 9 6 := by
     · -- ∃y. S(x) = x * (y * y): unsat
       exfalso; rcases hm.1 with ⟨y, hy⟩; simp only [Formula.eval, Term.eval, extendEnv] at hy
       exact no_succ_eq_mul_sq m y hy
-    · -- ∃y. y + y = S(x + x): unsat
-      exfalso; rcases hm.1 with ⟨y, hy⟩; simp [Formula.eval, Term.eval, extendEnv] at hy; omega
-    · -- ∃y. x + x = S(y + y): unsat
-      exfalso; rcases hm.1 with ⟨y, hy⟩; simp [Formula.eval, Term.eval, extendEnv] at hy; omega
     · -- ∃y1. ¬∃y2. S(x) = y2 + y1: sat at x = 0 (take y1 = 2)
       have h0 : Sat (.ex (.not (.ex (.eq (.succ (.var 2)) (.add (.var 0) (.var 1)))))) 0 := by
         refine ⟨2, ?_⟩; rintro ⟨y2, hy2⟩; simp [Formula.eval, Term.eval, extendEnv] at hy2

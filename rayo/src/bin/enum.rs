@@ -13,6 +13,7 @@ use num_bigint::BigUint;
 use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
 use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig, EnumMode};
 use rayo::formula::Formula;
+use rayo::sage_solver::{decide_batch_with_sage, extract_elliptic_candidate, EllipticCandidate};
 
 struct CliArgs {
     sizes: Vec<usize>,
@@ -42,6 +43,7 @@ struct Stats {
     max_witness_holdout: Option<(BigUint, Formula)>,
     sample_holdouts: Vec<Formula>,
     sample_witness_holdouts: BTreeMap<BigUint, Vec<Formula>>,
+    deferred_sage: Vec<(Formula, EllipticCandidate)>,
 }
 
 impl Stats {
@@ -145,6 +147,7 @@ impl Stats {
                 }
             }
         }
+        self.deferred_sage.extend(other.deferred_sage);
     }
 
     /// Partition single-witness holdouts into `(dominated, potential_champions)`
@@ -180,6 +183,8 @@ fn print_usage() {
            --z3                  Enable Z3 SMT solver fallback for holdouts\n\
            --z3-path <PATH>      Path to Z3 binary (default: z3)\n\
            --z3-timeout <ms>     Per-formula Z3 timeout in ms (default: 500)\n\
+           --sage                Enable batched SageMath elliptic-curve solver for holdouts\n\
+           --sage-path <PATH>    Path to SageMath binary (default: sage)\n\
            --show-holdouts <N>   Print up to N sample holdout formulas (default: 0)\n\
            --pretty              Format formulas in compact math notation (y^k, y + k)\n\
            --threads <N>         Number of worker threads (default: available cores)\n\
@@ -245,6 +250,17 @@ fn parse_args() -> CliArgs {
             "--z3-timeout" => {
                 i += 1;
                 decider_config.z3_timeout_ms = parse_u64(&args, i, "--z3-timeout");
+            }
+            "--sage" => {
+                decider_config.use_sage = true;
+            }
+            "--sage-path" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Missing value for --sage-path");
+                    process::exit(1);
+                }
+                decider_config.sage_path = args[i].clone();
             }
             "--show-holdouts" => {
                 i += 1;
@@ -327,6 +343,22 @@ fn parse_u128(args: &[String], idx: usize, flag: &str) -> u128 {
         })
 }
 
+fn record_or_defer(
+    stats: &mut Stats,
+    f: Formula,
+    decision: Decision,
+    decider_config: &DeciderConfig,
+    show_holdouts: usize,
+) {
+    if decider_config.use_sage && matches!(decision, Decision::Holdout) {
+        if let Some(cand) = extract_elliptic_candidate(&f) {
+            stats.deferred_sage.push((f, cand));
+            return;
+        }
+    }
+    stats.record(f, decision, show_holdouts);
+}
+
 fn run_size(
     size: usize,
     enum_config: EnumConfig,
@@ -334,35 +366,46 @@ fn run_size(
     show_holdouts: usize,
     threads: usize,
 ) -> Stats {
-    if threads <= 1 {
+    let mut stats = if threads <= 1 {
         let mut stats = Stats::default();
         enumerate_formulas(size, enum_config, |f| {
             let decision = decide(&f, decider_config);
-            stats.record(f, decision, show_holdouts);
+            record_or_defer(&mut stats, f, decision, decider_config, show_holdouts);
         });
-        return stats;
+        stats
+    } else {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("failed to build rayon thread pool");
+
+        pool.install(|| {
+            par_fold_formulas(
+                size,
+                enum_config,
+                Stats::default,
+                |stats, f| {
+                    let decision = decide(&f, decider_config);
+                    record_or_defer(stats, f, decision, decider_config, show_holdouts);
+                },
+                |mut a, b| {
+                    a.merge(b, show_holdouts);
+                    a
+                },
+            )
+        })
+    };
+
+    if decider_config.use_sage && !stats.deferred_sage.is_empty() {
+        let deferred = std::mem::take(&mut stats.deferred_sage);
+        let cands: Vec<EllipticCandidate> = deferred.iter().map(|(_, c)| c.clone()).collect();
+        let results = decide_batch_with_sage(&cands, &decider_config.sage_path);
+        for ((f, _), maybe_dec) in deferred.into_iter().zip(results) {
+            stats.record(f, maybe_dec.unwrap_or(Decision::Holdout), show_holdouts);
+        }
     }
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .expect("failed to build rayon thread pool");
-
-    pool.install(|| {
-        par_fold_formulas(
-            size,
-            enum_config,
-            Stats::default,
-            |stats, f| {
-                let decision = decide(&f, decider_config);
-                stats.record(f, decision, show_holdouts);
-            },
-            |mut a, b| {
-                a.merge(b, show_holdouts);
-                a
-            },
-        )
-    })
+    stats
 }
 
 fn pct(part: u64, total: u64) -> f64 {
@@ -544,12 +587,13 @@ fn main() {
 
         println!("=== Rayo_FOA(n = {}) ===", size);
         println!(
-            "Config: mode={}, pruned={}, require_free_var={}, witness_limit={}, z3={}, threads={}",
+            "Config: mode={}, pruned={}, require_free_var={}, witness_limit={}, z3={}, sage={}, threads={}",
             cli.enum_config.mode.as_str(),
             cli.enum_config.prune_redundant,
             cli.enum_config.require_free_var,
             cli.decider_config.witness_limit,
             cli.decider_config.use_z3,
+            cli.decider_config.use_sage,
             cli.threads
         );
         println!("Total formulas: {}", stats.total);

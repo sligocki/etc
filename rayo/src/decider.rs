@@ -55,6 +55,10 @@ pub struct DeciderConfig {
     pub z3_path: String,
     /// Per-formula Z3 timeout in milliseconds.
     pub z3_timeout_ms: u64,
+    /// If true, pass remaining elliptic-curve holdouts to SageMath in a batch.
+    pub use_sage: bool,
+    /// Path or command name for the SageMath binary.
+    pub sage_path: String,
 }
 
 impl Default for DeciderConfig {
@@ -65,6 +69,8 @@ impl Default for DeciderConfig {
             use_z3: false,
             z3_path: "z3".to_string(),
             z3_timeout_ms: 500,
+            use_sage: false,
+            sage_path: "sage".to_string(),
         }
     }
 }

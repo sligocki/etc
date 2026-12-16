@@ -4,3 +4,4 @@ __pycache__
 target/
 Cargo.lock
 .lake
+.DS_Store

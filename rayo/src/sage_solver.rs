@@ -135,22 +135,43 @@ fn term_to_poly(t: &Term) -> Option<BivarPoly> {
     }
 }
 
-/// Extracted Weierstrass-reducible equation:
-/// `a * v^2 + (b1 * u + b0) * v + (c3 * u^3 + c2 * u^2 + c1 * u + c0) = 0`
-/// where `(u, v) = (x, y1)` if `!swapped`, or `(u, v) = (y1, x)` if `swapped`.
+/// Extracted Sage-solvable Diophantine candidate.
 #[derive(Clone, Debug)]
-pub struct EllipticCandidate {
-    a: i128,
-    b1: i128,
-    b0: i128,
-    c3: i128,
-    c2: i128,
-    c1: i128,
-    c0: i128,
-    swapped: bool,
+pub enum SageCandidate {
+    /// Weierstrass-reducible elliptic curve:
+    /// `a * v^2 + (b1 * u + b0) * v + (c3 * u^3 + c2 * u^2 + c1 * u + c0) = 0`
+    Elliptic {
+        a: i128,
+        b1: i128,
+        b0: i128,
+        c3: i128,
+        c2: i128,
+        c1: i128,
+        c0: i128,
+        swapped: bool,
+    },
+    /// General binary quadratic (conic / Pell / ellipse / hyperbola):
+    /// `c20 * x^2 + c11 * x * y + c02 * y^2 + c10 * x + c01 * y + c00 = 0`
+    Conic {
+        c20: i128,
+        c11: i128,
+        c02: i128,
+        c10: i128,
+        c01: i128,
+        c00: i128,
+    },
+    /// Quadratic in `v`: `A(u) * v^2 + B(u) * v + C(u) = 0` with `deg(A), deg(B), deg(C) <= 4`,
+    /// solved via Runge's method (polynomial square-root sandwiching) or negative-leading
+    /// discriminant bounding.
+    QuadInVar {
+        a: [i128; 5],
+        b: [i128; 5],
+        c: [i128; 5],
+        swapped: bool,
+    },
 }
 
-fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<EllipticCandidate> {
+fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<SageCandidate> {
     if p.deg_x() != 3 || p.deg_y() != 2 {
         return None;
     }
@@ -171,7 +192,7 @@ fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<EllipticCandidat
     if a == 0 || c3 == 0 {
         return None;
     }
-    Some(EllipticCandidate {
+    Some(SageCandidate::Elliptic {
         a,
         b1: p.coeffs[1][1],
         b0: p.coeffs[0][1],
@@ -183,9 +204,52 @@ fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<EllipticCandidat
     })
 }
 
-/// Returns `Some(EllipticCandidate)` if `f` is `∃y1. P(x, y1) = Q(x, y1)` and
-/// reduces integrally to a Weierstrass elliptic curve.
-pub fn extract_elliptic_candidate(f: &Formula) -> Option<EllipticCandidate> {
+fn try_extract_conic(p: &BivarPoly) -> Option<SageCandidate> {
+    // Total degree must be exactly 2
+    for i in 0..5 {
+        for j in 0..5 {
+            if i + j > 2 && p.coeffs[i][j] != 0 {
+                return None;
+            }
+        }
+    }
+    let c20 = p.coeffs[2][0];
+    let c11 = p.coeffs[1][1];
+    let c02 = p.coeffs[0][2];
+    if c20 == 0 && c11 == 0 && c02 == 0 {
+        return None;
+    }
+    Some(SageCandidate::Conic {
+        c20,
+        c11,
+        c02,
+        c10: p.coeffs[1][0],
+        c01: p.coeffs[0][1],
+        c00: p.coeffs[0][0],
+    })
+}
+
+fn try_extract_quad_in_var(p: &BivarPoly, swapped: bool) -> Option<SageCandidate> {
+    if p.deg_y() != 2 {
+        return None;
+    }
+    let mut a = [0i128; 5];
+    let mut b = [0i128; 5];
+    let mut c = [0i128; 5];
+    for i in 0..5 {
+        a[i] = p.coeffs[i][2];
+        b[i] = p.coeffs[i][1];
+        c[i] = p.coeffs[i][0];
+    }
+    if a.iter().all(|&v| v == 0) {
+        return None;
+    }
+    Some(SageCandidate::QuadInVar { a, b, c, swapped })
+}
+
+/// Returns `Some(SageCandidate)` if `f` is `∃y1. P(x, y1) = Q(x, y1)` and
+/// is an elliptic curve, conic, or quadratic in one variable.
+pub fn extract_sage_candidate(f: &Formula) -> Option<SageCandidate> {
     let Formula::Exists(body) = f else {
         return None;
     };
@@ -196,14 +260,23 @@ pub fn extract_elliptic_candidate(f: &Formula) -> Option<EllipticCandidate> {
     if let Some(c) = try_extract_oriented(&p, false) {
         return Some(c);
     }
-    try_extract_oriented(&p.swap_xy(), true)
+    if let Some(c) = try_extract_oriented(&p.swap_xy(), true) {
+        return Some(c);
+    }
+    if let Some(c) = try_extract_conic(&p) {
+        return Some(c);
+    }
+    if let Some(c) = try_extract_quad_in_var(&p, false) {
+        return Some(c);
+    }
+    try_extract_quad_in_var(&p.swap_xy(), true)
 }
 
-/// Solve a batch of elliptic curve candidates in a single SageMath subprocess.
+/// Solve a batch of Sage candidates in a single SageMath subprocess.
 ///
 /// Returns a `Vec<Option<Decision>>` aligned with `candidates`.
 pub fn decide_batch_with_sage(
-    candidates: &[EllipticCandidate],
+    candidates: &[SageCandidate],
     sage_path: &str,
 ) -> Vec<Option<Decision>> {
     if candidates.is_empty() {
@@ -212,8 +285,8 @@ pub fn decide_batch_with_sage(
 
     // Build a single Python/Sage script that processes all candidates.
     let mut script = String::from(
-        r#"from sage.all import EllipticCurve
-def solve_one(a, b1, b0, c3, c2, c1, c0, swapped):
+        r#"from sage.all import EllipticCurve, Integer, divisors, is_square, isqrt, QuadraticField, pari
+def solve_elliptic(a, b1, b0, c3, c2, c1, c0, swapped):
     d3 = -4 * a * c3
     d2 = b1 * b1 - 4 * a * c2
     d1 = 2 * b1 * b0 - 4 * a * c1
@@ -241,28 +314,266 @@ def solve_one(a, b1, b0, c3, c2, c1, c0, swapped):
                 xs.add(v if swapped else u)
     return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
 
+def solve_conic(c20, c11, c02, c10, c01, c00):
+    # Handle c02 == 0
+    swapped = False
+    if c02 == 0 and c20 != 0:
+        c20, c02, c10, c01 = c02, c20, c01, c10
+        swapped = True
+    if c02 == 0:
+        # c11 * x * y + c10 * x + c01 * y + c00 = 0
+        # (c11*x + c01)*(c11*y + c10) = c10*c01 - c11*c00
+        N = c10 * c01 - c11 * c00
+        if N == 0:
+            return 'UNKNOWN'
+        xs = set()
+        for d in divisors(abs(N)):
+            for sgn in (1, -1):
+                d1 = sgn * d
+                d2 = N // d1
+                if (d1 - c01) % c11 == 0 and (d2 - c10) % c11 == 0:
+                    x = (d1 - c01) // c11
+                    y = (d2 - c10) // c11
+                    if x >= 0 and y >= 0:
+                        xs.add(y if swapped else x)
+        return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
+
+    # Y = 2*c02*y + c11*x + c01 => Y^2 = A*x^2 + B*x + C
+    A = c11 * c11 - 4 * c02 * c20
+    B = 2 * c11 * c01 - 4 * c02 * c10
+    C = c01 * c01 - 4 * c02 * c00
+
+    def check_xy(x, Y):
+        if x < 0:
+            return None
+        num = Y - (c11 * x + c01)
+        den = 2 * c02
+        if num % den != 0:
+            return None
+        y = num // den
+        if y >= 0 and c20*x*x + c11*x*y + c02*y*y + c10*x + c01*y + c00 == 0:
+            return y if swapped else x
+        return None
+
+    if A < 0:
+        # Ellipse: A*x^2 + B*x + C >= 0
+        disc = B * B - 4 * A * C
+        if disc < 0:
+            return 'SOLS '
+        r = isqrt(disc)
+        # Since A < 0, roots are (-B + r)/(2A) <= x <= (-B - r)/(2A)
+        lo = max(0, (-B + r) // (2 * A) - 1)
+        hi = (-B - r) // (2 * A) + 1
+        if hi - lo > 100000:
+            return 'UNKNOWN'
+        xs = set()
+        for x in range(lo, hi + 1):
+            val = A * x * x + B * x + C
+            if val >= 0 and is_square(val):
+                s = isqrt(val)
+                for Y in (s, -s):
+                    res = check_xy(x, Y)
+                    if res is not None:
+                        xs.add(res)
+        return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
+
+    if A == 0:
+        return 'UNKNOWN'
+
+    N = B * B - 4 * A * C
+    if is_square(A):
+        r = isqrt(A)
+        if N == 0:
+            return 'UNKNOWN'
+        xs = set()
+        for d in divisors(abs(N)):
+            for sgn in (1, -1):
+                d1 = sgn * d
+                d2 = N // d1
+                if (d1 + d2) % 2 != 0:
+                    continue
+                U = (d1 + d2) // 2
+                V = (d1 - d2) // 2
+                if (U - B) % (2 * A) != 0 or V % (2 * r) != 0:
+                    continue
+                x = (U - B) // (2 * A)
+                Y = V // (2 * r)
+                for Ys in (Y, -Y):
+                    res = check_xy(x, Ys)
+                    if res is not None:
+                        xs.add(res)
+        return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
+
+    # Non-square A > 0: U^2 - 4*A*Y^2 = N (generalized Pell)
+    if N == 0:
+        # Only U = Y = 0
+        xs = set()
+        if (-B) % (2 * A) == 0:
+            res = check_xy((-B) // (2 * A), 0)
+            if res is not None:
+                xs.add(res)
+        return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
+    try:
+        # Check if norm equation x^2 - A*y^2 = N has ANY integer solution in Q(sqrt(A))
+        # Note: U^2 - 4*A*Y^2 = N => norm(U + 2*Y*sqrt(A)) = N in O_K
+        K = QuadraticField(Integer(A).squarefree_part(), 'w')
+        bnf = pari.bnfinit(K.defining_polynomial())
+        sols = pari.bnfisintnorm(bnf, N)
+        if len(sols) == 0:
+            return 'SOLS '
+    except Exception:
+        pass
+    return 'UNKNOWN'
+
+def solve_quad_in_var(a_c, b_c, c_c, swapped):
+    from sage.all import PolynomialRing, QQ, RR
+    R = PolynomialRing(QQ, 'u')
+    u = R.gen()
+    A = sum(QQ(a_c[i]) * u**i for i in range(5))
+    B = sum(QQ(b_c[i]) * u**i for i in range(5))
+    C = sum(QQ(c_c[i]) * u**i for i in range(5))
+    D = B*B - 4*A*C
+
+    def check_u_range(hi):
+        xs = set()
+        for uv in range(0, hi + 1):
+            av = sum(a_c[i] * (uv**i) for i in range(5))
+            bv = sum(b_c[i] * (uv**i) for i in range(5))
+            cv = sum(c_c[i] * (uv**i) for i in range(5))
+            if av == 0:
+                if bv != 0 and (-cv) % bv == 0:
+                    vv = (-cv) // bv
+                    if vv >= 0:
+                        xs.add(vv if swapped else uv)
+                continue
+            dv = bv*bv - 4*av*cv
+            if dv >= 0 and is_square(dv):
+                s = isqrt(dv)
+                for num in (-bv + s, -bv - s):
+                    if num % (2 * av) == 0:
+                        vv = num // (2 * av)
+                        if vv >= 0:
+                            xs.add(vv if swapped else uv)
+        return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
+
+    # Case 1: Leading coefficient of D(u) is negative => D(u) < 0 for large u
+    if D != 0 and D.leading_coefficient() < 0:
+        roots = [r for r, _ in D.roots(RR)]
+        hi = max([0] + [int(r) + 2 for r in roots if r >= 0])
+        if hi <= 100000:
+            return check_u_range(hi)
+        return 'UNKNOWN'
+
+    # Case 2: Runge's method for even degree D(u) with square leading coeff
+    deg = D.degree()
+    if deg >= 2 and deg % 2 == 0:
+        lc = Integer(D.leading_coefficient())
+        if lc > 0 and is_square(lc):
+            # Compute Q(u) in QQ[u] of degree deg/2 such that deg(D - Q^2) < deg/2
+            m = deg // 2
+            q_coeffs = [QQ(0)] * (m + 1)
+            q_coeffs[m] = QQ(isqrt(lc))
+            for k in range(m - 1, -1, -1):
+                # coeff of u^(m+k) in Q^2 is 2*q_m*q_k + sum_{i+j=m+k, i,j>k} q_i*q_j
+                s = QQ(0)
+                for i in range(k + 1, m + 1):
+                    j = m + k - i
+                    if k < j <= m:
+                        s += q_coeffs[i] * q_coeffs[j]
+                q_coeffs[k] = (D[m + k] - s) / (2 * q_coeffs[m])
+            Q = sum(q_coeffs[i] * u**i for i in range(m + 1))
+            # Clear denominators
+            from sage.all import lcm
+            L = lcm([c.denominator() for c in q_coeffs])
+            P = L * Q
+            Rem = (L * L) * D - P * P
+            if Rem != 0:
+                # For large u, (P - 1)^2 < P^2 + Rem < (P + 1)^2 iff |Rem| < 2*P - 1 and P > 0
+                # Find max real root of P, 2*P - 1 - Rem, 2*P - 1 + Rem, and Rem
+                polys = [P, 2*P - 1 - Rem, 2*P - 1 + Rem, Rem]
+                hi = 0
+                for poly in polys:
+                    if poly != 0:
+                        for r, _ in poly.roots(RR):
+                            if r >= 0 and int(r) + 2 > hi:
+                                hi = int(r) + 2
+                if hi <= 100000:
+                    return check_u_range(hi)
+
+    # Case 3: Pure divisibility A(u) * v^2 = -C(u) when B == 0 and deg(A) >= 1
+    if B == 0 and A.degree() >= 1:
+        # C(u) mod A(u): if A(u) divides C(u) + 0 => A(u) | rem(u)
+        # Specifically if A(u) = c * u, then u | c_c[0]
+        if a_c[0] == 0 and a_c[1] != 0 and all(a_c[i] == 0 for i in range(2, 5)) and c_c[0] != 0:
+            hi = abs(c_c[0])
+            if hi <= 100000:
+                return check_u_range(hi)
+
+    return 'UNKNOWN'
+
 cases = [
 "#,
     );
 
     for c in candidates {
-        script.push_str(&format!(
-            "    ({}, {}, {}, {}, {}, {}, {}, {}),\n",
-            c.a,
-            c.b1,
-            c.b0,
-            c.c3,
-            c.c2,
-            c.c1,
-            c.c0,
-            if c.swapped { "True" } else { "False" }
-        ));
+        match c {
+            SageCandidate::Elliptic {
+                a,
+                b1,
+                b0,
+                c3,
+                c2,
+                c1,
+                c0,
+                swapped,
+            } => {
+                script.push_str(&format!(
+                    "    ('E', ({}, {}, {}, {}, {}, {}, {}, {})),\n",
+                    a,
+                    b1,
+                    b0,
+                    c3,
+                    c2,
+                    c1,
+                    c0,
+                    if *swapped { "True" } else { "False" }
+                ));
+            }
+            SageCandidate::Conic {
+                c20,
+                c11,
+                c02,
+                c10,
+                c01,
+                c00,
+            } => {
+                script.push_str(&format!(
+                    "    ('C', ({}, {}, {}, {}, {}, {})),\n",
+                    c20, c11, c02, c10, c01, c00
+                ));
+            }
+            SageCandidate::QuadInVar { a, b, c, swapped } => {
+                script.push_str(&format!(
+                    "    ('Q', ({:?}, {:?}, {:?}, {})),\n",
+                    a,
+                    b,
+                    c,
+                    if *swapped { "True" } else { "False" }
+                ));
+            }
+        }
     }
 
     script.push_str(
         r#"]
-for idx, args in enumerate(cases):
-    print(f'{idx}:{solve_one(*args)}')
+for idx, (kind, args) in enumerate(cases):
+    if kind == 'E':
+        res = solve_elliptic(*args)
+    elif kind == 'C':
+        res = solve_conic(*args)
+    else:
+        res = solve_quad_in_var(*args)
+    print(f'{idx}:{res}')
 "#,
     );
 

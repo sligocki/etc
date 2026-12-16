@@ -13,7 +13,7 @@ use num_bigint::BigUint;
 use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
 use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig, EnumMode};
 use rayo::formula::Formula;
-use rayo::sage_solver::{decide_batch_with_sage, extract_elliptic_candidate, EllipticCandidate};
+use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
 
 struct CliArgs {
     sizes: Vec<usize>,
@@ -43,7 +43,7 @@ struct Stats {
     max_witness_holdout: Option<(BigUint, Formula)>,
     sample_holdouts: Vec<Formula>,
     sample_witness_holdouts: BTreeMap<BigUint, Vec<Formula>>,
-    deferred_sage: Vec<(Formula, EllipticCandidate)>,
+    deferred_sage: Vec<(Formula, SageCandidate)>,
 }
 
 impl Stats {
@@ -351,7 +351,7 @@ fn record_or_defer(
     show_holdouts: usize,
 ) {
     if decider_config.use_sage && matches!(decision, Decision::Holdout) {
-        if let Some(cand) = extract_elliptic_candidate(&f) {
+        if let Some(cand) = extract_sage_candidate(&f) {
             stats.deferred_sage.push((f, cand));
             return;
         }
@@ -398,7 +398,7 @@ fn run_size(
 
     if decider_config.use_sage && !stats.deferred_sage.is_empty() {
         let deferred = std::mem::take(&mut stats.deferred_sage);
-        let cands: Vec<EllipticCandidate> = deferred.iter().map(|(_, c)| c.clone()).collect();
+        let cands: Vec<SageCandidate> = deferred.iter().map(|(_, c)| c.clone()).collect();
         let results = decide_batch_with_sage(&cands, &decider_config.sage_path);
         for ((f, _), maybe_dec) in deferred.into_iter().zip(results) {
             stats.record(f, maybe_dec.unwrap_or(Decision::Holdout), show_holdouts);

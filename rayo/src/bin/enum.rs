@@ -186,6 +186,9 @@ fn print_usage() {
            --z3                  Enable Z3 SMT solver fallback for holdouts\n\
            --z3-path <PATH>      Path to Z3 binary (default: z3)\n\
            --z3-timeout <ms>     Per-formula Z3 timeout in ms (default: 500)\n\
+           --vampire             Enable Vampire theorem prover fallback for holdouts\n\
+           --vampire-path <PATH> Path to Vampire binary (default: vampire)\n\
+           --vampire-timeout <m> Per-formula Vampire timeout in ms (default: 500)\n\
            --sage                Enable batched SageMath elliptic-curve solver for holdouts\n\
            --sage-path <PATH>    Path to SageMath binary (default: sage)\n\
            --show-holdouts <N>   Print up to N sample holdout formulas (default: 0)\n\
@@ -255,6 +258,21 @@ fn parse_args() -> CliArgs {
             "--z3-timeout" => {
                 i += 1;
                 decider_config.z3_timeout_ms = parse_u64(&args, i, "--z3-timeout");
+            }
+            "--vampire" => {
+                decider_config.use_vampire = true;
+            }
+            "--vampire-path" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Missing value for --vampire-path");
+                    process::exit(1);
+                }
+                decider_config.vampire_path = args[i].clone();
+            }
+            "--vampire-timeout" => {
+                i += 1;
+                decider_config.vampire_timeout_ms = parse_u64(&args, i, "--vampire-timeout");
             }
             "--sage" => {
                 decider_config.use_sage = true;
@@ -626,12 +644,13 @@ fn main() {
 
         println!("=== Rayo_FOA(n = {}) ===", size);
         println!(
-            "Config: mode={}, pruned={}, require_free_var={}, witness_limit={}, z3={}, sage={}, threads={}",
+            "Config: mode={}, pruned={}, require_free_var={}, witness_limit={}, z3={}, vampire={}, sage={}, threads={}",
             cli.enum_config.mode.as_str(),
             cli.enum_config.prune_redundant,
             cli.enum_config.require_free_var,
             cli.decider_config.witness_limit,
             cli.decider_config.use_z3,
+            cli.decider_config.use_vampire,
             cli.decider_config.use_sage,
             cli.threads
         );

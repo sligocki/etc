@@ -9,72 +9,8 @@ use std::process::{Command, Stdio};
 use num_bigint::BigUint;
 
 use crate::decider::{Decision, NotUniqueReason};
-use crate::formula::{Formula, Term};
-
-/// Render a `Term` into SMT-LIB2 syntax.
-fn term_to_smt(t: &Term, out: &mut String) {
-    match t {
-        Term::Zero => out.push('0'),
-        Term::Var(0) => out.push('x'),
-        Term::Var(v) => {
-            out.push('y');
-            out.push_str(&v.to_string());
-        }
-        Term::Succ(inner) => {
-            out.push_str("(+ 1 ");
-            term_to_smt(inner, out);
-            out.push(')');
-        }
-        Term::Add(a, b) => {
-            out.push_str("(+ ");
-            term_to_smt(a, out);
-            out.push(' ');
-            term_to_smt(b, out);
-            out.push(')');
-        }
-        Term::Mul(a, b) => {
-            out.push_str("(* ");
-            term_to_smt(a, out);
-            out.push(' ');
-            term_to_smt(b, out);
-            out.push(')');
-        }
-    }
-}
-
-/// Render a `Formula` at binder `depth` into SMT-LIB2 syntax.
-fn formula_to_smt(f: &Formula, depth: u8, out: &mut String) {
-    match f {
-        Formula::Eq(a, b) => {
-            out.push_str("(= ");
-            term_to_smt(a, out);
-            out.push(' ');
-            term_to_smt(b, out);
-            out.push(')');
-        }
-        Formula::Not(inner) => {
-            out.push_str("(not ");
-            formula_to_smt(inner, depth, out);
-            out.push(')');
-        }
-        Formula::And(a, b) => {
-            out.push_str("(and ");
-            formula_to_smt(a, depth, out);
-            out.push(' ');
-            formula_to_smt(b, depth, out);
-            out.push(')');
-        }
-        Formula::Exists(body) => {
-            let next_var = depth + 1;
-            out.push_str(&format!(
-                "(exists ((y{v} Int)) (and (>= y{v} 0) ",
-                v = next_var
-            ));
-            formula_to_smt(body, next_var, out);
-            out.push_str("))");
-        }
-    }
-}
+use crate::formula::Formula;
+use crate::smt::formula_to_smt;
 
 enum SmtResult {
     Unsat,
@@ -188,6 +124,7 @@ pub fn decide_with_z3(formula: &Formula, z3_path: &str, timeout_ms: u64) -> Deci
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formula::Term;
 
     fn z3_available() -> bool {
         Command::new("z3")

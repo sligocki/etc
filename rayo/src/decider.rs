@@ -11,6 +11,7 @@ use num_bigint::{BigInt, BigUint};
 use num_traits::{Signed, Zero};
 
 use crate::formula::{Formula, Term};
+use crate::vampire_solver;
 use crate::z3_solver;
 
 /// Result of attempting to decide a formula.
@@ -55,6 +56,12 @@ pub struct DeciderConfig {
     pub z3_path: String,
     /// Per-formula Z3 timeout in milliseconds.
     pub z3_timeout_ms: u64,
+    /// If true, pass remaining holdouts to the Vampire theorem prover.
+    pub use_vampire: bool,
+    /// Path or command name for the Vampire binary.
+    pub vampire_path: String,
+    /// Per-formula Vampire timeout in milliseconds.
+    pub vampire_timeout_ms: u64,
     /// If true, pass remaining elliptic-curve holdouts to SageMath in a batch.
     pub use_sage: bool,
     /// Path or command name for the SageMath binary.
@@ -69,6 +76,9 @@ impl Default for DeciderConfig {
             use_z3: false,
             z3_path: "z3".to_string(),
             z3_timeout_ms: 500,
+            use_vampire: false,
+            vampire_path: "vampire".to_string(),
+            vampire_timeout_ms: 500,
             use_sage: false,
             sage_path: "sage".to_string(),
         }
@@ -1844,16 +1854,29 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
     }
 
     // Stage 6: Optional Z3 fallback
+    let mut witness = first_witness.map(BigUint::from);
     if config.use_z3 {
         let z3_res = z3_solver::decide_with_z3(&simplified, &config.z3_path, config.z3_timeout_ms);
-        return match (z3_res, first_witness) {
-            (Decision::Holdout, Some(k)) => Decision::HoldoutWithWitness(BigUint::from(k)),
-            (other, _) => other,
-        };
+        match z3_res {
+            Decision::Unique(k) => return Decision::Unique(k),
+            Decision::NotUnique(r) => return Decision::NotUnique(r),
+            Decision::HoldoutWithWitness(k) => witness = Some(k),
+            Decision::Holdout => {}
+        }
     }
 
-    match first_witness {
-        Some(k) => Decision::HoldoutWithWitness(BigUint::from(k)),
+    // Stage 7: Optional Vampire theorem prover fallback
+    if config.use_vampire {
+        return vampire_solver::decide_with_vampire(
+            &simplified,
+            witness.as_ref(),
+            &config.vampire_path,
+            config.vampire_timeout_ms,
+        );
+    }
+
+    match witness {
+        Some(k) => Decision::HoldoutWithWitness(k),
         None => Decision::Holdout,
     }
 }
@@ -2454,6 +2477,7 @@ fn decide_by_instantiation(f: &Formula, config: &DeciderConfig) -> Option<Decisi
 
     let mut fast_cfg = config.clone();
     fast_cfg.use_z3 = false;
+    fast_cfg.use_vampire = false;
     fast_cfg.use_sage = false;
     fast_cfg.witness_limit = fast_cfg.witness_limit.min(16);
 

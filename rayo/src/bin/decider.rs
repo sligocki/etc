@@ -28,6 +28,9 @@ fn print_usage() {
          --z3                  Enable Z3 SMT solver fallback\n\
          --z3-path <PATH>      Path to Z3 binary (default: z3)\n\
          --z3-timeout <ms>     Per-formula Z3 timeout in ms (default: 500)\n\
+         --vampire             Enable Vampire theorem prover fallback\n\
+         --vampire-path <PATH> Path to Vampire binary (default: vampire)\n\
+         --vampire-timeout <m> Per-formula Vampire timeout in ms (default: 500)\n\
          --sage                Enable batched SageMath solver\n\
          --sage-path <PATH>    Path to SageMath binary (default: sage)\n\
          --witness-limit <N>   Max k tested in witness search (default: 64)\n\
@@ -68,6 +71,18 @@ fn main() {
             "--z3-timeout" => {
                 i += 1;
                 config.z3_timeout_ms = args
+                    .get(i)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| process::exit(1));
+            }
+            "--vampire" => config.use_vampire = true,
+            "--vampire-path" => {
+                i += 1;
+                config.vampire_path = args.get(i).cloned().unwrap_or_else(|| process::exit(1));
+            }
+            "--vampire-timeout" => {
+                i += 1;
+                config.vampire_timeout_ms = args
                     .get(i)
                     .and_then(|s| s.parse().ok())
                     .unwrap_or_else(|| process::exit(1));

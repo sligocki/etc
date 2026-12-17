@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use num_bigint::{BigInt, BigUint};
 use num_traits::{Signed, Zero};
@@ -91,7 +91,7 @@ impl Default for DeciderConfig {
 }
 
 /// Ordered list of decider pipeline stages for `--profile`.
-pub const STAGE_NAMES: [&str; 12] = [
+pub const STAGE_NAMES: [&str; 13] = [
     "1-2. Simplify + closed/taut/contra",
     "3.   QF univariate poly (solve_qf)",
     "3.5a ∃y1 linear in x",
@@ -102,8 +102,9 @@ pub const STAGE_NAMES: [&str; 12] = [
     "5.5a Existential mod + parametric",
     "5.5b Alternating patterns",
     "5.5c General instantiation",
-    "6.   Z3 SMT solver",
-    "7.   Vampire theorem prover",
+    "6.   SageMath (batched)",
+    "7.   Z3 SMT solver",
+    "8.   Vampire theorem prover",
 ];
 
 struct StageAtomic {
@@ -122,7 +123,8 @@ impl StageAtomic {
     }
 }
 
-static STAGE_STATS: [StageAtomic; 12] = [
+static STAGE_STATS: [StageAtomic; 13] = [
+    StageAtomic::new(),
     StageAtomic::new(),
     StageAtomic::new(),
     StageAtomic::new(),
@@ -249,6 +251,14 @@ pub fn print_profile_table() {
             );
         }
     }
+}
+
+/// Record batched SageMath profiling statistics (Stage 6).
+pub fn record_sage_profile(calls: u64, decided: u64, elapsed: Duration) {
+    let ns = elapsed.as_nanos().min(u64::MAX as u128) as u64;
+    STAGE_STATS[10].calls.fetch_add(calls, Ordering::Relaxed);
+    STAGE_STATS[10].decided.fetch_add(decided, Ordering::Relaxed);
+    STAGE_STATS[10].total_ns.fetch_add(ns, Ordering::Relaxed);
 }
 
 #[inline]
@@ -2077,41 +2087,63 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
     }
     record_stage(9, t, false);
 
-    // Stage 6: Optional Z3 fallback
-    let mut witness = first_witness.map(BigUint::from);
+    // Stage 7-8: Optional Z3 / Vampire fallbacks
+    decide_external_simplified(&simplified, first_witness.map(BigUint::from), config)
+}
+
+/// Run only the external solver fallbacks (Stage 7: Z3, Stage 8: Vampire) on
+/// a formula that survived pure-Rust stages (and optionally batched SageMath).
+pub fn decide_external(
+    formula: &Formula,
+    witness: Option<BigUint>,
+    config: &DeciderConfig,
+) -> Decision {
+    let simplified = simplify(formula, 0);
+    decide_external_simplified(&simplified, witness, config)
+}
+
+fn decide_external_simplified(
+    simplified: &Formula,
+    mut witness: Option<BigUint>,
+    config: &DeciderConfig,
+) -> Decision {
+    let prof = config.profile;
+    let tick = || if prof { Some(Instant::now()) } else { None };
+
+    // Stage 7: Optional Z3 fallback
     if config.use_z3 {
         let t = tick();
-        let z3_res = z3_solver::decide_with_z3(&simplified, &config.z3_path, config.z3_timeout_ms);
+        let z3_res = z3_solver::decide_with_z3(simplified, &config.z3_path, config.z3_timeout_ms);
         match z3_res {
             Decision::Unique(k) => {
-                record_stage(10, t, true);
+                record_stage(11, t, true);
                 return Decision::Unique(k);
             }
             Decision::NotUnique(r) => {
-                record_stage(10, t, true);
+                record_stage(11, t, true);
                 return Decision::NotUnique(r);
             }
             Decision::HoldoutWithWitness(k) => {
-                record_stage(10, t, false);
+                record_stage(11, t, false);
                 witness = Some(k);
             }
             Decision::Holdout => {
-                record_stage(10, t, false);
+                record_stage(11, t, false);
             }
         }
     }
 
-    // Stage 7: Optional Vampire theorem prover fallback
+    // Stage 8: Optional Vampire theorem prover fallback
     if config.use_vampire {
         let t = tick();
         let dec = vampire_solver::decide_with_vampire(
-            &simplified,
+            simplified,
             witness.as_ref(),
             &config.vampire_path,
             config.vampire_timeout_ms,
         );
         let decided = matches!(dec, Decision::Unique(_) | Decision::NotUnique(_));
-        record_stage(11, t, decided);
+        record_stage(12, t, decided);
         return dec;
     }
 

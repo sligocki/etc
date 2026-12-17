@@ -12,7 +12,10 @@ use std::time::Instant;
 
 use num_bigint::BigUint;
 
-use rayo::decider::{decide, print_profile_table, DeciderConfig, Decision, NotUniqueReason};
+use rayo::decider::{
+    decide, decide_external, print_profile_table, record_sage_profile, DeciderConfig, Decision,
+    NotUniqueReason,
+};
 use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig, EnumMode};
 use rayo::formula::Formula;
 use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
@@ -379,19 +382,36 @@ fn parse_u128(args: &[String], idx: usize, flag: &str) -> u128 {
         })
 }
 
-fn record_or_defer(
+fn decide_and_record_or_defer(
     stats: &mut Stats,
     f: Formula,
-    decision: Decision,
     decider_config: &DeciderConfig,
+    rust_only_config: &DeciderConfig,
     show_holdouts: usize,
 ) {
-    if decider_config.use_sage && matches!(decision, Decision::Holdout) {
+    if decider_config.use_sage {
         if let Some(cand) = extract_sage_candidate(&f) {
-            stats.deferred_sage.push((f, cand));
+            let decision = decide(&f, rust_only_config);
+            if matches!(decision, Decision::Holdout) {
+                stats.deferred_sage.push((f, cand));
+                return;
+            }
+            if matches!(decision, Decision::HoldoutWithWitness(_))
+                && (decider_config.use_z3 || decider_config.use_vampire)
+            {
+                let w = match decision {
+                    Decision::HoldoutWithWitness(k) => Some(k),
+                    _ => None,
+                };
+                let ext = decide_external(&f, w, decider_config);
+                stats.record(f, ext, show_holdouts);
+                return;
+            }
+            stats.record(f, decision, show_holdouts);
             return;
         }
     }
+    let decision = decide(&f, decider_config);
     stats.record(f, decision, show_holdouts);
 }
 
@@ -402,27 +422,35 @@ fn run_size(
     show_holdouts: usize,
     threads: usize,
 ) -> Stats {
-    let mut stats = if threads <= 1 {
-        let mut stats = Stats::default();
-        enumerate_formulas(size, enum_config, |f| {
-            let decision = decide(&f, decider_config);
-            record_or_defer(&mut stats, f, decision, decider_config, show_holdouts);
-        });
-        stats
-    } else {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("failed to build rayon thread pool");
+    let mut rust_only_config = decider_config.clone();
+    rust_only_config.use_z3 = false;
+    rust_only_config.use_vampire = false;
 
+    let pool = if threads > 1 {
+        Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("failed to build rayon thread pool"),
+        )
+    } else {
+        None
+    };
+
+    let mut stats = if let Some(ref pool) = pool {
         pool.install(|| {
             par_fold_formulas(
                 size,
                 enum_config,
                 Stats::default,
                 |stats, f| {
-                    let decision = decide(&f, decider_config);
-                    record_or_defer(stats, f, decision, decider_config, show_holdouts);
+                    decide_and_record_or_defer(
+                        stats,
+                        f,
+                        decider_config,
+                        &rust_only_config,
+                        show_holdouts,
+                    );
                 },
                 |mut a, b| {
                     a.merge(b, show_holdouts);
@@ -430,14 +458,72 @@ fn run_size(
                 },
             )
         })
+    } else {
+        let mut stats = Stats::default();
+        enumerate_formulas(size, enum_config, |f| {
+            decide_and_record_or_defer(
+                &mut stats,
+                f,
+                decider_config,
+                &rust_only_config,
+                show_holdouts,
+            );
+        });
+        stats
     };
 
     if decider_config.use_sage && !stats.deferred_sage.is_empty() {
         let deferred = std::mem::take(&mut stats.deferred_sage);
         let cands: Vec<SageCandidate> = deferred.iter().map(|(_, c)| c.clone()).collect();
+        let sage_start = Instant::now();
         let results = decide_batch_with_sage(&cands, &decider_config.sage_path);
+        let sage_elapsed = sage_start.elapsed();
+        let mut sage_decided = 0u64;
+        let mut post_sage_external: Vec<Formula> = Vec::new();
         for ((f, _), maybe_dec) in deferred.into_iter().zip(results) {
-            stats.record(f, maybe_dec.unwrap_or(Decision::Holdout), show_holdouts);
+            match maybe_dec {
+                Some(dec) if matches!(dec, Decision::Unique(_) | Decision::NotUnique(_)) => {
+                    sage_decided += 1;
+                    stats.record(f, dec, show_holdouts);
+                }
+                Some(dec) => stats.record(f, dec, show_holdouts),
+                None => {
+                    if decider_config.use_z3 || decider_config.use_vampire {
+                        post_sage_external.push(f);
+                    } else {
+                        stats.record(f, Decision::Holdout, show_holdouts);
+                    }
+                }
+            }
+        }
+        if decider_config.profile {
+            record_sage_profile(cands.len() as u64, sage_decided, sage_elapsed);
+        }
+
+        if !post_sage_external.is_empty() {
+            let ext_decisions: Vec<(Formula, Decision)> = if let Some(ref pool) = pool {
+                use rayon::prelude::*;
+                pool.install(|| {
+                    post_sage_external
+                        .into_par_iter()
+                        .map(|f| {
+                            let d = decide_external(&f, None, decider_config);
+                            (f, d)
+                        })
+                        .collect()
+                })
+            } else {
+                post_sage_external
+                    .into_iter()
+                    .map(|f| {
+                        let d = decide_external(&f, None, decider_config);
+                        (f, d)
+                    })
+                    .collect()
+            };
+            for (f, dec) in ext_decisions {
+                stats.record(f, dec, show_holdouts);
+            }
         }
     }
 

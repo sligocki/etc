@@ -13,7 +13,10 @@ use std::time::Instant;
 use num_bigint::BigUint;
 use rayon::prelude::*;
 
-use rayo::decider::{decide, print_profile_table, DeciderConfig, Decision, NotUniqueReason};
+use rayo::decider::{
+    decide, decide_external, print_profile_table, record_sage_profile, DeciderConfig, Decision,
+    NotUniqueReason,
+};
 use rayo::formula::Formula;
 use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
 use rayo::vampire_solver::{vampire_stats, HIST_LABELS};
@@ -176,16 +179,24 @@ fn main() {
         .build()
         .expect("failed to build rayon thread pool");
 
+    // Phase 1: Pure-Rust stages (skip Z3/Vampire if Sage is enabled so Sage runs first)
+    let mut phase1_cfg = config.clone();
+    if config.use_sage {
+        phase1_cfg.use_z3 = false;
+        phase1_cfg.use_vampire = false;
+    }
+
     let mut decisions: Vec<(Formula, Decision)> = pool.install(|| {
         formulas
             .into_par_iter()
             .map(|f| {
-                let d = decide(&f, &config);
+                let d = decide(&f, &phase1_cfg);
                 (f, d)
             })
             .collect()
     });
 
+    // Phase 2: Batched SageMath (runs before Z3/Vampire)
     if config.use_sage {
         let mut sage_indices = Vec::new();
         let mut sage_cands: Vec<SageCandidate> = Vec::new();
@@ -198,11 +209,42 @@ fn main() {
             }
         }
         if !sage_cands.is_empty() {
+            let sage_start = Instant::now();
             let results = decide_batch_with_sage(&sage_cands, &config.sage_path);
+            let sage_elapsed = sage_start.elapsed();
+            let mut sage_decided = 0u64;
             for (idx, maybe_dec) in sage_indices.into_iter().zip(results) {
                 if let Some(dec) = maybe_dec {
+                    if matches!(dec, Decision::Unique(_) | Decision::NotUnique(_)) {
+                        sage_decided += 1;
+                    }
                     decisions[idx].1 = dec;
                 }
+            }
+            if config.profile {
+                record_sage_profile(sage_cands.len() as u64, sage_decided, sage_elapsed);
+            }
+        }
+
+        // Phase 3: Z3 / Vampire on formulas still unresolved after Sage
+        if config.use_z3 || config.use_vampire {
+            let unresolved: Vec<(usize, Formula, Option<BigUint>)> = decisions
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, (f, d))| match d {
+                    Decision::Holdout => Some((idx, f.clone(), None)),
+                    Decision::HoldoutWithWitness(k) => Some((idx, f.clone(), Some(k.clone()))),
+                    _ => None,
+                })
+                .collect();
+            let ext_results: Vec<(usize, Decision)> = pool.install(|| {
+                unresolved
+                    .into_par_iter()
+                    .map(|(idx, f, w)| (idx, decide_external(&f, w, &config)))
+                    .collect()
+            });
+            for (idx, dec) in ext_results {
+                decisions[idx].1 = dec;
             }
         }
     }

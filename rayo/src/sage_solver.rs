@@ -137,7 +137,13 @@ fn term_to_poly(t: &Term) -> Option<BivarPoly> {
 
 /// Extracted Sage-solvable Diophantine candidate.
 #[derive(Clone, Debug)]
-pub enum SageCandidate {
+pub struct SageCandidate {
+    kind: SageKind,
+    negated: bool,
+}
+
+#[derive(Clone, Debug)]
+enum SageKind {
     /// Weierstrass-reducible elliptic curve:
     /// `a * v^2 + (b1 * u + b0) * v + (c3 * u^3 + c2 * u^2 + c1 * u + c0) = 0`
     Elliptic {
@@ -174,11 +180,10 @@ pub enum SageCandidate {
     MultiVar {
         expr: String,
         num_y: u8,
-        negated: bool,
     },
 }
 
-fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<SageCandidate> {
+fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<SageKind> {
     if p.deg_x() != 3 || p.deg_y() != 2 {
         return None;
     }
@@ -199,7 +204,7 @@ fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<SageCandidate> {
     if a == 0 || c3 == 0 {
         return None;
     }
-    Some(SageCandidate::Elliptic {
+    Some(SageKind::Elliptic {
         a,
         b1: p.coeffs[1][1],
         b0: p.coeffs[0][1],
@@ -211,7 +216,7 @@ fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<SageCandidate> {
     })
 }
 
-fn try_extract_conic(p: &BivarPoly) -> Option<SageCandidate> {
+fn try_extract_conic(p: &BivarPoly) -> Option<SageKind> {
     // Total degree must be exactly 2
     for i in 0..5 {
         for j in 0..5 {
@@ -226,7 +231,7 @@ fn try_extract_conic(p: &BivarPoly) -> Option<SageCandidate> {
     if c20 == 0 && c11 == 0 && c02 == 0 {
         return None;
     }
-    Some(SageCandidate::Conic {
+    Some(SageKind::Conic {
         c20,
         c11,
         c02,
@@ -236,7 +241,7 @@ fn try_extract_conic(p: &BivarPoly) -> Option<SageCandidate> {
     })
 }
 
-fn try_extract_quad_in_var(p: &BivarPoly, swapped: bool) -> Option<SageCandidate> {
+fn try_extract_quad_in_var(p: &BivarPoly, swapped: bool) -> Option<SageKind> {
     if p.deg_y() != 2 {
         return None;
     }
@@ -251,7 +256,7 @@ fn try_extract_quad_in_var(p: &BivarPoly, swapped: bool) -> Option<SageCandidate
     if a.iter().all(|&v| v == 0) {
         return None;
     }
-    Some(SageCandidate::QuadInVar { a, b, c, swapped })
+    Some(SageKind::QuadInVar { a, b, c, swapped })
 }
 
 fn term_to_py(t: &Term, out: &mut String) {
@@ -306,54 +311,57 @@ fn try_extract_multivar(f: &Formula) -> Option<SageCandidate> {
     expr.push_str(")-(");
     term_to_py(rhs, &mut expr);
     expr.push(')');
-    Some(SageCandidate::MultiVar {
-        expr,
-        num_y,
+    Some(SageCandidate {
+        kind: SageKind::MultiVar { expr, num_y },
         negated,
     })
 }
 
-/// Returns `Some(SageCandidate)` if `f` is `∃y1. P(x, y1) = Q(x, y1)` and
+/// Returns `Some(SageCandidate)` if `f` is `(¬)∃y1. P(x, y1) = Q(x, y1)` and
 /// is an elliptic curve, conic, or quadratic in one variable, OR if `f` is
 /// a 3+ variable `(¬)∃y1..yk. P = Q` equation.
 pub fn extract_sage_candidate(f: &Formula) -> Option<SageCandidate> {
     if let Some(mv) = try_extract_multivar(f) {
         return Some(mv);
     }
-    let Formula::Exists(body) = f else {
+    let (negated, inner) = match f {
+        Formula::Not(inner) => (true, inner.as_ref()),
+        other => (false, other),
+    };
+    let Formula::Exists(body) = inner else {
         return None;
     };
     let Formula::Eq(lhs, rhs) = body.as_ref() else {
         return None;
     };
     let p = term_to_poly(lhs)?.sub(&term_to_poly(rhs)?)?;
-    if let Some(c) = try_extract_oriented(&p, false) {
-        return Some(c);
-    }
-    if let Some(c) = try_extract_oriented(&p.swap_xy(), true) {
-        return Some(c);
-    }
-    if let Some(c) = try_extract_conic(&p) {
-        return Some(c);
-    }
-    let q1 = try_extract_quad_in_var(&p, false);
-    let q2 = try_extract_quad_in_var(&p.swap_xy(), true);
-    match (q1, q2) {
-        (
-            Some(c1 @ SageCandidate::QuadInVar { a: a1, .. }),
-            Some(c2 @ SageCandidate::QuadInVar { a: a2, .. }),
-        ) => {
-            let const_a1 = a1[1..].iter().all(|&v| v == 0);
-            let const_a2 = a2[1..].iter().all(|&v| v == 0);
-            if const_a2 && !const_a1 {
-                Some(c2)
-            } else {
-                Some(c1)
+    let kind = if let Some(c) = try_extract_oriented(&p, false) {
+        Some(c)
+    } else if let Some(c) = try_extract_oriented(&p.swap_xy(), true) {
+        Some(c)
+    } else if let Some(c) = try_extract_conic(&p) {
+        Some(c)
+    } else {
+        let q1 = try_extract_quad_in_var(&p, false);
+        let q2 = try_extract_quad_in_var(&p.swap_xy(), true);
+        match (q1, q2) {
+            (
+                Some(c1 @ SageKind::QuadInVar { a: a1, .. }),
+                Some(c2 @ SageKind::QuadInVar { a: a2, .. }),
+            ) => {
+                let const_a1 = a1[1..].iter().all(|&v| v == 0);
+                let const_a2 = a2[1..].iter().all(|&v| v == 0);
+                if const_a2 && !const_a1 {
+                    Some(c2)
+                } else {
+                    Some(c1)
+                }
             }
+            (Some(c1), _) => Some(c1),
+            (None, q2) => q2,
         }
-        (Some(c1), _) => Some(c1),
-        (None, q2) => q2,
-    }
+    }?;
+    Some(SageCandidate { kind, negated })
 }
 
 /// Solve a batch of Sage candidates in a single SageMath subprocess.
@@ -571,6 +579,13 @@ def solve_quad_in_var(a_c, b_c, c_c, swapped):
             L = lcm([c.denominator() for c in q_coeffs])
             P = L * Q
             Rem = (L * L) * D - P * P
+            if Rem == 0 and not swapped and A.is_constant():
+                # D(u) = Q(u)^2 is a perfect square! Check if (-B +/- Q) / (2*A) is in ZZ[u] with coeffs >= 0
+                a0 = QQ(a_c[0])
+                for sgn in (1, -1):
+                    sol_poly = (-B + sgn * Q) / (2 * a0)
+                    if all(c.denominator() == 1 and c >= 0 for c in sol_poly.coefficients()):
+                        return 'ALL_X'
             if Rem != 0:
                 # For large u, (P - 1)^2 < P^2 + Rem < (P + 1)^2 iff |Rem| < 2*P - 1 and P > 0
                 # Find max real root of P, 2*P - 1 - Rem, 2*P - 1 + Rem, and Rem
@@ -698,8 +713,8 @@ cases = [
     );
 
     for c in candidates {
-        match c {
-            SageCandidate::Elliptic {
+        match &c.kind {
+            SageKind::Elliptic {
                 a,
                 b1,
                 b0,
@@ -721,7 +736,7 @@ cases = [
                     if *swapped { "True" } else { "False" }
                 ));
             }
-            SageCandidate::Conic {
+            SageKind::Conic {
                 c20,
                 c11,
                 c02,
@@ -734,7 +749,7 @@ cases = [
                     c20, c11, c02, c10, c01, c00
                 ));
             }
-            SageCandidate::QuadInVar { a, b, c, swapped } => {
+            SageKind::QuadInVar { a, b, c, swapped } => {
                 script.push_str(&format!(
                     "    ('Q', ({:?}, {:?}, {:?}, {})),\n",
                     a,
@@ -743,16 +758,12 @@ cases = [
                     if *swapped { "True" } else { "False" }
                 ));
             }
-            SageCandidate::MultiVar {
-                expr,
-                num_y,
-                negated,
-            } => {
+            SageKind::MultiVar { expr, num_y } => {
                 script.push_str(&format!(
                     "    ('M', ({:?}, {}, {})),\n",
                     expr,
                     num_y,
-                    if *negated { "True" } else { "False" }
+                    if c.negated { "True" } else { "False" }
                 ));
             }
         }
@@ -810,9 +821,23 @@ for idx, (kind, args) in enumerate(cases):
         if idx >= results.len() {
             continue;
         }
-        if rest == "INF" {
+        let is_2var_negated =
+            candidates[idx].negated && !matches!(candidates[idx].kind, SageKind::MultiVar { .. });
+        if rest == "ALL_X" {
+            results[idx] = Some(if is_2var_negated {
+                Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+            } else {
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+            });
+        } else if rest == "INF" {
             results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
         } else if let Some(sols_str) = rest.strip_prefix("SOLS") {
+            if is_2var_negated {
+                // `∃y1. P = Q` has a finite set of solutions => `¬(∃y1. P = Q)` holds for
+                // co-finitely many (infinitely many) `x ∈ N`.
+                results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+                continue;
+            }
             let sols_str = sols_str.trim();
             if sols_str.is_empty() {
                 results[idx] = Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));

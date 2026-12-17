@@ -7,8 +7,12 @@
 //! - prove `Unique(k)` when a witness `k` is already known (refute `∃x ≥ 0. x ≠ k ∧ φ(x)`),
 //! - prove `NotUnique` (refute uniqueness `∀x1 x2 ≥ 0. φ(x1) ∧ φ(x2) → x1 = x2`).
 
-use std::io::Write;
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use num_bigint::BigUint;
 
@@ -16,14 +20,126 @@ use crate::decider::{Decision, NotUniqueReason};
 use crate::formula::Formula;
 use crate::smt::{formula_to_smt, formula_to_smt_with_x};
 
+/// Histogram bucket upper bounds in milliseconds for solved formulas.
+pub const HIST_LABELS: &[&str] = &[
+    "<50ms",
+    "50-200ms",
+    "200-500ms",
+    "500ms-1s",
+    "1s-2s",
+    "2s-5s",
+    ">5s",
+];
+
+fn hist_bucket(elapsed_ms: u128) -> usize {
+    match elapsed_ms {
+        0..=49 => 0,
+        50..=199 => 1,
+        200..=499 => 2,
+        500..=999 => 3,
+        1000..=1999 => 4,
+        2000..=4999 => 5,
+        _ => 6,
+    }
+}
+
+/// Aggregate diagnostics for Vampire runs across a batch of formulas.
+#[derive(Debug, Clone, Default)]
+pub struct VampireStats {
+    pub strategies: Vec<(String, usize)>,
+    pub solve_time_hist: [usize; 7],
+    pub internal_timeouts: usize,
+    pub external_timeouts: usize,
+    pub gave_up_early: usize,
+    pub fast_examples: Vec<(u128, String, String)>,
+    pub slow_examples: Vec<(u128, String, String)>,
+}
+
+#[derive(Default)]
+struct RawVampireStats {
+    strategies: BTreeMap<String, usize>,
+    solve_time_hist: [usize; 7],
+    internal_timeouts: usize,
+    external_timeouts: usize,
+    gave_up_early: usize,
+    fast_examples: Vec<(u128, String, String)>,
+    slow_examples: Vec<(u128, String, String)>,
+}
+
+fn stats_store() -> &'static Mutex<RawVampireStats> {
+    static STATS: OnceLock<Mutex<RawVampireStats>> = OnceLock::new();
+    STATS.get_or_init(|| Mutex::new(RawVampireStats::default()))
+}
+
+/// Strip `:random_seed=<digits>` from a Vampire strategy string so identical
+/// strategies aggregate cleanly.
+fn normalize_strategy(s: &str) -> String {
+    s.split(':')
+        .filter(|part| !part.starts_with("random_seed="))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Extract the winning strategy name from Vampire's `casc` stdout.
+fn extract_winning_strategy(stdout: &str) -> Option<String> {
+    let mut last_strategy: Option<&str> = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("% ") {
+            if let Some(idx) = rest.find(" on ") {
+                if rest[idx..].contains(" for (") {
+                    last_strategy = Some(rest[..idx].trim());
+                }
+            }
+        }
+        if trimmed.starts_with("% SZS status Unsatisfiable") {
+            return Some(last_strategy.unwrap_or("<unknown>").to_string());
+        }
+    }
+    None
+}
+
+/// Return a snapshot of Vampire strategy, histogram, and timeout statistics.
+pub fn vampire_stats() -> VampireStats {
+    let Ok(raw) = stats_store().lock() else {
+        return VampireStats::default();
+    };
+    let mut strategies: Vec<(String, usize)> = raw
+        .strategies
+        .iter()
+        .map(|(k, &v)| (k.clone(), v))
+        .collect();
+    strategies.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    VampireStats {
+        strategies,
+        solve_time_hist: raw.solve_time_hist,
+        internal_timeouts: raw.internal_timeouts,
+        external_timeouts: raw.external_timeouts,
+        gave_up_early: raw.gave_up_early,
+        fast_examples: raw.fast_examples.clone(),
+        slow_examples: raw.slow_examples.clone(),
+    }
+}
+
 /// Convert milliseconds to Vampire's decisecond timeout format (e.g. `500ms` -> `"5d"`).
 fn format_vampire_timeout(timeout_ms: u64) -> String {
     let ds = timeout_ms.max(100).div_ceil(100);
     format!("{ds}d")
 }
 
-/// Run Vampire on an SMT-LIB2 script and return `true` iff it proves `Unsatisfiable`.
-fn run_vampire_unsat(vampire_path: &str, timeout_ms: u64, script: &str) -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SingleRunOutcome {
+    Unsat(String),
+    InternalTimeout,
+    ExternalTimeout,
+    GaveUp,
+}
+
+/// Run Vampire in `--mode casc --cores 1` on an SMT-LIB2 script.
+///
+/// Uses a Rust-side wall-clock guard (`max(2 * timeout_ms, timeout_ms + 2000ms)`)
+/// so that rare `--mode casc` child hangs cannot stall a batch run.
+fn run_vampire_unsat(vampire_path: &str, timeout_ms: u64, script: &str) -> SingleRunOutcome {
     let timeout_arg = format_vampire_timeout(timeout_ms);
     let mut child = match Command::new(vampire_path)
         .args([
@@ -44,26 +160,102 @@ fn run_vampire_unsat(vampire_path: &str, timeout_ms: u64, script: &str) -> bool 
         .spawn()
     {
         Ok(c) => c,
-        Err(_) => return false,
+        Err(_) => return SingleRunOutcome::GaveUp,
     };
 
     if let Some(mut stdin) = child.stdin.take() {
         if stdin.write_all(script.as_bytes()).is_err() {
             let _ = child.kill();
             let _ = child.wait();
-            return false;
+            return SingleRunOutcome::GaveUp;
         }
     }
 
-    let output = match child.wait_with_output() {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
+    // Drain stdout on a background thread to avoid pipe-buffer deadlocks.
+    let stdout_handle = child.stdout.take().map(|mut out| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
+    let wall_limit = Duration::from_millis((timeout_ms.saturating_mul(2)).max(timeout_ms + 2000));
+    let start = Instant::now();
+    let mut hit_external_timeout = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= wall_limit {
+                    hit_external_timeout = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    if hit_external_timeout {
+        // Don't join stdout_handle: a forked casc grandchild may still hold the pipe open.
+        return SingleRunOutcome::ExternalTimeout;
+    }
+
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+
+    if let Some(strategy) = extract_winning_strategy(&stdout) {
+        return SingleRunOutcome::Unsat(strategy);
+    }
+    if stdout
         .lines()
-        .any(|line| line.trim().starts_with("% SZS status Unsatisfiable"))
+        .any(|line| line.trim().starts_with("% Termination reason: Time limit"))
+    {
+        return SingleRunOutcome::InternalTimeout;
+    }
+    SingleRunOutcome::GaveUp
+}
+
+fn record_solved(formula: &Formula, label: &str, strategy: &str, elapsed: Duration) {
+    let normalized = normalize_strategy(strategy);
+    let ms = elapsed.as_millis();
+    let bucket = hist_bucket(ms);
+    if let Ok(mut raw) = stats_store().lock() {
+        *raw.strategies.entry(normalized).or_insert(0) += 1;
+        raw.solve_time_hist[bucket] += 1;
+        if ms < 50 && raw.fast_examples.len() < 8 {
+            raw.fast_examples
+                .push((ms, label.to_string(), formula.to_string()));
+        } else if ms >= 500 && raw.slow_examples.len() < 8 {
+            raw.slow_examples
+                .push((ms, label.to_string(), formula.to_string()));
+        }
+    }
+}
+
+fn record_unresolved(q1: &SingleRunOutcome, q2: &SingleRunOutcome) {
+    let had_external = matches!(q1, SingleRunOutcome::ExternalTimeout)
+        || matches!(q2, SingleRunOutcome::ExternalTimeout);
+    let had_internal = matches!(q1, SingleRunOutcome::InternalTimeout)
+        || matches!(q2, SingleRunOutcome::InternalTimeout);
+    if let Ok(mut raw) = stats_store().lock() {
+        if had_external {
+            raw.external_timeouts += 1;
+        } else if had_internal {
+            raw.internal_timeouts += 1;
+        } else {
+            raw.gave_up_early += 1;
+        }
+    }
 }
 
 /// Attempt to decide whether `formula` has a unique solution in `N` using Vampire.
@@ -73,6 +265,7 @@ pub fn decide_with_vampire(
     vampire_path: &str,
     timeout_ms: u64,
 ) -> Decision {
+    let formula_start = Instant::now();
     let mut smt_formula = String::new();
     formula_to_smt(formula, 0, &mut smt_formula);
 
@@ -85,7 +278,9 @@ pub fn decide_with_vampire(
              (assert (not (= x {k})))\n\
              (check-sat)\n"
         );
-        if run_vampire_unsat(vampire_path, timeout_ms, &unique_script) {
+        let q1 = run_vampire_unsat(vampire_path, timeout_ms, &unique_script);
+        if let SingleRunOutcome::Unsat(strategy) = q1 {
+            record_solved(formula, "Unique", &strategy, formula_start.elapsed());
             return Decision::Unique(k.clone());
         }
 
@@ -94,10 +289,13 @@ pub fn decide_with_vampire(
             "(assert (forall ((x Int)) (=> (and (>= x 0) {smt_formula}) (= x {k}))))\n\
              (check-sat)\n"
         );
-        if run_vampire_unsat(vampire_path, timeout_ms, &not_unique_script) {
+        let q2 = run_vampire_unsat(vampire_path, timeout_ms, &not_unique_script);
+        if let SingleRunOutcome::Unsat(strategy) = q2 {
+            record_solved(formula, "NotUnique", &strategy, formula_start.elapsed());
             return Decision::NotUnique(NotUniqueReason::SmtNotUnique);
         }
 
+        record_unresolved(&q1, &q2);
         return Decision::HoldoutWithWitness(k.clone());
     }
 
@@ -109,7 +307,9 @@ pub fn decide_with_vampire(
          (assert {smt_formula})\n\
          (check-sat)\n"
     );
-    if run_vampire_unsat(vampire_path, timeout_ms, &unsat_script) {
+    let q1 = run_vampire_unsat(vampire_path, timeout_ms, &unsat_script);
+    if let SingleRunOutcome::Unsat(strategy) = q1 {
+        record_solved(formula, "Unsat", &strategy, formula_start.elapsed());
         return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
     }
 
@@ -122,10 +322,13 @@ pub fn decide_with_vampire(
         "(assert (forall ((x1 Int) (x2 Int)) (=> (and (>= x1 0) (>= x2 0) {smt_x1} {smt_x2}) (= x1 x2))))\n\
          (check-sat)\n"
     );
-    if run_vampire_unsat(vampire_path, timeout_ms, &not_unique_script) {
+    let q2 = run_vampire_unsat(vampire_path, timeout_ms, &not_unique_script);
+    if let SingleRunOutcome::Unsat(strategy) = q2 {
+        record_solved(formula, "NotUnique", &strategy, formula_start.elapsed());
         return Decision::NotUnique(NotUniqueReason::SmtNotUnique);
     }
 
+    record_unresolved(&q1, &q2);
     Decision::Holdout
 }
 

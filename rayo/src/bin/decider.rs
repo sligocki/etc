@@ -16,6 +16,7 @@ use rayon::prelude::*;
 use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
 use rayo::formula::Formula;
 use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
+use rayo::vampire_solver::{vampire_stats, HIST_LABELS};
 
 fn print_usage() {
     eprintln!(
@@ -238,8 +239,8 @@ fn main() {
 
     println!("=== Decider on {} ===", path);
     println!(
-        "Config: witness_limit={}, z3={}, sage={}, threads={}",
-        config.witness_limit, config.use_z3, config.use_sage, threads
+        "Config: witness_limit={}, z3={}, vampire={}, sage={}, threads={}",
+        config.witness_limit, config.use_z3, config.use_vampire, config.use_sage, threads
     );
     println!("Input formulas:        {:>8}", total);
     println!("  Resolved:            {:>8} ({:6.2}%)", resolved, pct(resolved));
@@ -265,6 +266,38 @@ fn main() {
         println!("Max unique k found: {} ({})", k, f);
     }
     println!("Elapsed: {:.3}s", elapsed.as_secs_f64());
+
+    if config.use_vampire {
+        let stats = vampire_stats();
+        println!(
+            "Vampire unresolved breakdown: internal_timeout={}, external_timeout={}, gave_up_early={}",
+            stats.internal_timeouts, stats.external_timeouts, stats.gave_up_early
+        );
+        let hist_parts: Vec<String> = HIST_LABELS
+            .iter()
+            .zip(stats.solve_time_hist.iter())
+            .map(|(label, &cnt)| format!("{}={}", label, cnt))
+            .collect();
+        println!("Vampire solved wall-clock histogram: {}", hist_parts.join(", "));
+        if !stats.fast_examples.is_empty() {
+            println!("Vampire fast solved examples (<50ms):");
+            for (ms, label, f) in &stats.fast_examples {
+                println!("  [{:>4}ms {:<9}] {}", ms, label, f);
+            }
+        }
+        if !stats.slow_examples.is_empty() {
+            println!("Vampire slow solved examples (>=500ms):");
+            for (ms, label, f) in &stats.slow_examples {
+                println!("  [{:>4}ms {:<9}] {}", ms, label, f);
+            }
+        }
+        if !stats.strategies.is_empty() {
+            println!("Vampire winning strategies ({} distinct):", stats.strategies.len());
+            for (strategy, count) in stats.strategies {
+                println!("  {:>5}  {}", count, strategy);
+            }
+        }
+    }
 
     if show_holdouts > 0 && !remaining_holdouts.is_empty() {
         let n = show_holdouts.min(remaining_holdouts.len());

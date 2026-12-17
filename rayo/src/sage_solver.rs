@@ -169,6 +169,13 @@ pub enum SageCandidate {
         c: [i128; 5],
         swapped: bool,
     },
+    /// 3+ variable polynomial equation `∃y1..yk. P(x, y1..yk) = Q(x, y1..yk)`
+    /// (optionally negated: `¬(∃y1..yk. P = Q)`).
+    MultiVar {
+        expr: String,
+        num_y: u8,
+        negated: bool,
+    },
 }
 
 fn try_extract_oriented(p: &BivarPoly, swapped: bool) -> Option<SageCandidate> {
@@ -247,9 +254,72 @@ fn try_extract_quad_in_var(p: &BivarPoly, swapped: bool) -> Option<SageCandidate
     Some(SageCandidate::QuadInVar { a, b, c, swapped })
 }
 
+fn term_to_py(t: &Term, out: &mut String) {
+    match t {
+        Term::Zero => out.push('0'),
+        Term::Var(0) => out.push('x'),
+        Term::Var(v) => {
+            out.push('y');
+            out.push_str(&v.to_string());
+        }
+        Term::Succ(inner) => {
+            out.push('(');
+            term_to_py(inner, out);
+            out.push_str("+1)");
+        }
+        Term::Add(a, b) => {
+            out.push('(');
+            term_to_py(a, out);
+            out.push('+');
+            term_to_py(b, out);
+            out.push(')');
+        }
+        Term::Mul(a, b) => {
+            out.push('(');
+            term_to_py(a, out);
+            out.push('*');
+            term_to_py(b, out);
+            out.push(')');
+        }
+    }
+}
+
+fn try_extract_multivar(f: &Formula) -> Option<SageCandidate> {
+    let (negated, mut cur) = match f {
+        Formula::Not(inner) => (true, inner.as_ref()),
+        other => (false, other),
+    };
+    let mut num_y = 0u8;
+    while let Formula::Exists(body) = cur {
+        num_y += 1;
+        cur = body.as_ref();
+    }
+    if num_y < 2 || num_y > 4 {
+        return None;
+    }
+    let Formula::Eq(lhs, rhs) = cur else {
+        return None;
+    };
+    let mut expr = String::new();
+    expr.push('(');
+    term_to_py(lhs, &mut expr);
+    expr.push_str(")-(");
+    term_to_py(rhs, &mut expr);
+    expr.push(')');
+    Some(SageCandidate::MultiVar {
+        expr,
+        num_y,
+        negated,
+    })
+}
+
 /// Returns `Some(SageCandidate)` if `f` is `∃y1. P(x, y1) = Q(x, y1)` and
-/// is an elliptic curve, conic, or quadratic in one variable.
+/// is an elliptic curve, conic, or quadratic in one variable, OR if `f` is
+/// a 3+ variable `(¬)∃y1..yk. P = Q` equation.
 pub fn extract_sage_candidate(f: &Formula) -> Option<SageCandidate> {
+    if let Some(mv) = try_extract_multivar(f) {
+        return Some(mv);
+    }
     let Formula::Exists(body) = f else {
         return None;
     };
@@ -525,6 +595,104 @@ def solve_quad_in_var(a_c, b_c, c_c, swapped):
 
     return 'UNKNOWN'
 
+def solve_multivar(expr_str, num_y, negated):
+    from sage.all import PolynomialRing, ZZ, QQ
+    var_names = ['x'] + [f'y{i}' for i in range(1, num_y + 1)]
+    R = PolynomialRing(ZZ, var_names)
+    gens = R.gens()
+    env = {name: g for name, g in zip(var_names, gens)}
+    try:
+        F = eval(expr_str, {'__builtins__': {}}, env)
+    except Exception:
+        return 'UNKNOWN'
+    x = gens[0]
+    ys = gens[1:]
+
+    def is_nonneg_in_x(poly):
+        # poly is in ZZ[x] (no y_i remaining)
+        if poly == 0:
+            return True
+        Rx = PolynomialRing(ZZ, 'x')
+        try:
+            px = Rx(poly)
+        except Exception:
+            return False
+        return all(c >= 0 for c in px.coefficients())
+
+    def is_pos_in_x(poly):
+        if poly == 0:
+            return False
+        return is_nonneg_in_x(poly)
+
+    def check_always_solvable():
+        # Try eliminating each y_i that appears linearly
+        for idx, yi in enumerate(ys):
+            if F.degree(yi) != 1:
+                continue
+            L = F.coefficient({yi: 1})
+            M = F.subs({yi: 0})
+            others = [yj for j, yj in enumerate(ys) if j != idx]
+
+            # Generate small constant assignments for others
+            from itertools import product
+            small_vals = list(product([0, 1, 2], repeat=len(others)))
+
+            # Case A/B: Try small assignments where L becomes +/- 1
+            for vals in small_vals:
+                sub = dict(zip(others, vals))
+                Lv = L.subs(sub)
+                if Lv == 1 or Lv == -1:
+                    rhs = (-M.subs(sub)) if Lv == 1 else M.subs(sub)
+                    if is_nonneg_in_x(rhs):
+                        return True
+
+            # Case A2: L is constant +/- 1, check if some y_j makes rhs -> +inf for all x >= 0
+            if L == 1 or L == -1:
+                rhs = -M if L == 1 else M
+                for j, yj in enumerate(others):
+                    rest = [yk for k, yk in enumerate(others) if k != j]
+                    for vals in product([0, 1], repeat=len(rest)):
+                        sub = dict(zip(rest, vals))
+                        r_sub = rhs.subs(sub)
+                        d = r_sub.degree(yj)
+                        if d >= 1:
+                            lc = r_sub.coefficient({yj: d})
+                            if is_pos_in_x(lc):
+                                return True
+
+            # Case C: L is small constant c with |c| in {2, 3, 4}
+            if L.is_constant() and abs(int(L)) in (2, 3, 4):
+                c = abs(int(L))
+                rhs = -M if int(L) > 0 else M
+                Rt = PolynomialRing(QQ, 't')
+                t = Rt.gen()
+                all_res_ok = True
+                for r in range(c):
+                    res_ok = False
+                    for vals in small_vals:
+                        sub = dict(zip(others, vals))
+                        r_sub = rhs.subs(sub)
+                        # Substitute x = c*t + r
+                        Rx = PolynomialRing(ZZ, 'x')
+                        try:
+                            px = Rx(r_sub)
+                        except Exception:
+                            continue
+                        pt = px(c * t + r) / c
+                        if all(coeff.denominator() == 1 and coeff >= 0 for coeff in pt.coefficients()):
+                            res_ok = True
+                            break
+                    if not res_ok:
+                        all_res_ok = False
+                        break
+                if all_res_ok:
+                    return True
+        return False
+
+    if check_always_solvable():
+        return 'SOLS ' if negated else 'INF'
+    return 'UNKNOWN'
+
 cases = [
 "#,
     );
@@ -575,6 +743,18 @@ cases = [
                     if *swapped { "True" } else { "False" }
                 ));
             }
+            SageCandidate::MultiVar {
+                expr,
+                num_y,
+                negated,
+            } => {
+                script.push_str(&format!(
+                    "    ('M', ({:?}, {}, {})),\n",
+                    expr,
+                    num_y,
+                    if *negated { "True" } else { "False" }
+                ));
+            }
         }
     }
 
@@ -585,8 +765,10 @@ for idx, (kind, args) in enumerate(cases):
         res = solve_elliptic(*args)
     elif kind == 'C':
         res = solve_conic(*args)
-    else:
+    elif kind == 'Q':
         res = solve_quad_in_var(*args)
+    else:
+        res = solve_multivar(*args)
     print(f'{idx}:{res}')
 "#,
     );
@@ -628,7 +810,9 @@ for idx, (kind, args) in enumerate(cases):
         if idx >= results.len() {
             continue;
         }
-        if let Some(sols_str) = rest.strip_prefix("SOLS") {
+        if rest == "INF" {
+            results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+        } else if let Some(sols_str) = rest.strip_prefix("SOLS") {
             let sols_str = sols_str.trim();
             if sols_str.is_empty() {
                 results[idx] = Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));

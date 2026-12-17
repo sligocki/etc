@@ -584,9 +584,18 @@ fn main() {
     let cli = parse_args();
     let mut rows = Vec::with_capacity(cli.sizes.len());
 
+    let mut holdouts_writer = cli.write_holdouts.as_ref().map(|path| {
+        let file = File::create(path).unwrap_or_else(|e| {
+            eprintln!("Failed to create holdouts file {}: {}", path, e);
+            process::exit(1);
+        });
+        BufWriter::new(file)
+    });
+    let mut total_written = 0usize;
+
     for size in cli.sizes {
         let start = Instant::now();
-        let collect_limit = if cli.write_holdouts.is_some() {
+        let collect_limit = if holdouts_writer.is_some() {
             usize::MAX
         } else {
             cli.show_holdouts
@@ -600,17 +609,15 @@ fn main() {
         );
         let elapsed = start.elapsed();
 
-        if let Some(ref path) = cli.write_holdouts {
-            let file = File::create(path).unwrap_or_else(|e| {
-                eprintln!("Failed to create holdouts file {}: {}", path, e);
-                process::exit(1);
-            });
-            let mut w = BufWriter::new(file);
-            for h in &stats.sample_holdouts {
-                writeln!(w, "{}", h).expect("failed to write holdout");
+        if let Some(ref mut w) = holdouts_writer {
+            if !stats.sample_holdouts.is_empty() {
+                writeln!(w, "# size = {}", size).expect("failed to write header");
+                for h in &stats.sample_holdouts {
+                    writeln!(w, "{}", h).expect("failed to write holdout");
+                }
+                w.flush().expect("failed to flush holdouts file");
+                total_written += stats.sample_holdouts.len();
             }
-            w.flush().expect("failed to flush holdouts file");
-            eprintln!("Wrote {} holdouts to {}", stats.sample_holdouts.len(), path);
         }
 
         let not_unique = stats.not_unique_total();
@@ -719,9 +726,10 @@ fn main() {
             }
         }
 
-        if !stats.sample_holdouts.is_empty() {
-            println!("Sample holdouts (no witness, {}):", stats.sample_holdouts.len());
-            for h in &stats.sample_holdouts {
+        if cli.show_holdouts > 0 && !stats.sample_holdouts.is_empty() {
+            let n = cli.show_holdouts.min(stats.sample_holdouts.len());
+            println!("Sample holdouts (no witness, {}):", n);
+            for h in stats.sample_holdouts.iter().take(n) {
                 println!("  {}", fmt_formula(h, cli.pretty));
             }
         }
@@ -744,4 +752,7 @@ fn main() {
     }
 
     print_summary_table(&rows);
+    if let Some(ref path) = cli.write_holdouts {
+        eprintln!("Wrote {} total holdouts to {}", total_written, path);
+    }
 }

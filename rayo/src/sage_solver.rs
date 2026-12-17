@@ -7,7 +7,7 @@
 //! SageMath's `EllipticCurve.integral_points(both_signs=True)` in a single
 //! batched subprocess call.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -136,13 +136,13 @@ fn term_to_poly(t: &Term) -> Option<BivarPoly> {
 }
 
 /// Extracted Sage-solvable Diophantine candidate.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SageCandidate {
     kind: SageKind,
     negated: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SageKind {
     /// Weierstrass-reducible elliptic curve:
     /// `a * v^2 + (b1 * u + b0) * v + (c3 * u^3 + c2 * u^2 + c1 * u + c0) = 0`
@@ -364,7 +364,9 @@ pub fn extract_sage_candidate(f: &Formula) -> Option<SageCandidate> {
     Some(SageCandidate { kind, negated })
 }
 
-/// Solve a batch of Sage candidates in a single SageMath subprocess.
+/// Solve a batch of Sage candidates, deduplicating and chunking into small
+/// SageMath subprocesses (50 candidates each) so Sage's internal Python/PARI
+/// caches stay bounded in memory.
 ///
 /// Returns a `Vec<Option<Decision>>` aligned with `candidates`.
 pub fn decide_batch_with_sage(
@@ -375,9 +377,59 @@ pub fn decide_batch_with_sage(
         return Vec::new();
     }
 
-    // Build a single Python/Sage script that processes all candidates.
+    // Deduplicate identical candidates
+    let mut unique_cands: Vec<SageCandidate> = Vec::new();
+    let mut cand_to_uid: HashMap<SageCandidate, usize> = HashMap::new();
+    let mut orig_to_uid: Vec<usize> = Vec::with_capacity(candidates.len());
+
+    for c in candidates {
+        let uid = if let Some(&id) = cand_to_uid.get(c) {
+            id
+        } else {
+            let id = unique_cands.len();
+            unique_cands.push(c.clone());
+            cand_to_uid.insert(c.clone(), id);
+            id
+        };
+        orig_to_uid.push(uid);
+    }
+
+    const CHUNK_SIZE: usize = 250;
+    let mut unique_results: Vec<Option<Decision>> = Vec::with_capacity(unique_cands.len());
+    for chunk in unique_cands.chunks(CHUNK_SIZE) {
+        unique_results.extend(decide_chunk_with_sage(chunk, sage_path));
+    }
+
+    orig_to_uid
+        .into_iter()
+        .map(|uid| unique_results[uid].clone())
+        .collect()
+}
+
+fn decide_chunk_with_sage(
+    candidates: &[SageCandidate],
+    sage_path: &str,
+) -> Vec<Option<Decision>> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    // Build a single Python/Sage script that processes this chunk,
+    // reusing PolynomialRing instances to avoid Sage cache bloat.
     let mut script = String::from(
-        r#"from sage.all import EllipticCurve, Integer, divisors, is_square, isqrt, QuadraticField, pari
+        r#"from sage.all import EllipticCurve, Integer, divisors, is_square, isqrt, QuadraticField, pari, PolynomialRing, ZZ, QQ, RR, lcm
+from itertools import product
+R_u = PolynomialRing(QQ, 'u')
+u_gen = R_u.gen()
+R_x = PolynomialRing(ZZ, 'x')
+R_t = PolynomialRing(QQ, 't')
+t_gen = R_t.gen()
+MV_RINGS = {}
+def get_mv_ring(num_y):
+    if num_y not in MV_RINGS:
+        names = ['x'] + [f'y{i}' for i in range(1, num_y + 1)]
+        MV_RINGS[num_y] = (names, PolynomialRing(ZZ, names))
+    return MV_RINGS[num_y]
 def solve_elliptic(a, b1, b0, c3, c2, c1, c0, swapped):
     d3 = -4 * a * c3
     d2 = b1 * b1 - 4 * a * c2
@@ -518,9 +570,7 @@ def solve_conic(c20, c11, c02, c10, c01, c00):
     return 'UNKNOWN'
 
 def solve_quad_in_var(a_c, b_c, c_c, swapped):
-    from sage.all import PolynomialRing, QQ, RR
-    R = PolynomialRing(QQ, 'u')
-    u = R.gen()
+    u = u_gen
     A = sum(QQ(a_c[i]) * u**i for i in range(5))
     B = sum(QQ(b_c[i]) * u**i for i in range(5))
     C = sum(QQ(c_c[i]) * u**i for i in range(5))
@@ -575,7 +625,6 @@ def solve_quad_in_var(a_c, b_c, c_c, swapped):
                 q_coeffs[k] = (D[m + k] - s) / (2 * q_coeffs[m])
             Q = sum(q_coeffs[i] * u**i for i in range(m + 1))
             # Clear denominators
-            from sage.all import lcm
             L = lcm([c.denominator() for c in q_coeffs])
             P = L * Q
             Rem = (L * L) * D - P * P
@@ -611,9 +660,7 @@ def solve_quad_in_var(a_c, b_c, c_c, swapped):
     return 'UNKNOWN'
 
 def solve_multivar(expr_str, num_y, negated):
-    from sage.all import PolynomialRing, ZZ, QQ
-    var_names = ['x'] + [f'y{i}' for i in range(1, num_y + 1)]
-    R = PolynomialRing(ZZ, var_names)
+    var_names, R = get_mv_ring(num_y)
     gens = R.gens()
     env = {name: g for name, g in zip(var_names, gens)}
     try:

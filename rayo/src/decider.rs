@@ -1831,6 +1831,12 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
         }
     }
 
+    // Stage 5.5: Pure-Rust modular obstruction & parametric witness deciders
+    // for `(¬)∃y1..yk. P = Q` (k = 1..=3).
+    if let Some(dec) = decide_existential_modular_and_parametric(&simplified) {
+        return dec;
+    }
+
     // Stage 6: Optional Z3 fallback
     if config.use_z3 {
         let z3_res = z3_solver::decide_with_z3(&simplified, &config.z3_path, config.z3_timeout_ms);
@@ -1844,6 +1850,209 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
         Some(k) => Decision::HoldoutWithWitness(BigUint::from(k)),
         None => Decision::Holdout,
     }
+}
+
+/// Evaluate a `Term` modulo `m` with `env[0] = x`, `env[i] = yi`.
+fn eval_term_mod_env(t: &Term, env: &[u64], m: u64) -> u64 {
+    match t {
+        Term::Zero => 0,
+        Term::Var(v) => env.get(*v as usize).copied().unwrap_or(0) % m,
+        Term::Succ(inner) => (eval_term_mod_env(inner, env, m) + 1) % m,
+        Term::Add(a, b) => (eval_term_mod_env(a, env, m) + eval_term_mod_env(b, env, m)) % m,
+        Term::Mul(a, b) => (eval_term_mod_env(a, env, m) * eval_term_mod_env(b, env, m)) % m,
+    }
+}
+
+/// Evaluate a `Term` in `i128` with checked arithmetic.
+fn eval_term_i128(t: &Term, env: &[i128]) -> Option<i128> {
+    match t {
+        Term::Zero => Some(0),
+        Term::Var(v) => env.get(*v as usize).copied(),
+        Term::Succ(inner) => eval_term_i128(inner, env)?.checked_add(1),
+        Term::Add(a, b) => eval_term_i128(a, env)?.checked_add(eval_term_i128(b, env)?),
+        Term::Mul(a, b) => eval_term_i128(a, env)?.checked_mul(eval_term_i128(b, env)?),
+    }
+}
+
+/// Upper bound on total degree of a `Term` (assuming linear substitution `y_i = a_i*x + b_i`).
+fn term_degree(t: &Term) -> usize {
+    match t {
+        Term::Zero => 0,
+        Term::Var(_) => 1,
+        Term::Succ(inner) => term_degree(inner),
+        Term::Add(a, b) => term_degree(a).max(term_degree(b)),
+        Term::Mul(a, b) => term_degree(a) + term_degree(b),
+    }
+}
+
+/// Check if `lhs = rhs` has ANY solution `(y1..yk) ∈ (Z/mZ)^k` for fixed `x_mod`.
+fn has_sol_mod_fixed_x(lhs: &Term, rhs: &Term, x_mod: u64, num_y: usize, m: u64) -> bool {
+    let mut env = [0u64; 5];
+    env[0] = x_mod % m;
+    match num_y {
+        1 => {
+            for y1 in 0..m {
+                env[1] = y1;
+                if eval_term_mod_env(lhs, &env, m) == eval_term_mod_env(rhs, &env, m) {
+                    return true;
+                }
+            }
+            false
+        }
+        2 => {
+            for y1 in 0..m {
+                env[1] = y1;
+                for y2 in 0..m {
+                    env[2] = y2;
+                    if eval_term_mod_env(lhs, &env, m) == eval_term_mod_env(rhs, &env, m) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        3 => {
+            for y1 in 0..m {
+                env[1] = y1;
+                for y2 in 0..m {
+                    env[2] = y2;
+                    for y3 in 0..m {
+                        env[3] = y3;
+                        if eval_term_mod_env(lhs, &env, m) == eval_term_mod_env(rhs, &env, m) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        _ => true,
+    }
+}
+
+/// Pure-Rust modular obstruction and parametric-witness decider for `(¬)∃y1..yk. lhs = rhs`.
+fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
+    let (negated, mut cur) = match f {
+        Formula::Not(inner) => (true, inner.as_ref()),
+        other => (false, other),
+    };
+    let mut num_y = 0usize;
+    while let Formula::Exists(body) = cur {
+        num_y += 1;
+        cur = body.as_ref();
+    }
+    if num_y == 0 || num_y > 3 {
+        return None;
+    }
+    let Formula::Eq(lhs, rhs) = cur else {
+        return None;
+    };
+
+    // 1. Small-modulus global unsatisfiability for `∃y1..yk. lhs = rhs`
+    let moduli: &[u64] = match num_y {
+        1 => &[2, 3, 4, 5, 7, 8, 9],
+        2 => &[2, 3, 4, 8],
+        3 => &[2, 3, 4],
+        _ => &[],
+    };
+    for &m in moduli {
+        let mut any_sol = false;
+        for x in 0..m {
+            if has_sol_mod_fixed_x(lhs, rhs, x, num_y, m) {
+                any_sol = true;
+                break;
+            }
+        }
+        if !any_sol {
+            return Some(if negated {
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+            } else {
+                Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+            });
+        }
+    }
+
+    // 2. Fixed-`x` modular obstruction for `¬(∃y1..yk. lhs = rhs)`:
+    // If two distinct `x` values have no solution mod some `m`, both satisfy `¬(∃...)`.
+    if negated {
+        let fixed_moduli: &[u64] = match num_y {
+            1 | 2 => &[2, 3, 4, 5, 7, 8, 9, 11],
+            3 => &[2, 3, 4, 5],
+            _ => &[],
+        };
+        let mut first_x: Option<u128> = None;
+        for x in 0u64..=24 {
+            let obstructed = fixed_moduli
+                .iter()
+                .any(|&m| !has_sol_mod_fixed_x(lhs, rhs, x, num_y, m));
+            if obstructed {
+                if let Some(x1) = first_x {
+                    return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                        x1,
+                        x as u128,
+                    )));
+                }
+                first_x = Some(x as u128);
+            }
+        }
+    }
+
+    // 3. Parametric linear polynomial witness: `y_i := a_i * x + b_i`
+    // If `lhs(x, y(x)) == rhs(x, y(x))` for `deg + 1` distinct values of `x`,
+    // the univariate polynomials are identically equal for all `x ∈ N`.
+    let max_deg = term_degree(lhs).max(term_degree(rhs));
+    if max_deg <= 8 {
+        const LINEAR_WITNESSES: &[(i128, i128)] = &[
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (1, 0),
+            (1, 1),
+            (1, 2),
+            (2, 0),
+            (2, 1),
+        ];
+        let check_witness = |w: &[(i128, i128)]| -> bool {
+            let mut env = [0i128; 5];
+            for x in 0..=(max_deg as i128) {
+                env[0] = x;
+                for (i, &(a, b)) in w.iter().enumerate() {
+                    env[i + 1] = a * x + b;
+                }
+                match (eval_term_i128(lhs, &env), eval_term_i128(rhs, &env)) {
+                    (Some(lv), Some(rv)) if lv == rv => {}
+                    _ => return false,
+                }
+            }
+            true
+        };
+
+        let found = match num_y {
+            1 => LINEAR_WITNESSES.iter().any(|&w1| check_witness(&[w1])),
+            2 => LINEAR_WITNESSES
+                .iter()
+                .any(|&w1| LINEAR_WITNESSES.iter().any(|&w2| check_witness(&[w1, w2]))),
+            3 => {
+                const SMALL_W: &[(i128, i128)] = &[(0, 0), (0, 1), (1, 0), (1, 1)];
+                SMALL_W.iter().any(|&w1| {
+                    SMALL_W
+                        .iter()
+                        .any(|&w2| SMALL_W.iter().any(|&w3| check_witness(&[w1, w2, w3])))
+                })
+            }
+            _ => false,
+        };
+
+        if found {
+            return Some(if negated {
+                Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+            } else {
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+            });
+        }
+    }
+
+    None
 }
 
 #[cfg(test)]

@@ -1831,12 +1831,15 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
         }
     }
 
-    // Stage 5.5: Pure-Rust modular obstruction, parametric witness, and
-    // alternating-quantifier monotonicity/inner-solvability deciders.
+    // Stage 5.5: Pure-Rust modular obstruction, parametric witness,
+    // alternating-quantifier deciders, and general existential instantiation.
     if let Some(dec) = decide_existential_modular_and_parametric(&simplified) {
         return dec;
     }
     if let Some(dec) = decide_alternating_patterns(&simplified) {
+        return dec;
+    }
+    if let Some(dec) = decide_by_instantiation(&simplified, config) {
         return dec;
     }
 
@@ -2425,6 +2428,93 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
     }
 
     None
+}
+
+/// General existential instantiation decider:
+/// For `∃y1. φ(x, y1)` or `¬(∃y1. φ(x, y1))`, instantiate `y1` with simple terms
+/// `t ∈ {0, 1, x, S(x)}` via `substitute_and_eliminate`, simplify, and run the
+/// fast pure-Rust decider on the resulting (strictly simpler) formula.
+fn decide_by_instantiation(f: &Formula, config: &DeciderConfig) -> Option<Decision> {
+    use std::cell::Cell;
+    thread_local! {
+        static IN_INSTANTIATE: Cell<bool> = const { Cell::new(false) };
+    }
+    if IN_INSTANTIATE.with(|c| c.get()) {
+        return None;
+    }
+
+    let (negated, body) = match f {
+        Formula::Exists(body) => (false, body.as_ref()),
+        Formula::Not(inner) => match inner.as_ref() {
+            Formula::Exists(body) => (true, body.as_ref()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+
+    let mut fast_cfg = config.clone();
+    fast_cfg.use_z3 = false;
+    fast_cfg.use_sage = false;
+    fast_cfg.witness_limit = fast_cfg.witness_limit.min(16);
+
+    let witnesses = [
+        Term::zero(),
+        Term::numeral(1),
+        Term::var(0),
+        Term::succ(Term::var(0)),
+    ];
+
+    IN_INSTANTIATE.with(|c| c.set(true));
+    let mut result = None;
+    let mut first_unique: Option<u128> = None;
+
+    for w in &witnesses {
+        let inst = body.substitute_and_eliminate(1, w);
+        if !negated {
+            // Every x satisfying `inst` also satisfies `∃y1. body`.
+            match decide(&inst, &fast_cfg) {
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany) => {
+                    result = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+                    break;
+                }
+                Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2)) => {
+                    result = Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                        k1, k2,
+                    )));
+                    break;
+                }
+                Decision::Unique(k) => {
+                    if let Ok(ku) = u128::try_from(&k) {
+                        match first_unique {
+                            Some(k1) if k1 != ku => {
+                                result = Some(Decision::NotUnique(
+                                    NotUniqueReason::MultipleSolutions(k1, ku),
+                                ));
+                                break;
+                            }
+                            None => first_unique = Some(ku),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            // If `¬inst` is Unsatisfiable, then `inst` holds for ALL x ∈ N,
+            // so `¬(∃y1. body)` is Unsatisfiable.
+            let neg_inst = Formula::not(inst);
+            if matches!(
+                decide(&neg_inst, &fast_cfg),
+                Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+            ) {
+                result = Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                break;
+            }
+        }
+    }
+
+    IN_INSTANTIATE.with(|c| c.set(false));
+    result
 }
 
 #[cfg(test)]

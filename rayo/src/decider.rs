@@ -6,6 +6,8 @@
 //! unbounded quantifier, or solver timeout returns `Decision::Holdout`.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use num_bigint::{BigInt, BigUint};
 use num_traits::{Signed, Zero};
@@ -66,12 +68,14 @@ pub struct DeciderConfig {
     pub use_sage: bool,
     /// Path or command name for the SageMath binary.
     pub sage_path: String,
+    /// If true, record per-stage call counts, solve counts, and CPU time.
+    pub profile: bool,
 }
 
 impl Default for DeciderConfig {
     fn default() -> Self {
         Self {
-            witness_limit: 64,
+            witness_limit: 4,
             inner_quantifier_limit: 16,
             use_z3: false,
             z3_path: "z3".to_string(),
@@ -81,7 +85,181 @@ impl Default for DeciderConfig {
             vampire_timeout_ms: 500,
             use_sage: false,
             sage_path: "sage".to_string(),
+            profile: false,
         }
+    }
+}
+
+/// Ordered list of decider pipeline stages for `--profile`.
+pub const STAGE_NAMES: [&str; 12] = [
+    "1-2. Simplify + closed/taut/contra",
+    "3.   QF univariate poly (solve_qf)",
+    "3.5a ∃y1 linear in x",
+    "3.5b ∃y1 linear in y1 (pos/neg)",
+    "3.5c 2-var modular obstruction",
+    "4.   Conjunction / univ-inst filter",
+    "5.   Witness search (0..=limit)",
+    "5.5a Existential mod + parametric",
+    "5.5b Alternating patterns",
+    "5.5c General instantiation",
+    "6.   Z3 SMT solver",
+    "7.   Vampire theorem prover",
+];
+
+struct StageAtomic {
+    calls: AtomicU64,
+    decided: AtomicU64,
+    total_ns: AtomicU64,
+}
+
+impl StageAtomic {
+    const fn new() -> Self {
+        Self {
+            calls: AtomicU64::new(0),
+            decided: AtomicU64::new(0),
+            total_ns: AtomicU64::new(0),
+        }
+    }
+}
+
+static STAGE_STATS: [StageAtomic; 12] = [
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+    StageAtomic::new(),
+];
+
+const WITNESS_HIST_LABELS: [&str; 8] = [
+    "k=1", "k=2", "k=3..4", "k=5..8", "k=9..16", "k=17..32", "k=33..64", "k>64",
+];
+
+static WITNESS_HIST: [AtomicU64; 8] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+fn witness_hist_bucket(k: u128) -> usize {
+    match k {
+        0..=1 => 0,
+        2 => 1,
+        3..=4 => 2,
+        5..=8 => 3,
+        9..=16 => 4,
+        17..=32 => 5,
+        33..=64 => 6,
+        _ => 7,
+    }
+}
+
+/// Snapshot of per-stage profiling statistics.
+#[derive(Debug, Clone)]
+pub struct StageStat {
+    pub name: &'static str,
+    pub calls: u64,
+    pub decided: u64,
+    pub total_ns: u64,
+}
+
+/// Reset all per-stage profiling counters to zero.
+pub fn reset_profile_stats() {
+    for s in &STAGE_STATS {
+        s.calls.store(0, Ordering::Relaxed);
+        s.decided.store(0, Ordering::Relaxed);
+        s.total_ns.store(0, Ordering::Relaxed);
+    }
+    for h in &WITNESS_HIST {
+        h.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Return a snapshot of per-stage profiling statistics.
+pub fn profile_stats() -> Vec<StageStat> {
+    STAGE_NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, &name)| StageStat {
+            name,
+            calls: STAGE_STATS[i].calls.load(Ordering::Relaxed),
+            decided: STAGE_STATS[i].decided.load(Ordering::Relaxed),
+            total_ns: STAGE_STATS[i].total_ns.load(Ordering::Relaxed),
+        })
+        .collect()
+}
+
+/// Print a formatted per-stage breakdown table to stdout.
+pub fn print_profile_table() {
+    let stats = profile_stats();
+    let total_calls = stats.first().map(|s| s.calls).unwrap_or(0);
+    let total_ns: u64 = stats.iter().map(|s| s.total_ns).sum();
+    println!("\n=== Decider Stage Profile ===");
+    println!(
+        "{:<36} {:>10} {:>10} {:>7} {:>10} {:>9} {:>7}",
+        "Stage", "Calls", "Decided", "%Dec", "CPU(ms)", "µs/call", "%CPU"
+    );
+    for s in &stats {
+        if s.calls == 0 {
+            continue;
+        }
+        let pct_dec = if total_calls == 0 {
+            0.0
+        } else {
+            (s.decided as f64) * 100.0 / (total_calls as f64)
+        };
+        let cpu_ms = (s.total_ns as f64) / 1_000_000.0;
+        let us_per_call = (s.total_ns as f64) / 1_000.0 / (s.calls as f64);
+        let pct_cpu = if total_ns == 0 {
+            0.0
+        } else {
+            (s.total_ns as f64) * 100.0 / (total_ns as f64)
+        };
+        println!(
+            "{:<36} {:>10} {:>10} {:>6.2}% {:>10.2} {:>9.2} {:>6.2}%",
+            s.name, s.calls, s.decided, pct_dec, cpu_ms, us_per_call, pct_cpu
+        );
+    }
+    let w_counts: Vec<u64> = WITNESS_HIST
+        .iter()
+        .map(|h| h.load(Ordering::Relaxed))
+        .collect();
+    let w_total: u64 = w_counts.iter().sum();
+    if w_total > 0 {
+        println!("\n=== Witness Search (Stage 5) 2nd-Witness Histogram ===");
+        let mut cum = 0u64;
+        for (label, &cnt) in WITNESS_HIST_LABELS.iter().zip(w_counts.iter()) {
+            cum += cnt;
+            let pct = (cnt as f64) * 100.0 / (w_total as f64);
+            let cum_pct = (cum as f64) * 100.0 / (w_total as f64);
+            println!(
+                "  {:<10} {:>10} ({:6.2}%)  cum: {:6.2}%",
+                label, cnt, pct, cum_pct
+            );
+        }
+    }
+}
+
+#[inline]
+fn record_stage(idx: usize, start: Option<Instant>, decided: bool) {
+    if let Some(t0) = start {
+        let ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        STAGE_STATS[idx].calls.fetch_add(1, Ordering::Relaxed);
+        if decided {
+            STAGE_STATS[idx].decided.fetch_add(1, Ordering::Relaxed);
+        }
+        STAGE_STATS[idx].total_ns.fetch_add(ns, Ordering::Relaxed);
     }
 }
 
@@ -1718,55 +1896,79 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
 /// Decide whether `formula` (with free variable `x = Var(0)`) is satisfied by
 /// a unique `k ∈ N`.
 pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
-    // Stage 1: Free variable check
+    let prof = config.profile;
+    let tick = || if prof { Some(Instant::now()) } else { None };
+
+    // Stage 1-2: Free variable check + simplification
+    let t = tick();
     if !formula.has_free_var() {
+        record_stage(0, t, true);
         return Decision::NotUnique(NotUniqueReason::NoFreeVar);
     }
-
-    // Stage 2: Equivalence-preserving simplification & quantifier elimination
     let simplified = simplify(formula, 0);
     if !simplified.has_free_var() {
-        if is_contradiction(&simplified) {
-            return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
-        }
-        if is_tautology(&simplified) {
-            return Decision::NotUnique(NotUniqueReason::InfinitelyMany);
-        }
-        return Decision::NotUnique(NotUniqueReason::NoFreeVar);
+        let dec = if is_contradiction(&simplified) {
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+        } else if is_tautology(&simplified) {
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+        } else {
+            Decision::NotUnique(NotUniqueReason::NoFreeVar)
+        };
+        record_stage(0, t, true);
+        return dec;
     }
+    record_stage(0, t, false);
 
     // Stage 3: Exact univariate polynomial solver for quantifier-free formulas
     if simplified.is_quantifier_free() {
+        let t = tick();
         if let Some(set) = solve_qf(&simplified, 0, &[]) {
+            record_stage(1, t, true);
             return set.into_decision();
         }
+        record_stage(1, t, false);
     }
 
     // Stage 3.5: Exact solvers for `∃y1. P(x, y1) = Q(x, y1)` (and its negation)
     if let Formula::Exists(body) = &simplified {
         if let Formula::Eq(lhs, rhs) = body.as_ref() {
+            let t = tick();
             if let Some(decision) = solve_exists_linear_in_x(lhs, rhs) {
+                record_stage(2, t, true);
                 return decision;
             }
+            record_stage(2, t, false);
+
+            let t = tick();
             if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
+                record_stage(3, t, true);
                 return set.into_decision();
             }
+            record_stage(3, t, false);
+
+            let t = tick();
             if has_modular_obstruction_2var(lhs, rhs) {
+                record_stage(4, t, true);
                 return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
             }
+            record_stage(4, t, false);
         }
     }
     if let Formula::Not(inner) = &simplified {
         if let Formula::Exists(body) = inner.as_ref() {
             if let Formula::Eq(lhs, rhs) = body.as_ref() {
+                let t = tick();
                 if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
+                    record_stage(3, t, true);
                     return set.complement().into_decision();
                 }
+                record_stage(3, t, false);
             }
         }
     }
 
     // Stage 4: Conjunction & universal-instantiation candidate filtering
+    let t = tick();
     let mut conjuncts = Vec::new();
     flatten_and(&simplified, &mut conjuncts);
     {
@@ -1777,6 +1979,7 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
                 if let Some(s) = solve_qf(c, 0, &[]) {
                     candidate_set = candidate_set.intersect(s);
                     if candidate_set.is_empty() {
+                        record_stage(5, t, true);
                         return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
                     }
                     continue;
@@ -1786,6 +1989,7 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
                     let univ_set = universal_instantiation_candidates(body);
                     candidate_set = candidate_set.intersect(univ_set);
                     if candidate_set.is_empty() {
+                        record_stage(5, t, true);
                         return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
                     }
                 }
@@ -1808,6 +2012,7 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
                     TriBool::True => {
                         trues.push(k);
                         if trues.len() >= 2 {
+                            record_stage(5, t, true);
                             return Decision::NotUnique(NotUniqueReason::MultipleSolutions(
                                 trues[0], trues[1],
                             ));
@@ -1821,6 +2026,7 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
             }
 
             if !has_unknown {
+                record_stage(5, t, true);
                 return match trues.len() {
                     0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
                     1 => Decision::Unique(BigUint::from(trues[0])),
@@ -1829,50 +2035,84 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
             }
         }
     }
+    record_stage(5, t, false);
 
     // Stage 5: Witness search for 2+ solutions
+    let t = tick();
     let mut first_witness: Option<u128> = None;
     for k in 0..=config.witness_limit {
         if eval_at_x(&simplified, k, config.inner_quantifier_limit) == TriBool::True {
             if let Some(k1) = first_witness {
+                if prof {
+                    WITNESS_HIST[witness_hist_bucket(k)].fetch_add(1, Ordering::Relaxed);
+                }
+                record_stage(6, t, true);
                 return Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k));
             }
             first_witness = Some(k);
         }
     }
+    record_stage(6, t, false);
 
     // Stage 5.5: Pure-Rust modular obstruction, parametric witness,
     // alternating-quantifier deciders, and general existential instantiation.
+    let t = tick();
     if let Some(dec) = decide_existential_modular_and_parametric(&simplified) {
+        record_stage(7, t, true);
         return dec;
     }
+    record_stage(7, t, false);
+
+    let t = tick();
     if let Some(dec) = decide_alternating_patterns(&simplified) {
+        record_stage(8, t, true);
         return dec;
     }
+    record_stage(8, t, false);
+
+    let t = tick();
     if let Some(dec) = decide_by_instantiation(&simplified, config) {
+        record_stage(9, t, true);
         return dec;
     }
+    record_stage(9, t, false);
 
     // Stage 6: Optional Z3 fallback
     let mut witness = first_witness.map(BigUint::from);
     if config.use_z3 {
+        let t = tick();
         let z3_res = z3_solver::decide_with_z3(&simplified, &config.z3_path, config.z3_timeout_ms);
         match z3_res {
-            Decision::Unique(k) => return Decision::Unique(k),
-            Decision::NotUnique(r) => return Decision::NotUnique(r),
-            Decision::HoldoutWithWitness(k) => witness = Some(k),
-            Decision::Holdout => {}
+            Decision::Unique(k) => {
+                record_stage(10, t, true);
+                return Decision::Unique(k);
+            }
+            Decision::NotUnique(r) => {
+                record_stage(10, t, true);
+                return Decision::NotUnique(r);
+            }
+            Decision::HoldoutWithWitness(k) => {
+                record_stage(10, t, false);
+                witness = Some(k);
+            }
+            Decision::Holdout => {
+                record_stage(10, t, false);
+            }
         }
     }
 
     // Stage 7: Optional Vampire theorem prover fallback
     if config.use_vampire {
-        return vampire_solver::decide_with_vampire(
+        let t = tick();
+        let dec = vampire_solver::decide_with_vampire(
             &simplified,
             witness.as_ref(),
             &config.vampire_path,
             config.vampire_timeout_ms,
         );
+        let decided = matches!(dec, Decision::Unique(_) | Decision::NotUnique(_));
+        record_stage(11, t, decided);
+        return dec;
     }
 
     match witness {
@@ -2548,6 +2788,7 @@ fn decide_by_instantiation(f: &Formula, config: &DeciderConfig) -> Option<Decisi
     fast_cfg.use_z3 = false;
     fast_cfg.use_vampire = false;
     fast_cfg.use_sage = false;
+    fast_cfg.profile = false;
     fast_cfg.witness_limit = fast_cfg.witness_limit.min(16);
 
     let witnesses = [

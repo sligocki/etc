@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use num_bigint::BigUint;
 
-use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
+use rayo::decider::{decide, print_profile_table, DeciderConfig, Decision, NotUniqueReason};
 use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig, EnumMode};
 use rayo::formula::Formula;
 use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
@@ -182,7 +182,7 @@ fn print_usage() {
            --poly2-lin-x         Restrict search to ∃y1. P(x, y1) = Q(x, y1) linear in x\n\
            --raw                 Disable syntactic symmetry breaking\n\
            --include-closed      Include formulas without free variable x\n\
-           --witness-limit <N>   Max k tested in witness search (default: 64)\n\
+           --witness-limit <N>   Max k tested in witness search (default: 4)\n\
            --z3                  Enable Z3 SMT solver fallback for holdouts\n\
            --z3-path <PATH>      Path to Z3 binary (default: z3)\n\
            --z3-timeout <ms>     Per-formula Z3 timeout in ms (default: 500)\n\
@@ -195,6 +195,7 @@ fn print_usage() {
            --write-holdouts <P>  Write all holdout formulas (one per line) to file P\n\
            --pretty              Format formulas in compact math notation (y^k, y + k)\n\
            --threads <N>         Number of worker threads (default: available cores)\n\
+           --profile             Print per-stage decider call/solve/CPU breakdown\n\
            -h, --help            Show this help message"
     );
 }
@@ -299,6 +300,9 @@ fn parse_args() -> CliArgs {
             }
             "--pretty" => {
                 pretty = true;
+            }
+            "--profile" => {
+                decider_config.profile = true;
             }
             "--threads" => {
                 i += 1;
@@ -771,6 +775,9 @@ fn main() {
     }
 
     print_summary_table(&rows);
+    if cli.decider_config.profile {
+        print_profile_table();
+    }
     if let Some(ref path) = cli.write_holdouts {
         eprintln!("Wrote {} total holdouts to {}", total_written, path);
     }

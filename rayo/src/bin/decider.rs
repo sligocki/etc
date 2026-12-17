@@ -13,7 +13,7 @@ use std::time::Instant;
 use num_bigint::BigUint;
 use rayon::prelude::*;
 
-use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
+use rayo::decider::{decide, print_profile_table, DeciderConfig, Decision, NotUniqueReason};
 use rayo::formula::Formula;
 use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
 use rayo::vampire_solver::{vampire_stats, HIST_LABELS};
@@ -38,6 +38,7 @@ fn print_usage() {
          --show-holdouts <N>   Print up to N remaining holdouts (default: 0)\n\
          --write-holdouts <P>  Write remaining holdouts (one per line) to file P\n\
          --threads <N>         Number of worker threads (default: available cores)\n\
+         --profile             Print per-stage decider call/solve/CPU breakdown\n\
          -h, --help            Show this help message"
     );
 }
@@ -50,7 +51,10 @@ fn main() {
     }
 
     let mut input_path: Option<String> = None;
-    let mut config = DeciderConfig::default();
+    let mut config = DeciderConfig {
+        witness_limit: 64,
+        ..DeciderConfig::default()
+    };
     let mut show_holdouts: usize = 0;
     let mut write_holdouts: Option<String> = None;
     let mut threads: usize = thread::available_parallelism()
@@ -118,6 +122,7 @@ fn main() {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or_else(|| process::exit(1));
             }
+            "--profile" => config.profile = true,
             arg if arg.starts_with('-') => {
                 eprintln!("Unknown option: {}", arg);
                 process::exit(1);
@@ -297,6 +302,9 @@ fn main() {
                 println!("  {:>5}  {}", count, strategy);
             }
         }
+    }
+    if config.profile {
+        print_profile_table();
     }
 
     if show_holdouts > 0 && !remaining_holdouts.is_empty() {

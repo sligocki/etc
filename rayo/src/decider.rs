@@ -1831,9 +1831,12 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
         }
     }
 
-    // Stage 5.5: Pure-Rust modular obstruction & parametric witness deciders
-    // for `(¬)∃y1..yk. P = Q` (k = 1..=3).
+    // Stage 5.5: Pure-Rust modular obstruction, parametric witness, and
+    // alternating-quantifier monotonicity/inner-solvability deciders.
     if let Some(dec) = decide_existential_modular_and_parametric(&simplified) {
+        return dec;
+    }
+    if let Some(dec) = decide_alternating_patterns(&simplified) {
         return dec;
     }
 
@@ -2049,6 +2052,375 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
             } else {
                 Decision::NotUnique(NotUniqueReason::InfinitelyMany)
             });
+        }
+
+        // Rule 4: Piecewise parametric witness allowing `y_i = x - 1` (valid for all `x >= 1`),
+        // plus direct check at `x = 0` when negated.
+        const PIECEWISE_W: &[(i128, i128)] = &[(0, 0), (0, 1), (1, -1), (1, 0), (1, 1)];
+        let check_x_ge_1 = |w: &[(i128, i128)]| -> bool {
+            let mut env = [0i128; 5];
+            for x in 1..=(max_deg as i128 + 1) {
+                env[0] = x;
+                for (i, &(a, b)) in w.iter().enumerate() {
+                    let val = a * x + b;
+                    if val < 0 {
+                        return false;
+                    }
+                    env[i + 1] = val;
+                }
+                match (eval_term_i128(lhs, &env), eval_term_i128(rhs, &env)) {
+                    (Some(lv), Some(rv)) if lv == rv => {}
+                    _ => return false,
+                }
+            }
+            true
+        };
+
+        let found_ge_1 = match num_y {
+            1 => PIECEWISE_W.iter().any(|&w1| check_x_ge_1(&[w1])),
+            2 => PIECEWISE_W
+                .iter()
+                .any(|&w1| PIECEWISE_W.iter().any(|&w2| check_x_ge_1(&[w1, w2]))),
+            3 => {
+                const PW3: &[(i128, i128)] = &[(0, 0), (0, 1), (1, -1), (1, 0)];
+                PW3.iter().any(|&w1| {
+                    PW3.iter()
+                        .any(|&w2| PW3.iter().any(|&w3| check_x_ge_1(&[w1, w2, w3])))
+                })
+            }
+            _ => false,
+        };
+
+        if found_ge_1 {
+            if !negated {
+                return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+            }
+            // Check if `x = 0` also has a small witness `(y1..yk) ∈ [0..=4]^k`
+            let has_zero_witness = match num_y {
+                1 => (0..=4i128).any(|y1| {
+                    let env = [0, y1, 0, 0, 0];
+                    eval_term_i128(lhs, &env) == eval_term_i128(rhs, &env)
+                }),
+                2 => (0..=4i128).any(|y1| {
+                    (0..=4i128).any(|y2| {
+                        let env = [0, y1, y2, 0, 0];
+                        eval_term_i128(lhs, &env) == eval_term_i128(rhs, &env)
+                    })
+                }),
+                3 => (0..=3i128).any(|y1| {
+                    (0..=3i128).any(|y2| {
+                        (0..=3i128).any(|y3| {
+                            let env = [0, y1, y2, y3, 0];
+                            eval_term_i128(lhs, &env) == eval_term_i128(rhs, &env)
+                        })
+                    })
+                }),
+                _ => false,
+            };
+            if has_zero_witness {
+                return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+            }
+        }
+    }
+
+    None
+}
+
+/// Returns true if `t` contains `Term::Var(v)`.
+fn term_has_var(t: &Term, v: u8) -> bool {
+    match t {
+        Term::Zero => false,
+        Term::Var(u) => *u == v,
+        Term::Succ(inner) => term_has_var(inner, v),
+        Term::Add(a, b) | Term::Mul(a, b) => term_has_var(a, v) || term_has_var(b, v),
+    }
+}
+
+/// Returns true if `t` is provably `>= 1` for all natural assignments.
+fn term_is_pos(t: &Term) -> bool {
+    match t {
+        Term::Zero | Term::Var(_) => false,
+        Term::Succ(_) => true,
+        Term::Add(a, b) => term_is_pos(a) || term_is_pos(b),
+        Term::Mul(a, b) => term_is_pos(a) && term_is_pos(b),
+    }
+}
+
+/// Returns true if `t >= var(v)` for all natural assignments to all variables.
+fn term_ge_var(t: &Term, v: u8) -> bool {
+    match t {
+        Term::Zero => false,
+        Term::Var(u) => *u == v,
+        Term::Succ(inner) => term_ge_var(inner, v),
+        Term::Add(a, b) => term_ge_var(a, v) || term_ge_var(b, v),
+        Term::Mul(a, b) => {
+            (term_ge_var(a, v) && (term_is_pos(b) || term_ge_var(b, v)))
+                || (term_ge_var(b, v) && (term_is_pos(a) || term_ge_var(a, v)))
+        }
+    }
+}
+
+/// Small bivariate polynomial in `(x, y1)` of degree <= 4 in each variable.
+#[derive(Clone, Default)]
+struct SmallBivar {
+    c: [[i128; 5]; 5],
+}
+
+impl SmallBivar {
+    fn from_term(t: &Term, fixed_other: &[(u8, i128)]) -> Option<Self> {
+        match t {
+            Term::Zero => Some(Self::default()),
+            Term::Var(0) => {
+                let mut p = Self::default();
+                p.c[1][0] = 1;
+                Some(p)
+            }
+            Term::Var(1) => {
+                let mut p = Self::default();
+                p.c[0][1] = 1;
+                Some(p)
+            }
+            Term::Var(v) => {
+                let val = fixed_other.iter().find(|&&(u, _)| u == *v)?.1;
+                let mut p = Self::default();
+                p.c[0][0] = val;
+                Some(p)
+            }
+            Term::Succ(inner) => {
+                let mut p = Self::from_term(inner, fixed_other)?;
+                p.c[0][0] = p.c[0][0].checked_add(1)?;
+                Some(p)
+            }
+            Term::Add(a, b) => {
+                let pa = Self::from_term(a, fixed_other)?;
+                let pb = Self::from_term(b, fixed_other)?;
+                let mut out = Self::default();
+                for i in 0..5 {
+                    for j in 0..5 {
+                        out.c[i][j] = pa.c[i][j].checked_add(pb.c[i][j])?;
+                    }
+                }
+                Some(out)
+            }
+            Term::Mul(a, b) => {
+                let pa = Self::from_term(a, fixed_other)?;
+                let pb = Self::from_term(b, fixed_other)?;
+                let mut out = Self::default();
+                for i1 in 0..5 {
+                    for j1 in 0..5 {
+                        if pa.c[i1][j1] == 0 {
+                            continue;
+                        }
+                        for i2 in 0..5 {
+                            for j2 in 0..5 {
+                                if pb.c[i2][j2] == 0 {
+                                    continue;
+                                }
+                                if i1 + i2 >= 5 || j1 + j2 >= 5 {
+                                    return None;
+                                }
+                                let prod = pa.c[i1][j1].checked_mul(pb.c[i2][j2])?;
+                                out.c[i1 + i2][j1 + j2] =
+                                    out.c[i1 + i2][j1 + j2].checked_add(prod)?;
+                            }
+                        }
+                    }
+                }
+                Some(out)
+            }
+        }
+    }
+
+    fn sub(&self, other: &Self) -> Option<Self> {
+        let mut out = Self::default();
+        for i in 0..5 {
+            for j in 0..5 {
+                out.c[i][j] = self.c[i][j].checked_sub(other.c[i][j])?;
+            }
+        }
+        Some(out)
+    }
+
+    fn neg(&self) -> Option<Self> {
+        let mut out = Self::default();
+        for i in 0..5 {
+            for j in 0..5 {
+                out.c[i][j] = self.c[i][j].checked_neg()?;
+            }
+        }
+        Some(out)
+    }
+
+    /// Soundly checks `self(x, y1) >= 0` for all `(x, y1) ∈ N^2`,
+    /// allowing `x^2 - x >= 0` and `y1^2 - y1 >= 0`.
+    fn is_nonneg_on_nat(&self) -> bool {
+        let mut c = self.c;
+        if c[1][0] < 0 && c[2][0] >= -c[1][0] {
+            c[2][0] += c[1][0];
+            c[1][0] = 0;
+        }
+        if c[0][1] < 0 && c[0][2] >= -c[0][1] {
+            c[0][2] += c[0][1];
+            c[0][1] = 0;
+        }
+        for i in 0..5 {
+            for j in 0..5 {
+                if c[i][j] < 0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Checks if `∃y2..yk. lhs = rhs` is provably TRUE for all `(x, y1) ∈ N^2`
+/// by eliminating some `yj` (`j >= 2`) linearly with coefficient `±1`.
+fn inner_exists_always_solvable(lhs: &Term, rhs: &Term, max_var: u8) -> bool {
+    let inner_vars: Vec<u8> = (2..=max_var).collect();
+    if inner_vars.is_empty() || inner_vars.len() > 3 {
+        return false;
+    }
+
+    // Try eliminating each `yj` while setting the other inner vars to `0` or `1`
+    for &target in &inner_vars {
+        let others: Vec<u8> = inner_vars.iter().copied().filter(|&v| v != target).collect();
+        let num_assigns = 1usize << others.len();
+        for mask in 0..num_assigns {
+            let mut fixed: Vec<(u8, i128)> = others
+                .iter()
+                .enumerate()
+                .map(|(idx, &v)| (v, ((mask >> idx) & 1) as i128))
+                .collect();
+
+            // Evaluate F = lhs - rhs at target = 0, 1, 2
+            fixed.push((target, 0));
+            let Some(l0) = SmallBivar::from_term(lhs, &fixed) else {
+                continue;
+            };
+            let Some(r0) = SmallBivar::from_term(rhs, &fixed) else {
+                continue;
+            };
+            let Some(f0) = l0.sub(&r0) else {
+                continue;
+            };
+
+            fixed.last_mut().unwrap().1 = 1;
+            let Some(l1) = SmallBivar::from_term(lhs, &fixed) else {
+                continue;
+            };
+            let Some(r1) = SmallBivar::from_term(rhs, &fixed) else {
+                continue;
+            };
+            let Some(f1) = l1.sub(&r1) else {
+                continue;
+            };
+
+            fixed.last_mut().unwrap().1 = 2;
+            let Some(l2) = SmallBivar::from_term(lhs, &fixed) else {
+                continue;
+            };
+            let Some(r2) = SmallBivar::from_term(rhs, &fixed) else {
+                continue;
+            };
+            let Some(f2) = l2.sub(&r2) else {
+                continue;
+            };
+
+            // Check linearity in target: f2 - 2*f1 + f0 == 0 and f1 - f0 == ±1
+            let Some(slope) = f1.sub(&f0) else {
+                continue;
+            };
+            let Some(slope2) = f2.sub(&f1) else {
+                continue;
+            };
+            if slope.c != slope2.c {
+                continue;
+            }
+            // Check slope is constant ±1
+            let is_const = (0..5)
+                .all(|i| (0..5).all(|j| (i == 0 && j == 0) || slope.c[i][j] == 0));
+            if !is_const {
+                continue;
+            }
+            let s = slope.c[0][0];
+            if s == 1 {
+                if let Some(sol) = f0.neg() {
+                    if sol.is_nonneg_on_nat() {
+                        return true;
+                    }
+                }
+            } else if s == -1 && f0.is_nonneg_on_nat() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Pure-Rust deciders for alternating-quantifier patterns (Rules 1, 2, 3):
+/// - `(¬)∃y1. ¬(∃y2..yk. P = Q)`
+/// - `(¬)∃y1. ¬(∃y2. ¬(∃y3. P = Q))`
+fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
+    let (outer_neg, cur) = match f {
+        Formula::Not(inner) => (true, inner.as_ref()),
+        other => (false, other),
+    };
+    let Formula::Exists(after_y1) = cur else {
+        return None;
+    };
+    let Formula::Not(after_not) = after_y1.as_ref() else {
+        return None;
+    };
+
+    // Case A: `(¬)∃y1. ¬(∃y2..yk. P = Q)` (Rules 1 & 2)
+    let mut inner_cur = after_not.as_ref();
+    let mut max_var = 1u8;
+    while let Formula::Exists(body) = inner_cur {
+        max_var += 1;
+        inner_cur = body.as_ref();
+    }
+    if max_var >= 2 {
+        if let Formula::Eq(lhs, rhs) = inner_cur {
+            // Rule 1: Inner `∃y2..yk. P = Q` is always solvable for all (x, y1) ∈ N^2
+            if inner_exists_always_solvable(lhs, rhs, max_var) {
+                return Some(if outer_neg {
+                    Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                } else {
+                    Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+                });
+            }
+
+            // Rule 2: Overshoot witness for y1: one side depends only on x,
+            // the other side is >= y1 for all x, y2..yk >= 0.
+            let lhs_only_x = (1..=max_var).all(|v| !term_has_var(lhs, v));
+            let rhs_only_x = (1..=max_var).all(|v| !term_has_var(rhs, v));
+            if (lhs_only_x && term_ge_var(rhs, 1)) || (rhs_only_x && term_ge_var(lhs, 1)) {
+                return Some(if outer_neg {
+                    Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+                } else {
+                    Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                });
+            }
+        }
+    }
+
+    // Case B: `(¬)∃y1. ¬(∃y2. ¬(∃y3. P = Q))` (Rule 3: counterexample y2 = LHS + 1)
+    if let Formula::Exists(after_y2) = after_not.as_ref() {
+        if let Formula::Not(after_not2) = after_y2.as_ref() {
+            if let Formula::Exists(after_y3) = after_not2.as_ref() {
+                if let Formula::Eq(lhs, rhs) = after_y3.as_ref() {
+                    let lhs_no_y23 = !term_has_var(lhs, 2) && !term_has_var(lhs, 3);
+                    let rhs_no_y23 = !term_has_var(rhs, 2) && !term_has_var(rhs, 3);
+                    if (lhs_no_y23 && term_ge_var(rhs, 2)) || (rhs_no_y23 && term_ge_var(lhs, 2)) {
+                        return Some(if outer_neg {
+                            Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                        } else {
+                            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+                        });
+                    }
+                }
+            }
         }
     }
 

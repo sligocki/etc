@@ -2384,6 +2384,73 @@ fn inner_exists_always_solvable(lhs: &Term, rhs: &Term, max_var: u8) -> bool {
     false
 }
 
+/// Evaluate a ground `Term` (no variables) to `u128`, returning `None` if it
+/// contains any variable or overflows.
+fn eval_const_term(t: &Term) -> Option<u128> {
+    match t {
+        Term::Zero => Some(0),
+        Term::Var(_) => None,
+        Term::Succ(inner) => eval_const_term(inner)?.checked_add(1),
+        Term::Add(a, b) => eval_const_term(a)?.checked_add(eval_const_term(b)?),
+        Term::Mul(a, b) => eval_const_term(a)?.checked_mul(eval_const_term(b)?),
+    }
+}
+
+/// If `t` is of the form `c * Var(target) + rest` where `c` is a non-negative
+/// integer constant and `rest` does not mention `target`, return `Some(c)`.
+fn extract_linear_const_coeff(t: &Term, target: u8) -> Option<u128> {
+    match t {
+        Term::Zero => Some(0),
+        Term::Var(v) => Some(if *v == target { 1 } else { 0 }),
+        Term::Succ(inner) => extract_linear_const_coeff(inner, target),
+        Term::Add(a, b) => {
+            extract_linear_const_coeff(a, target)?
+                .checked_add(extract_linear_const_coeff(b, target)?)
+        }
+        Term::Mul(a, b) => {
+            let a_has = term_has_var(a, target);
+            let b_has = term_has_var(b, target);
+            if !a_has && !b_has {
+                Some(0)
+            } else if !a_has {
+                eval_const_term(a)?.checked_mul(extract_linear_const_coeff(b, target)?)
+            } else if !b_has {
+                eval_const_term(b)?.checked_mul(extract_linear_const_coeff(a, target)?)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Check if `∃y2..yk. lhs = rhs` is identically solvable via two distinct inner
+/// variables `y_a, y_b ∈ 2..=max_var` appearing as `c * y_a + A = y_b + B`
+/// (with `c >= 1`, `A` independent of `y_a, y_b`, and `B` independent of `y_a, y_b`).
+/// Witness: `y_a = B`, `y_b = (c - 1) * B + A` (and any other inner vars `= 0`).
+fn inner_exists_linear_difference_solvable(lhs: &Term, rhs: &Term, max_var: u8) -> bool {
+    if max_var < 3 {
+        return false;
+    }
+    for v_a in 2..=max_var {
+        for v_b in 2..=max_var {
+            if v_a == v_b {
+                continue;
+            }
+            if !term_has_var(lhs, v_b) && !term_has_var(rhs, v_a) {
+                if let (Some(c_a), Some(c_b)) = (
+                    extract_linear_const_coeff(lhs, v_a),
+                    extract_linear_const_coeff(rhs, v_b),
+                ) {
+                    if (c_a >= 1 && c_b == 1) || (c_a == 1 && c_b >= 1) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Pure-Rust deciders for alternating-quantifier patterns (Rules 1, 2, 3):
 /// - `(¬)∃y1. ¬(∃y2..yk. P = Q)`
 /// - `(¬)∃y1. ¬(∃y2. ¬(∃y3. P = Q))`
@@ -2409,7 +2476,9 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
     if max_var >= 2 {
         if let Formula::Eq(lhs, rhs) = inner_cur {
             // Rule 1: Inner `∃y2..yk. P = Q` is always solvable for all (x, y1) ∈ N^2
-            if inner_exists_always_solvable(lhs, rhs, max_var) {
+            if inner_exists_linear_difference_solvable(lhs, rhs, max_var)
+                || inner_exists_always_solvable(lhs, rhs, max_var)
+            {
                 return Some(if outer_neg {
                     Decision::NotUnique(NotUniqueReason::InfinitelyMany)
                 } else {

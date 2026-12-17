@@ -28,7 +28,8 @@ pub const HIST_LABELS: &[&str] = &[
     "500ms-1s",
     "1s-2s",
     "2s-5s",
-    ">5s",
+    "5s-10s",
+    ">10s",
 ];
 
 fn hist_bucket(elapsed_ms: u128) -> usize {
@@ -39,7 +40,8 @@ fn hist_bucket(elapsed_ms: u128) -> usize {
         500..=999 => 3,
         1000..=1999 => 4,
         2000..=4999 => 5,
-        _ => 6,
+        5000..=9999 => 6,
+        _ => 7,
     }
 }
 
@@ -47,7 +49,7 @@ fn hist_bucket(elapsed_ms: u128) -> usize {
 #[derive(Debug, Clone, Default)]
 pub struct VampireStats {
     pub strategies: Vec<(String, usize)>,
-    pub solve_time_hist: [usize; 7],
+    pub solve_time_hist: [usize; 8],
     pub internal_timeouts: usize,
     pub external_timeouts: usize,
     pub gave_up_early: usize,
@@ -58,7 +60,7 @@ pub struct VampireStats {
 #[derive(Default)]
 struct RawVampireStats {
     strategies: BTreeMap<String, usize>,
-    solve_time_hist: [usize; 7],
+    solve_time_hist: [usize; 8],
     internal_timeouts: usize,
     external_timeouts: usize,
     gave_up_early: usize,
@@ -110,6 +112,9 @@ pub fn vampire_stats() -> VampireStats {
         .map(|(k, &v)| (k.clone(), v))
         .collect();
     strategies.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut slow_examples = raw.slow_examples.clone();
+    slow_examples.sort_by(|a, b| b.0.cmp(&a.0));
+    slow_examples.truncate(15);
     VampireStats {
         strategies,
         solve_time_hist: raw.solve_time_hist,
@@ -117,7 +122,7 @@ pub fn vampire_stats() -> VampireStats {
         external_timeouts: raw.external_timeouts,
         gave_up_early: raw.gave_up_early,
         fast_examples: raw.fast_examples.clone(),
-        slow_examples: raw.slow_examples.clone(),
+        slow_examples,
     }
 }
 
@@ -235,7 +240,7 @@ fn record_solved(formula: &Formula, label: &str, strategy: &str, elapsed: Durati
         if ms < 50 && raw.fast_examples.len() < 8 {
             raw.fast_examples
                 .push((ms, label.to_string(), formula.to_string()));
-        } else if ms >= 500 && raw.slow_examples.len() < 8 {
+        } else if ms >= 2000 {
             raw.slow_examples
                 .push((ms, label.to_string(), formula.to_string()));
         }

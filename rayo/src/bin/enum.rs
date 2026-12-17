@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::process;
 use std::thread;
 use std::time::Instant;
@@ -20,6 +22,7 @@ struct CliArgs {
     enum_config: EnumConfig,
     decider_config: DeciderConfig,
     show_holdouts: usize,
+    write_holdouts: Option<String>,
     pretty: bool,
     threads: usize,
 }
@@ -186,6 +189,7 @@ fn print_usage() {
            --sage                Enable batched SageMath elliptic-curve solver for holdouts\n\
            --sage-path <PATH>    Path to SageMath binary (default: sage)\n\
            --show-holdouts <N>   Print up to N sample holdout formulas (default: 0)\n\
+           --write-holdouts <P>  Write all holdout formulas (one per line) to file P\n\
            --pretty              Format formulas in compact math notation (y^k, y + k)\n\
            --threads <N>         Number of worker threads (default: available cores)\n\
            -h, --help            Show this help message"
@@ -204,6 +208,7 @@ fn parse_args() -> CliArgs {
     let mut enum_config = EnumConfig::default();
     let mut decider_config = DeciderConfig::default();
     let mut show_holdouts: usize = 0;
+    let mut write_holdouts: Option<String> = None;
     let mut pretty = false;
     let mut threads: usize = thread::available_parallelism()
         .map(|n| n.get())
@@ -266,6 +271,14 @@ fn parse_args() -> CliArgs {
                 i += 1;
                 show_holdouts = parse_usize(&args, i, "--show-holdouts");
             }
+            "--write-holdouts" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Missing value for --write-holdouts");
+                    process::exit(1);
+                }
+                write_holdouts = Some(args[i].clone());
+            }
             "--pretty" => {
                 pretty = true;
             }
@@ -311,6 +324,7 @@ fn parse_args() -> CliArgs {
         enum_config,
         decider_config,
         show_holdouts,
+        write_holdouts,
         pretty,
         threads,
     }
@@ -572,14 +586,32 @@ fn main() {
 
     for size in cli.sizes {
         let start = Instant::now();
+        let collect_limit = if cli.write_holdouts.is_some() {
+            usize::MAX
+        } else {
+            cli.show_holdouts
+        };
         let stats = run_size(
             size,
             cli.enum_config,
             &cli.decider_config,
-            cli.show_holdouts,
+            collect_limit,
             cli.threads,
         );
         let elapsed = start.elapsed();
+
+        if let Some(ref path) = cli.write_holdouts {
+            let file = File::create(path).unwrap_or_else(|e| {
+                eprintln!("Failed to create holdouts file {}: {}", path, e);
+                process::exit(1);
+            });
+            let mut w = BufWriter::new(file);
+            for h in &stats.sample_holdouts {
+                writeln!(w, "{}", h).expect("failed to write holdout");
+            }
+            w.flush().expect("failed to flush holdouts file");
+            eprintln!("Wrote {} holdouts to {}", stats.sample_holdouts.len(), path);
+        }
 
         let not_unique = stats.not_unique_total();
         let (dominated, potential) = stats.split_witness_holdouts();

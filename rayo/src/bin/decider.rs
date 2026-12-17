@@ -1,0 +1,274 @@
+//! CLI binary for running deciders on a file of holdout formulas (one per line).
+//!
+//! Enables fast iteration on decider logic (e.g. `--sage`, `--z3`, or pure-Rust
+//! rules) without re-running full enumeration.
+
+use std::env;
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::process;
+use std::thread;
+use std::time::Instant;
+
+use num_bigint::BigUint;
+use rayon::prelude::*;
+
+use rayo::decider::{decide, DeciderConfig, Decision, NotUniqueReason};
+use rayo::formula::Formula;
+use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
+
+fn print_usage() {
+    eprintln!(
+        "Usage: decider <input-file> [options]\n\
+         \n\
+         Arguments:\n\
+         <input-file>          File with one formula per line (from `enum --write-holdouts`)\n\
+         \n\
+         Options:\n\
+         --z3                  Enable Z3 SMT solver fallback\n\
+         --z3-path <PATH>      Path to Z3 binary (default: z3)\n\
+         --z3-timeout <ms>     Per-formula Z3 timeout in ms (default: 500)\n\
+         --sage                Enable batched SageMath solver\n\
+         --sage-path <PATH>    Path to SageMath binary (default: sage)\n\
+         --witness-limit <N>   Max k tested in witness search (default: 64)\n\
+         --show-holdouts <N>   Print up to N remaining holdouts (default: 0)\n\
+         --write-holdouts <P>  Write remaining holdouts (one per line) to file P\n\
+         --threads <N>         Number of worker threads (default: available cores)\n\
+         -h, --help            Show this help message"
+    );
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        print_usage();
+        process::exit(1);
+    }
+
+    let mut input_path: Option<String> = None;
+    let mut config = DeciderConfig::default();
+    let mut show_holdouts: usize = 0;
+    let mut write_holdouts: Option<String> = None;
+    let mut threads: usize = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_usage();
+                process::exit(0);
+            }
+            "--z3" => config.use_z3 = true,
+            "--z3-path" => {
+                i += 1;
+                config.z3_path = args.get(i).cloned().unwrap_or_else(|| process::exit(1));
+            }
+            "--z3-timeout" => {
+                i += 1;
+                config.z3_timeout_ms = args
+                    .get(i)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| process::exit(1));
+            }
+            "--sage" => config.use_sage = true,
+            "--sage-path" => {
+                i += 1;
+                config.sage_path = args.get(i).cloned().unwrap_or_else(|| process::exit(1));
+            }
+            "--witness-limit" => {
+                i += 1;
+                config.witness_limit = args
+                    .get(i)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| process::exit(1));
+            }
+            "--show-holdouts" => {
+                i += 1;
+                show_holdouts = args
+                    .get(i)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| process::exit(1));
+            }
+            "--write-holdouts" => {
+                i += 1;
+                write_holdouts = Some(args.get(i).cloned().unwrap_or_else(|| process::exit(1)));
+            }
+            "--threads" => {
+                i += 1;
+                threads = args
+                    .get(i)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| process::exit(1));
+            }
+            arg if arg.starts_with('-') => {
+                eprintln!("Unknown option: {}", arg);
+                process::exit(1);
+            }
+            arg => {
+                if input_path.is_some() {
+                    eprintln!("Unexpected extra argument: {}", arg);
+                    process::exit(1);
+                }
+                input_path = Some(arg.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let path = input_path.unwrap_or_else(|| {
+        eprintln!("Missing <input-file>.");
+        print_usage();
+        process::exit(1);
+    });
+
+    let start = Instant::now();
+    let file = File::open(&path).unwrap_or_else(|e| {
+        eprintln!("Failed to open {}: {}", path, e);
+        process::exit(1);
+    });
+
+    let mut formulas = Vec::new();
+    let mut parse_errors = 0usize;
+    for (lineno, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.expect("failed to read line");
+        let s = line.trim();
+        if s.is_empty() || s.starts_with('#') {
+            continue;
+        }
+        match Formula::parse(s) {
+            Ok(f) => formulas.push(f),
+            Err(e) => {
+                eprintln!("Parse error on line {}: {} ({})", lineno + 1, s, e);
+                parse_errors += 1;
+            }
+        }
+    }
+
+    if parse_errors > 0 {
+        eprintln!("Warning: {} lines failed to parse.", parse_errors);
+    }
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .expect("failed to build rayon thread pool");
+
+    let mut decisions: Vec<(Formula, Decision)> = pool.install(|| {
+        formulas
+            .into_par_iter()
+            .map(|f| {
+                let d = decide(&f, &config);
+                (f, d)
+            })
+            .collect()
+    });
+
+    if config.use_sage {
+        let mut sage_indices = Vec::new();
+        let mut sage_cands: Vec<SageCandidate> = Vec::new();
+        for (idx, (f, d)) in decisions.iter().enumerate() {
+            if matches!(d, Decision::Holdout) {
+                if let Some(c) = extract_sage_candidate(f) {
+                    sage_indices.push(idx);
+                    sage_cands.push(c);
+                }
+            }
+        }
+        if !sage_cands.is_empty() {
+            let results = decide_batch_with_sage(&sage_cands, &config.sage_path);
+            for (idx, maybe_dec) in sage_indices.into_iter().zip(results) {
+                if let Some(dec) = maybe_dec {
+                    decisions[idx].1 = dec;
+                }
+            }
+        }
+    }
+
+    let mut unique = 0u64;
+    let mut multiple = 0u64;
+    let mut unsat = 0u64;
+    let mut infinite = 0u64;
+    let mut no_free = 0u64;
+    let mut smt_nu = 0u64;
+    let mut witness_holdouts = 0u64;
+    let mut remaining_holdouts: Vec<Formula> = Vec::new();
+    let mut max_unique: Option<(BigUint, Formula)> = None;
+
+    let total = decisions.len() as u64;
+    for (f, d) in decisions {
+        match d {
+            Decision::Unique(k) => {
+                unique += 1;
+                if max_unique.as_ref().map_or(true, |(best, _)| k > *best) {
+                    max_unique = Some((k, f));
+                }
+            }
+            Decision::NotUnique(r) => match r {
+                NotUniqueReason::MultipleSolutions(_, _) => multiple += 1,
+                NotUniqueReason::Unsatisfiable => unsat += 1,
+                NotUniqueReason::InfinitelyMany => infinite += 1,
+                NotUniqueReason::NoFreeVar => no_free += 1,
+                NotUniqueReason::SmtNotUnique => smt_nu += 1,
+            },
+            Decision::HoldoutWithWitness(_) => witness_holdouts += 1,
+            Decision::Holdout => remaining_holdouts.push(f),
+        }
+    }
+
+    let elapsed = start.elapsed();
+    let resolved = total - (remaining_holdouts.len() as u64) - witness_holdouts;
+    let pct = |n: u64| if total == 0 { 0.0 } else { (n as f64) * 100.0 / (total as f64) };
+
+    println!("=== Decider on {} ===", path);
+    println!(
+        "Config: witness_limit={}, z3={}, sage={}, threads={}",
+        config.witness_limit, config.use_z3, config.use_sage, threads
+    );
+    println!("Input formulas:        {:>8}", total);
+    println!("  Resolved:            {:>8} ({:6.2}%)", resolved, pct(resolved));
+    println!("    - Unique:          {:>8}", unique);
+    println!("    - Unsatisfiable:   {:>8}", unsat);
+    println!("    - Multiple sols:   {:>8}", multiple);
+    println!("    - Infinitely many: {:>8}", infinite);
+    if no_free > 0 {
+        println!("    - No free var:     {:>8}", no_free);
+    }
+    if smt_nu > 0 {
+        println!("    - SMT not unique:  {:>8}", smt_nu);
+    }
+    if witness_holdouts > 0 {
+        println!("  Holdout w/ witness:  {:>8}", witness_holdouts);
+    }
+    println!(
+        "  Remaining holdouts:  {:>8} ({:6.2}%)",
+        remaining_holdouts.len(),
+        pct(remaining_holdouts.len() as u64)
+    );
+    if let Some((k, f)) = max_unique {
+        println!("Max unique k found: {} ({})", k, f);
+    }
+    println!("Elapsed: {:.3}s", elapsed.as_secs_f64());
+
+    if show_holdouts > 0 && !remaining_holdouts.is_empty() {
+        let n = show_holdouts.min(remaining_holdouts.len());
+        println!("Sample remaining holdouts ({}):", n);
+        for h in remaining_holdouts.iter().take(n) {
+            println!("  {}", h);
+        }
+    }
+
+    if let Some(ref out_path) = write_holdouts {
+        let f = File::create(out_path).unwrap_or_else(|e| {
+            eprintln!("Failed to create {}: {}", out_path, e);
+            process::exit(1);
+        });
+        let mut w = BufWriter::new(f);
+        for h in &remaining_holdouts {
+            writeln!(w, "{}", h).expect("failed to write holdout");
+        }
+        w.flush().expect("failed to flush");
+        eprintln!("Wrote {} remaining holdouts to {}", remaining_holdouts.len(), out_path);
+    }
+}

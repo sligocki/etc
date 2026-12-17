@@ -543,6 +543,198 @@ impl fmt::Display for Formula {
     }
 }
 
+/// Recursive-descent parser for `Formula` matching `Display` output.
+struct Parser<'a> {
+    chars: Vec<char>,
+    pos: usize,
+    _src: &'a str,
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            chars: src.chars().collect(),
+            pos: 0,
+            _src: src,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<char> {
+        self.skip_ws();
+        self.chars.get(self.pos).copied()
+    }
+
+    fn eat(&mut self, expected: char) -> Result<(), String> {
+        self.skip_ws();
+        match self.chars.get(self.pos) {
+            Some(&c) if c == expected => {
+                self.pos += 1;
+                Ok(())
+            }
+            other => Err(format!(
+                "expected '{}' at pos {}, got {:?}",
+                expected, self.pos, other
+            )),
+        }
+    }
+
+    fn parse_formula(&mut self) -> Result<Formula, String> {
+        let mut lhs = self.parse_formula_atom()?;
+        while self.peek() == Some('∧') {
+            self.pos += 1;
+            let rhs = self.parse_formula_atom()?;
+            lhs = Formula::and(lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_formula_atom(&mut self) -> Result<Formula, String> {
+        match self.peek() {
+            Some('¬') => {
+                self.pos += 1;
+                if self.peek() == Some('(') {
+                    self.pos += 1;
+                    let inner = self.parse_formula()?;
+                    self.eat(')')?;
+                    Ok(Formula::not(inner))
+                } else {
+                    let inner = self.parse_formula_atom()?;
+                    Ok(Formula::not(inner))
+                }
+            }
+            Some('∃') => {
+                self.pos += 1;
+                self.eat('y')?;
+                self.skip_ws();
+                let start = self.pos;
+                while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return Err(format!("expected variable index after ∃y at pos {}", self.pos));
+                }
+                self.eat('.')?;
+                let body = self.parse_formula()?;
+                Ok(Formula::exists(body))
+            }
+            Some('(') => {
+                // Could be a parenthesized formula `(A ∧ B)` OR a term `(x + y1) = ...`
+                let saved = self.pos;
+                self.pos += 1;
+                if let Ok(inner) = self.parse_formula() {
+                    if self.eat(')').is_ok() {
+                        // If followed by `=`, `+`, `*`, it was actually a term!
+                        if !matches!(self.peek(), Some('=') | Some('+') | Some('*')) {
+                            return Ok(inner);
+                        }
+                    }
+                }
+                self.pos = saved;
+                self.parse_eq()
+            }
+            _ => self.parse_eq(),
+        }
+    }
+
+    fn parse_eq(&mut self) -> Result<Formula, String> {
+        let lhs = self.parse_add()?;
+        self.eat('=')?;
+        let rhs = self.parse_add()?;
+        Ok(Formula::eq(lhs, rhs))
+    }
+
+    fn parse_add(&mut self) -> Result<Term, String> {
+        let mut lhs = self.parse_mul()?;
+        while self.peek() == Some('+') {
+            self.pos += 1;
+            let rhs = self.parse_mul()?;
+            lhs = Term::add(lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_mul(&mut self) -> Result<Term, String> {
+        let mut lhs = self.parse_term_atom()?;
+        while self.peek() == Some('*') {
+            self.pos += 1;
+            let rhs = self.parse_term_atom()?;
+            lhs = Term::mul(lhs, rhs);
+        }
+        Ok(lhs)
+    }
+
+    fn parse_term_atom(&mut self) -> Result<Term, String> {
+        match self.peek() {
+            Some('0') => {
+                self.pos += 1;
+                Ok(Term::zero())
+            }
+            Some('x') => {
+                self.pos += 1;
+                Ok(Term::var(0))
+            }
+            Some('y') => {
+                self.pos += 1;
+                let start = self.pos;
+                while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return Err(format!("expected digits after 'y' at pos {}", self.pos));
+                }
+                let s: String = self.chars[start..self.pos].iter().collect();
+                let idx: u8 = s.parse().map_err(|e| format!("bad var index: {}", e))?;
+                Ok(Term::var(idx))
+            }
+            Some('S') => {
+                let mut count = 0usize;
+                while self.pos < self.chars.len() && self.chars[self.pos] == 'S' {
+                    self.pos += 1;
+                    count += 1;
+                }
+                let mut inner = self.parse_term_atom()?;
+                for _ in 0..count {
+                    inner = Term::succ(inner);
+                }
+                Ok(inner)
+            }
+            Some('(') => {
+                self.pos += 1;
+                let inner = self.parse_add()?;
+                self.eat(')')?;
+                Ok(inner)
+            }
+            other => Err(format!(
+                "unexpected token {:?} in term at pos {}",
+                other, self.pos
+            )),
+        }
+    }
+}
+
+impl Formula {
+    /// Parse a formula from its standard `Display` representation.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let mut p = Parser::new(s);
+        let f = p.parse_formula()?;
+        p.skip_ws();
+        if p.pos != p.chars.len() {
+            return Err(format!(
+                "trailing characters at pos {}: {:?}",
+                p.pos,
+                p.chars[p.pos..].iter().collect::<String>()
+            ));
+        }
+        Ok(f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

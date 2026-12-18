@@ -111,12 +111,12 @@ pub fn decide_with_z3(formula: &Formula, z3_path: &str, timeout_ms: u64) -> Deci
             let u1 = u128::try_from(&k1).unwrap_or(u128::MAX);
             let u2 = u128::try_from(&k2).unwrap_or(u128::MAX);
             if u1 != u2 {
-                Decision::NotUnique(NotUniqueReason::MultipleSolutions(u1, u2))
+                Decision::NotUnique(NotUniqueReason::MultipleSolutions(u1, u2, false))
             } else {
-                Decision::NotUnique(NotUniqueReason::SmtNotUnique)
+                Decision::NotUnique(NotUniqueReason::SmtNotUnique(Some(k1.min(k2))))
             }
         }
-        SmtResult::Sat(_) => Decision::NotUnique(NotUniqueReason::SmtNotUnique),
+        SmtResult::Sat(_) => Decision::NotUnique(NotUniqueReason::SmtNotUnique(Some(k1))),
         SmtResult::Unknown => Decision::HoldoutWithWitness(k1),
     }
 }
@@ -158,7 +158,7 @@ mod tests {
         ));
         assert!(matches!(
             decide_with_z3(&f_even, "z3", 1000),
-            Decision::NotUnique(NotUniqueReason::MultipleSolutions(_, _))
+            Decision::NotUnique(NotUniqueReason::MultipleSolutions(_, _, _))
         ));
 
         // S(x) = 0 -> Unsatisfiable

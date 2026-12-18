@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 
 use num_bigint::BigUint;
 
-use crate::decider::{Decision, NotUniqueReason};
+use crate::decider::{Decision, MayoEvidence, NotUniqueReason};
 use crate::formula::{Formula, Term};
 
 /// Bivariate polynomial `sum_{i,j} coeffs[i][j] * x^i * y^j` with degrees <= 4.
@@ -874,23 +874,17 @@ for idx, (kind, args) in enumerate(cases):
             results[idx] = Some(if is_2var_negated {
                 Decision::NotUnique(NotUniqueReason::Unsatisfiable)
             } else {
-                Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
             });
         } else if rest == "INF" {
-            results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+            results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                MayoEvidence::Unknown,
+            )));
         } else if let Some(sols_str) = rest.strip_prefix("SOLS") {
-            if is_2var_negated {
-                // `∃y1. P = Q` has a finite set of solutions => `¬(∃y1. P = Q)` holds for
-                // co-finitely many (infinitely many) `x ∈ N`.
-                results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
-                continue;
-            }
             let sols_str = sols_str.trim();
-            if sols_str.is_empty() {
-                results[idx] = Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
-            } else {
-                let mut xs = BTreeSet::new();
-                let mut ok = true;
+            let mut xs = BTreeSet::new();
+            let mut ok = true;
+            if !sols_str.is_empty() {
                 for part in sols_str.split(',') {
                     if let Ok(val) = part.trim().parse::<BigUint>() {
                         xs.insert(val);
@@ -899,23 +893,40 @@ for idx, (kind, args) in enumerate(cases):
                         break;
                     }
                 }
-                if ok {
-                    results[idx] = match xs.len() {
-                        0 => Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable)),
-                        1 => Some(Decision::Unique(xs.into_iter().next().unwrap())),
-                        _ => {
-                            let mut it = xs.into_iter();
-                            let k1 = it.next().unwrap();
-                            let k2 = it.next().unwrap();
-                            match (u128::try_from(&k1), u128::try_from(&k2)) {
-                                (Ok(a), Ok(b)) => Some(Decision::NotUnique(
-                                    NotUniqueReason::MultipleSolutions(a, b),
-                                )),
-                                _ => Some(Decision::NotUnique(NotUniqueReason::SmtNotUnique)),
-                            }
+            }
+            if is_2var_negated {
+                // `∃y1. P = Q` has a finite set of solutions `xs` => `¬(∃y1. P = Q)` holds for
+                // co-finitely many `x ∈ N`, with exact minimum = smallest `k ∉ xs`.
+                let mayo_ev = if ok {
+                    let min_k = (0u64..)
+                        .map(BigUint::from)
+                        .find(|k| !xs.contains(k))
+                        .unwrap();
+                    MayoEvidence::ExactMin(min_k)
+                } else {
+                    MayoEvidence::Unknown
+                };
+                results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                    mayo_ev,
+                )));
+                continue;
+            }
+            if ok {
+                results[idx] = match xs.len() {
+                    0 => Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable)),
+                    1 => Some(Decision::Unique(xs.into_iter().next().unwrap())),
+                    _ => {
+                        let mut it = xs.into_iter();
+                        let k1 = it.next().unwrap();
+                        let k2 = it.next().unwrap();
+                        match (u128::try_from(&k1), u128::try_from(&k2)) {
+                            (Ok(a), Ok(b)) => Some(Decision::NotUnique(
+                                NotUniqueReason::MultipleSolutions(a, b, true),
+                            )),
+                            _ => Some(Decision::NotUnique(NotUniqueReason::SmtNotUnique(Some(k1)))),
                         }
-                    };
-                }
+                    }
+                };
             }
         }
     }

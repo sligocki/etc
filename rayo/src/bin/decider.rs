@@ -15,7 +15,7 @@ use rayon::prelude::*;
 
 use rayo::decider::{
     decide, decide_external, print_profile_table, record_sage_profile, DeciderConfig, Decision,
-    NotUniqueReason,
+    MayoEvidence, NotUniqueReason,
 };
 use rayo::formula::Formula;
 use rayo::sage_solver::{decide_batch_with_sage, extract_sage_candidate, SageCandidate};
@@ -39,7 +39,8 @@ fn print_usage() {
          --sage-path <PATH>    Path to SageMath binary (default: sage)\n\
          --witness-limit <N>   Max k tested in witness search (default: 64)\n\
          --show-holdouts <N>   Print up to N remaining holdouts (default: 0)\n\
-         --write-holdouts <P>  Write remaining holdouts (one per line) to file P\n\
+         --rayo-holdouts <P>   Write remaining Rayo holdouts (one per line) to file P\n\
+         --mayo-holdouts <P>   Write remaining Mayo holdouts (one per line) to file P\n\
          --threads <N>         Number of worker threads (default: available cores)\n\
          --profile             Print per-stage decider call/solve/CPU breakdown\n\
          -h, --help            Show this help message"
@@ -59,7 +60,8 @@ fn main() {
         ..DeciderConfig::default()
     };
     let mut show_holdouts: usize = 0;
-    let mut write_holdouts: Option<String> = None;
+    let mut rayo_holdouts: Option<String> = None;
+    let mut mayo_holdouts: Option<String> = None;
     let mut threads: usize = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
@@ -114,9 +116,13 @@ fn main() {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or_else(|| process::exit(1));
             }
-            "--write-holdouts" => {
+            "--rayo-holdouts" | "--write-holdouts" => {
                 i += 1;
-                write_holdouts = Some(args.get(i).cloned().unwrap_or_else(|| process::exit(1)));
+                rayo_holdouts = Some(args.get(i).cloned().unwrap_or_else(|| process::exit(1)));
+            }
+            "--mayo-holdouts" => {
+                i += 1;
+                mayo_holdouts = Some(args.get(i).cloned().unwrap_or_else(|| process::exit(1)));
             }
             "--threads" => {
                 i += 1;
@@ -258,9 +264,25 @@ fn main() {
     let mut witness_holdouts = 0u64;
     let mut remaining_holdouts: Vec<Formula> = Vec::new();
     let mut max_unique: Option<(BigUint, Formula)> = None;
+    let mut mayo_eliminated = 0u64;
+    let mut mayo_exact = 0u64;
+    let mut mayo_upper = 0u64;
+    let mut mayo_remaining_holdouts: Vec<Formula> = Vec::new();
+    let mut max_mayo_exact: Option<(BigUint, Formula)> = None;
 
     let total = decisions.len() as u64;
     for (f, d) in decisions {
+        match d.mayo_evidence() {
+            MayoEvidence::Eliminated => mayo_eliminated += 1,
+            MayoEvidence::ExactMin(k) => {
+                mayo_exact += 1;
+                if max_mayo_exact.as_ref().map_or(true, |(best, _)| k > *best) {
+                    max_mayo_exact = Some((k, f.clone()));
+                }
+            }
+            MayoEvidence::UpperBound(_) => mayo_upper += 1,
+            MayoEvidence::Unknown => mayo_remaining_holdouts.push(f.clone()),
+        }
         match d {
             Decision::Unique(k) => {
                 unique += 1;
@@ -269,11 +291,11 @@ fn main() {
                 }
             }
             Decision::NotUnique(r) => match r {
-                NotUniqueReason::MultipleSolutions(_, _) => multiple += 1,
+                NotUniqueReason::MultipleSolutions(_, _, _) => multiple += 1,
                 NotUniqueReason::Unsatisfiable => unsat += 1,
-                NotUniqueReason::InfinitelyMany => infinite += 1,
+                NotUniqueReason::InfinitelyMany(_) => infinite += 1,
                 NotUniqueReason::NoFreeVar => no_free += 1,
-                NotUniqueReason::SmtNotUnique => smt_nu += 1,
+                NotUniqueReason::SmtNotUnique(_) => smt_nu += 1,
             },
             Decision::HoldoutWithWitness(_) => witness_holdouts += 1,
             Decision::Holdout => remaining_holdouts.push(f),
@@ -311,6 +333,16 @@ fn main() {
     );
     if let Some((k, f)) = max_unique {
         println!("Max unique k found: {} ({})", k, f);
+    }
+    println!(
+        "Mayo_FOA: exact={}, eliminated={}, upper_bound={}, holdouts={}",
+        mayo_exact,
+        mayo_eliminated,
+        mayo_upper,
+        mayo_remaining_holdouts.len()
+    );
+    if let Some((k, f)) = max_mayo_exact {
+        println!("Max Mayo exact min found: {} ({})", k, f);
     }
     println!("Elapsed: {:.3}s", elapsed.as_secs_f64());
 
@@ -357,7 +389,7 @@ fn main() {
         }
     }
 
-    if let Some(ref out_path) = write_holdouts {
+    if let Some(ref out_path) = rayo_holdouts {
         let f = File::create(out_path).unwrap_or_else(|e| {
             eprintln!("Failed to create {}: {}", out_path, e);
             process::exit(1);
@@ -367,6 +399,22 @@ fn main() {
             writeln!(w, "{}", h).expect("failed to write holdout");
         }
         w.flush().expect("failed to flush");
-        eprintln!("Wrote {} remaining holdouts to {}", remaining_holdouts.len(), out_path);
+        eprintln!("Wrote {} remaining Rayo holdouts to {}", remaining_holdouts.len(), out_path);
+    }
+    if let Some(ref out_path) = mayo_holdouts {
+        let f = File::create(out_path).unwrap_or_else(|e| {
+            eprintln!("Failed to create {}: {}", out_path, e);
+            process::exit(1);
+        });
+        let mut w = BufWriter::new(f);
+        for h in &mayo_remaining_holdouts {
+            writeln!(w, "{}", h).expect("failed to write Mayo holdout");
+        }
+        w.flush().expect("failed to flush");
+        eprintln!(
+            "Wrote {} remaining Mayo holdouts to {}",
+            mayo_remaining_holdouts.len(),
+            out_path
+        );
     }
 }

@@ -14,7 +14,7 @@ use num_bigint::BigUint;
 
 use rayo::decider::{
     decide, decide_external, print_profile_table, record_sage_profile, DeciderConfig, Decision,
-    NotUniqueReason,
+    MayoEvidence, NotUniqueReason,
 };
 use rayo::enumerate::{enumerate_formulas, par_fold_formulas, EnumConfig, EnumMode};
 use rayo::formula::Formula;
@@ -25,7 +25,8 @@ struct CliArgs {
     enum_config: EnumConfig,
     decider_config: DeciderConfig,
     show_holdouts: usize,
-    write_holdouts: Option<String>,
+    rayo_holdouts: Option<String>,
+    mayo_holdouts: Option<String>,
     pretty: bool,
     threads: usize,
 }
@@ -49,6 +50,14 @@ struct Stats {
     max_witness_holdout: Option<(BigUint, Formula)>,
     sample_holdouts: Vec<Formula>,
     sample_witness_holdouts: BTreeMap<BigUint, Vec<Formula>>,
+    // Mayo_FOA tracking
+    mayo_eliminated: u64,
+    mayo_exact: u64,
+    mayo_witness_counts: BTreeMap<BigUint, u64>,
+    mayo_holdouts_no_witness: u64,
+    mayo_champion: Option<(BigUint, Formula)>,
+    mayo_max_witness: Option<(BigUint, Formula)>,
+    sample_mayo_holdouts: Vec<Formula>,
     deferred_sage: Vec<(Formula, SageCandidate)>,
 }
 
@@ -61,8 +70,47 @@ impl Stats {
             + self.not_unique_smt
     }
 
-    fn record(&mut self, f: Formula, decision: Decision, max_sample_holdouts: usize) {
+    fn record(
+        &mut self,
+        f: Formula,
+        decision: Decision,
+        max_sample_holdouts: usize,
+        max_mayo_holdouts: usize,
+    ) {
         self.total += 1;
+        // Record Mayo_FOA evidence first (before moving `f` into Rayo fields).
+        match decision.mayo_evidence() {
+            MayoEvidence::Eliminated => {
+                self.mayo_eliminated += 1;
+            }
+            MayoEvidence::ExactMin(k) => {
+                self.mayo_exact += 1;
+                let is_better = match &self.mayo_champion {
+                    None => true,
+                    Some((best_k, _)) => k > *best_k,
+                };
+                if is_better {
+                    self.mayo_champion = Some((k, f.clone()));
+                }
+            }
+            MayoEvidence::UpperBound(w) => {
+                *self.mayo_witness_counts.entry(w.clone()).or_insert(0) += 1;
+                let is_better = match &self.mayo_max_witness {
+                    None => true,
+                    Some((best_w, _)) => w > *best_w,
+                };
+                if is_better {
+                    self.mayo_max_witness = Some((w, f.clone()));
+                }
+            }
+            MayoEvidence::Unknown => {
+                self.mayo_holdouts_no_witness += 1;
+                if self.sample_mayo_holdouts.len() < max_mayo_holdouts {
+                    self.sample_mayo_holdouts.push(f.clone());
+                }
+            }
+        }
+
         match decision {
             Decision::Unique(k) => {
                 self.unique += 1;
@@ -75,11 +123,11 @@ impl Stats {
                 }
             }
             Decision::NotUnique(reason) => match reason {
-                NotUniqueReason::MultipleSolutions(_, _) => self.not_unique_multiple += 1,
+                NotUniqueReason::MultipleSolutions(_, _, _) => self.not_unique_multiple += 1,
                 NotUniqueReason::Unsatisfiable => self.not_unique_unsat += 1,
-                NotUniqueReason::InfinitelyMany => self.not_unique_infinite += 1,
+                NotUniqueReason::InfinitelyMany(_) => self.not_unique_infinite += 1,
                 NotUniqueReason::NoFreeVar => self.not_unique_no_free_var += 1,
-                NotUniqueReason::SmtNotUnique => self.not_unique_smt += 1,
+                NotUniqueReason::SmtNotUnique(_) => self.not_unique_smt += 1,
             },
             Decision::HoldoutWithWitness(k) => {
                 *self.witness_counts.entry(k.clone()).or_insert(0) += 1;
@@ -106,7 +154,7 @@ impl Stats {
         }
     }
 
-    fn merge(&mut self, other: Stats, max_sample_holdouts: usize) {
+    fn merge(&mut self, other: Stats, max_sample_holdouts: usize, max_mayo_holdouts: usize) {
         self.total += other.total;
         self.unique += other.unique;
         self.not_unique_multiple += other.not_unique_multiple;
@@ -153,6 +201,37 @@ impl Stats {
                 }
             }
         }
+        // Merge Mayo_FOA fields
+        self.mayo_eliminated += other.mayo_eliminated;
+        self.mayo_exact += other.mayo_exact;
+        self.mayo_holdouts_no_witness += other.mayo_holdouts_no_witness;
+        for (w, count) in other.mayo_witness_counts {
+            *self.mayo_witness_counts.entry(w).or_insert(0) += count;
+        }
+        if let Some((k, f)) = other.mayo_champion {
+            let is_better = match &self.mayo_champion {
+                None => true,
+                Some((best_k, _)) => k > *best_k,
+            };
+            if is_better {
+                self.mayo_champion = Some((k, f));
+            }
+        }
+        if let Some((w, f)) = other.mayo_max_witness {
+            let is_better = match &self.mayo_max_witness {
+                None => true,
+                Some((best_w, _)) => w > *best_w,
+            };
+            if is_better {
+                self.mayo_max_witness = Some((w, f));
+            }
+        }
+        for h in other.sample_mayo_holdouts {
+            if self.sample_mayo_holdouts.len() >= max_mayo_holdouts {
+                break;
+            }
+            self.sample_mayo_holdouts.push(h);
+        }
         self.deferred_sage.extend(other.deferred_sage);
     }
 
@@ -165,6 +244,22 @@ impl Stats {
         for (k, &count) in &self.witness_counts {
             match champ_k {
                 Some(c) if k < c => dominated += count,
+                _ => potential += count,
+            }
+        }
+        (dominated, potential)
+    }
+
+    /// Partition Mayo witness upper bounds into `(dominated, potential_champions)`
+    /// relative to the proven Mayo champion `mayo_champ`.
+    /// Note: `w <= mayo_champ` cannot beat `mayo_champ` since `min(sat(φ)) <= w`.
+    fn split_mayo_witness_holdouts(&self) -> (u64, u64) {
+        let mut dominated = 0u64;
+        let mut potential = 0u64;
+        let champ_k = self.mayo_champion.as_ref().map(|(k, _)| k);
+        for (w, &count) in &self.mayo_witness_counts {
+            match champ_k {
+                Some(c) if w <= c => dominated += count,
                 _ => potential += count,
             }
         }
@@ -195,7 +290,8 @@ fn print_usage() {
            --sage                Enable batched SageMath elliptic-curve solver for holdouts\n\
            --sage-path <PATH>    Path to SageMath binary (default: sage)\n\
            --show-holdouts <N>   Print up to N sample holdout formulas (default: 0)\n\
-           --write-holdouts <P>  Write all holdout formulas (one per line) to file P\n\
+           --rayo-holdouts <P>   Write all Rayo holdout formulas (one per line) to file P\n\
+           --mayo-holdouts <P>   Write all Mayo holdout formulas (one per line) to file P\n\
            --pretty              Format formulas in compact math notation (y^k, y + k)\n\
            --threads <N>         Number of worker threads (default: available cores)\n\
            --profile             Print per-stage decider call/solve/CPU breakdown\n\
@@ -215,7 +311,8 @@ fn parse_args() -> CliArgs {
     let mut enum_config = EnumConfig::default();
     let mut decider_config = DeciderConfig::default();
     let mut show_holdouts: usize = 0;
-    let mut write_holdouts: Option<String> = None;
+    let mut rayo_holdouts: Option<String> = None;
+    let mut mayo_holdouts: Option<String> = None;
     let mut pretty = false;
     let mut threads: usize = thread::available_parallelism()
         .map(|n| n.get())
@@ -293,13 +390,21 @@ fn parse_args() -> CliArgs {
                 i += 1;
                 show_holdouts = parse_usize(&args, i, "--show-holdouts");
             }
-            "--write-holdouts" => {
+            "--rayo-holdouts" | "--write-holdouts" => {
                 i += 1;
                 if i >= args.len() {
-                    eprintln!("Missing value for --write-holdouts");
+                    eprintln!("Missing value for {}", args[i - 1]);
                     process::exit(1);
                 }
-                write_holdouts = Some(args[i].clone());
+                rayo_holdouts = Some(args[i].clone());
+            }
+            "--mayo-holdouts" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Missing value for --mayo-holdouts");
+                    process::exit(1);
+                }
+                mayo_holdouts = Some(args[i].clone());
             }
             "--pretty" => {
                 pretty = true;
@@ -349,7 +454,8 @@ fn parse_args() -> CliArgs {
         enum_config,
         decider_config,
         show_holdouts,
-        write_holdouts,
+        rayo_holdouts,
+        mayo_holdouts,
         pretty,
         threads,
     }
@@ -388,6 +494,7 @@ fn decide_and_record_or_defer(
     decider_config: &DeciderConfig,
     rust_only_config: &DeciderConfig,
     show_holdouts: usize,
+    max_mayo_holdouts: usize,
 ) {
     if decider_config.use_sage {
         if let Some(cand) = extract_sage_candidate(&f) {
@@ -404,15 +511,15 @@ fn decide_and_record_or_defer(
                     _ => None,
                 };
                 let ext = decide_external(&f, w, decider_config);
-                stats.record(f, ext, show_holdouts);
+                stats.record(f, ext, show_holdouts, max_mayo_holdouts);
                 return;
             }
-            stats.record(f, decision, show_holdouts);
+            stats.record(f, decision, show_holdouts, max_mayo_holdouts);
             return;
         }
     }
     let decision = decide(&f, decider_config);
-    stats.record(f, decision, show_holdouts);
+    stats.record(f, decision, show_holdouts, max_mayo_holdouts);
 }
 
 fn run_size(
@@ -420,6 +527,7 @@ fn run_size(
     enum_config: EnumConfig,
     decider_config: &DeciderConfig,
     show_holdouts: usize,
+    max_mayo_holdouts: usize,
     threads: usize,
 ) -> Stats {
     let mut rust_only_config = decider_config.clone();
@@ -450,10 +558,11 @@ fn run_size(
                         decider_config,
                         &rust_only_config,
                         show_holdouts,
+                        max_mayo_holdouts,
                     );
                 },
                 |mut a, b| {
-                    a.merge(b, show_holdouts);
+                    a.merge(b, show_holdouts, max_mayo_holdouts);
                     a
                 },
             )
@@ -467,6 +576,7 @@ fn run_size(
                 decider_config,
                 &rust_only_config,
                 show_holdouts,
+                max_mayo_holdouts,
             );
         });
         stats
@@ -484,14 +594,14 @@ fn run_size(
             match maybe_dec {
                 Some(dec) if matches!(dec, Decision::Unique(_) | Decision::NotUnique(_)) => {
                     sage_decided += 1;
-                    stats.record(f, dec, show_holdouts);
+                    stats.record(f, dec, show_holdouts, max_mayo_holdouts);
                 }
-                Some(dec) => stats.record(f, dec, show_holdouts),
+                Some(dec) => stats.record(f, dec, show_holdouts, max_mayo_holdouts),
                 None => {
                     if decider_config.use_z3 || decider_config.use_vampire {
                         post_sage_external.push(f);
                     } else {
-                        stats.record(f, Decision::Holdout, show_holdouts);
+                        stats.record(f, Decision::Holdout, show_holdouts, max_mayo_holdouts);
                     }
                 }
             }
@@ -522,7 +632,7 @@ fn run_size(
                     .collect()
             };
             for (f, dec) in ext_decisions {
-                stats.record(f, dec, show_holdouts);
+                stats.record(f, dec, show_holdouts, max_mayo_holdouts);
             }
         }
     }
@@ -541,15 +651,47 @@ fn pct(part: u64, total: u64) -> f64 {
 struct SizeRow {
     size: usize,
     total: u64,
-    unique: u64,
-    not_unique: u64,
-    dominated: u64,
     potential: u64,
     holdouts: u64,
     champion_k: String,
     champion_formula: String,
     max_potential_k: String,
+    mayo_champion_k: String,
+    mayo_champion_formula: String,
+    mayo_potential: u64,
+    mayo_max_potential_k: String,
+    mayo_holdouts: u64,
     elapsed_secs: f64,
+}
+
+fn print_compact_table(title: &str, headers: [&str; 7], rows: &[[String; 7]]) {
+    let mut w = [0usize; 7];
+    for (col, h) in headers.iter().enumerate() {
+        w[col] = h.chars().count();
+    }
+    for row in rows {
+        for (col, cell) in row.iter().enumerate() {
+            w[col] = w[col].max(cell.chars().count());
+        }
+    }
+    println!("{}", title);
+    println!(
+        "| {:>w0$} | {:>w1$} | {:<w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:>w6$} |",
+        headers[0], headers[1], headers[2], headers[3], headers[4], headers[5], headers[6],
+        w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5], w6 = w[6],
+    );
+    println!(
+        "|-{:-<w0$}-|-{:-<w1$}-|-{:-<w2$}-|-{:-<w3$}-|-{:-<w4$}-|-{:-<w5$}-|-{:-<w6$}-|",
+        "", "", "", "", "", "", "",
+        w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5], w6 = w[6],
+    );
+    for row in rows {
+        println!(
+            "| {:>w0$} | {:>w1$} | {:<w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:>w6$} |",
+            row[0], row[1], row[2], row[3], row[4], row[5], row[6],
+            w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5], w6 = w[6],
+        );
+    }
 }
 
 fn print_summary_table(rows: &[SizeRow]) {
@@ -557,127 +699,56 @@ fn print_summary_table(rows: &[SizeRow]) {
         return;
     }
 
-    let formatted: Vec<[String; 11]> = rows
+    let rayo_rows: Vec<[String; 7]> = rows
         .iter()
         .map(|r| {
             [
                 r.size.to_string(),
-                r.total.to_string(),
-                format!("{} ({:.2}%)", r.unique, pct(r.unique, r.total)),
-                format!("{} ({:.2}%)", r.not_unique, pct(r.not_unique, r.total)),
-                format!("{} ({:.2}%)", r.dominated, pct(r.dominated, r.total)),
-                format!("{} ({:.2}%)", r.potential, pct(r.potential, r.total)),
-                format!("{} ({:.2}%)", r.holdouts, pct(r.holdouts, r.total)),
                 r.champion_k.clone(),
                 r.champion_formula.clone(),
+                r.potential.to_string(),
                 r.max_potential_k.clone(),
+                format!("{} ({:.2}%)", r.holdouts, pct(r.holdouts, r.total)),
                 format!("{:.3}s", r.elapsed_secs),
             ]
         })
         .collect();
-
-    let headers = [
-        "n",
-        "Total",
-        "Unique",
-        "Not Unique",
-        "Dominated",
-        "Potential",
-        "Holdouts",
-        "Champ k",
-        "Champion Formula",
-        "Max Pot.",
-        "Time",
-    ];
-
-    let mut widths = [0usize; 11];
-    for (col, h) in headers.iter().enumerate() {
-        widths[col] = h.chars().count();
-    }
-    for row in &formatted {
-        for (col, cell) in row.iter().enumerate() {
-            widths[col] = widths[col].max(cell.chars().count());
-        }
-    }
-
-    println!("=== Summary ===");
-    println!(
-        "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:>w6$} | {:>w7$} | {:<w8$} | {:>w9$} | {:>w10$} |",
-        headers[0],
-        headers[1],
-        headers[2],
-        headers[3],
-        headers[4],
-        headers[5],
-        headers[6],
-        headers[7],
-        headers[8],
-        headers[9],
-        headers[10],
-        w0 = widths[0],
-        w1 = widths[1],
-        w2 = widths[2],
-        w3 = widths[3],
-        w4 = widths[4],
-        w5 = widths[5],
-        w6 = widths[6],
-        w7 = widths[7],
-        w8 = widths[8],
-        w9 = widths[9],
-        w10 = widths[10],
+    print_compact_table(
+        "=== Rayo_FOA Summary ===",
+        ["n", "Rayo k", "Rayo Champion Formula", "Rayo Pot.", "Max Pot.", "Rayo Holdouts", "Time"],
+        &rayo_rows,
     );
-    println!(
-        "|-{:-<w0$}-|-{:-<w1$}-|-{:-<w2$}-|-{:-<w3$}-|-{:-<w4$}-|-{:-<w5$}-|-{:-<w6$}-|-{:-<w7$}-|-{:-<w8$}-|-{:-<w9$}-|-{:-<w10$}-|",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        w0 = widths[0],
-        w1 = widths[1],
-        w2 = widths[2],
-        w3 = widths[3],
-        w4 = widths[4],
-        w5 = widths[5],
-        w6 = widths[6],
-        w7 = widths[7],
-        w8 = widths[8],
-        w9 = widths[9],
-        w10 = widths[10],
+
+    let mayo_rows: Vec<[String; 7]> = rows
+        .iter()
+        .map(|r| {
+            let holdout_cell = if r.mayo_holdouts == r.holdouts {
+                format!("{} ({:.2}%)", r.mayo_holdouts, pct(r.mayo_holdouts, r.total))
+            } else {
+                let diff = r.mayo_holdouts as i64 - r.holdouts as i64;
+                format!(
+                    "{} ({:.2}%) [{:+} vs Rayo]",
+                    r.mayo_holdouts,
+                    pct(r.mayo_holdouts, r.total),
+                    diff
+                )
+            };
+            [
+                r.size.to_string(),
+                r.mayo_champion_k.clone(),
+                r.mayo_champion_formula.clone(),
+                r.mayo_potential.to_string(),
+                r.mayo_max_potential_k.clone(),
+                holdout_cell,
+                format!("{:.3}s", r.elapsed_secs),
+            ]
+        })
+        .collect();
+    print_compact_table(
+        "\n=== Mayo_FOA Summary ===",
+        ["n", "Mayo k", "Mayo Champion Formula", "Mayo Pot.", "Max Pot.", "Mayo Holdouts", "Time"],
+        &mayo_rows,
     );
-    for row in &formatted {
-        println!(
-            "| {:>w0$} | {:>w1$} | {:>w2$} | {:>w3$} | {:>w4$} | {:>w5$} | {:>w6$} | {:>w7$} | {:<w8$} | {:>w9$} | {:>w10$} |",
-            row[0],
-            row[1],
-            row[2],
-            row[3],
-            row[4],
-            row[5],
-            row[6],
-            row[7],
-            row[8],
-            row[9],
-            row[10],
-            w0 = widths[0],
-            w1 = widths[1],
-            w2 = widths[2],
-            w3 = widths[3],
-            w4 = widths[4],
-            w5 = widths[5],
-            w6 = widths[6],
-            w7 = widths[7],
-            w8 = widths[8],
-            w9 = widths[9],
-            w10 = widths[10],
-        );
-    }
 }
 
 fn fmt_formula(f: &Formula, pretty: bool) -> String {
@@ -692,18 +763,31 @@ fn main() {
     let cli = parse_args();
     let mut rows = Vec::with_capacity(cli.sizes.len());
 
-    let mut holdouts_writer = cli.write_holdouts.as_ref().map(|path| {
+    let mut rayo_writer = cli.rayo_holdouts.as_ref().map(|path| {
         let file = File::create(path).unwrap_or_else(|e| {
-            eprintln!("Failed to create holdouts file {}: {}", path, e);
+            eprintln!("Failed to create Rayo holdouts file {}: {}", path, e);
             process::exit(1);
         });
         BufWriter::new(file)
     });
-    let mut total_written = 0usize;
+    let mut mayo_writer = cli.mayo_holdouts.as_ref().map(|path| {
+        let file = File::create(path).unwrap_or_else(|e| {
+            eprintln!("Failed to create Mayo holdouts file {}: {}", path, e);
+            process::exit(1);
+        });
+        BufWriter::new(file)
+    });
+    let mut total_rayo_written = 0usize;
+    let mut total_mayo_written = 0usize;
 
     for size in cli.sizes {
         let start = Instant::now();
-        let collect_limit = if holdouts_writer.is_some() {
+        let collect_rayo_limit = if rayo_writer.is_some() {
+            usize::MAX
+        } else {
+            cli.show_holdouts
+        };
+        let collect_mayo_limit = if mayo_writer.is_some() {
             usize::MAX
         } else {
             cli.show_holdouts
@@ -712,19 +796,30 @@ fn main() {
             size,
             cli.enum_config,
             &cli.decider_config,
-            collect_limit,
+            collect_rayo_limit,
+            collect_mayo_limit,
             cli.threads,
         );
         let elapsed = start.elapsed();
 
-        if let Some(ref mut w) = holdouts_writer {
+        if let Some(ref mut w) = rayo_writer {
             if !stats.sample_holdouts.is_empty() {
                 writeln!(w, "# size = {}", size).expect("failed to write header");
                 for h in &stats.sample_holdouts {
                     writeln!(w, "{}", h).expect("failed to write holdout");
                 }
-                w.flush().expect("failed to flush holdouts file");
-                total_written += stats.sample_holdouts.len();
+                w.flush().expect("failed to flush Rayo holdouts file");
+                total_rayo_written += stats.sample_holdouts.len();
+            }
+        }
+        if let Some(ref mut w) = mayo_writer {
+            if !stats.sample_mayo_holdouts.is_empty() {
+                writeln!(w, "# size = {}", size).expect("failed to write header");
+                for h in &stats.sample_mayo_holdouts {
+                    writeln!(w, "{}", h).expect("failed to write Mayo holdout");
+                }
+                w.flush().expect("failed to flush Mayo holdouts file");
+                total_mayo_written += stats.sample_mayo_holdouts.len();
             }
         }
 
@@ -843,19 +938,61 @@ fn main() {
             }
         }
 
+        let (mayo_dominated, mayo_potential) = stats.split_mayo_witness_holdouts();
+        let mayo_holdouts = stats.mayo_holdouts_no_witness;
+        let (mayo_champion_k, mayo_champion_formula) = match &stats.mayo_champion {
+            Some((k, formula)) => {
+                let f_str = fmt_formula(formula, cli.pretty);
+                println!("Mayo_FOA champion (max min k): {}", k);
+                println!("  Formula: {}", f_str);
+                (k.to_string(), f_str)
+            }
+            None => {
+                println!("Mayo_FOA champion (max min k): none found");
+                ("-".to_string(), "-".to_string())
+            }
+        };
+        let mayo_max_potential_k = if mayo_potential > 0 {
+            if let Some((w, formula)) = &stats.mayo_max_witness {
+                println!("Max Mayo potential champion (unproven min): {}", w);
+                println!("  Formula: {}", fmt_formula(formula, cli.pretty));
+                w.to_string()
+            } else {
+                "-".to_string()
+            }
+        } else {
+            "-".to_string()
+        };
+        let mayo_diff_note = if mayo_holdouts != holdouts {
+            format!(" ({:+} vs Rayo)", mayo_holdouts as i64 - holdouts as i64)
+        } else {
+            String::new()
+        };
+        println!(
+            "  Mayo: exact={}, eliminated={}, dominated={}, potential={}, holdouts={}{}",
+            stats.mayo_exact,
+            stats.mayo_eliminated,
+            mayo_dominated,
+            mayo_potential,
+            mayo_holdouts,
+            mayo_diff_note
+        );
+
         println!("Elapsed: {:.3}s\n", elapsed.as_secs_f64());
 
         rows.push(SizeRow {
             size,
             total: stats.total,
-            unique: stats.unique,
-            not_unique,
-            dominated,
             potential,
             holdouts,
             champion_k,
             champion_formula,
             max_potential_k,
+            mayo_champion_k,
+            mayo_champion_formula,
+            mayo_potential,
+            mayo_max_potential_k,
+            mayo_holdouts,
             elapsed_secs: elapsed.as_secs_f64(),
         });
     }
@@ -864,7 +1001,10 @@ fn main() {
     if cli.decider_config.profile {
         print_profile_table();
     }
-    if let Some(ref path) = cli.write_holdouts {
-        eprintln!("Wrote {} total holdouts to {}", total_written, path);
+    if let Some(ref path) = cli.rayo_holdouts {
+        eprintln!("Wrote {} total Rayo holdouts to {}", total_rayo_written, path);
+    }
+    if let Some(ref path) = cli.mayo_holdouts {
+        eprintln!("Wrote {} total Mayo holdouts to {}", total_mayo_written, path);
     }
 }

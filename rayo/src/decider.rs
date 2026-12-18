@@ -30,6 +30,20 @@ pub enum Decision {
     Holdout,
 }
 
+/// Evidence about `min(sat(φ))` for `Mayo_FOA`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MayoEvidence {
+    /// Proven unsatisfiable, or `0 ∈ sat(φ)` (so `min = 0`), or no free var (`min ∈ {∅, 0}`).
+    Eliminated,
+    /// Proven exact minimum solution: `min(sat(φ)) = k`.
+    ExactMin(BigUint),
+    /// Verified witness `w ∈ sat(φ)` giving upper bound `min(sat(φ)) ≤ w`,
+    /// without ruling out smaller solutions.
+    UpperBound(BigUint),
+    /// No witness found and not proven unsatisfiable (Mayo holdout).
+    Unknown,
+}
+
 /// Explanation for why a formula was proven not to have a unique solution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotUniqueReason {
@@ -38,11 +52,39 @@ pub enum NotUniqueReason {
     /// Proven to have 0 solutions in `N`.
     Unsatisfiable,
     /// Found two distinct verified solutions `k1 != k2` in `N`.
-    MultipleSolutions(u128, u128),
-    /// Proven to have infinitely many solutions in `N` (e.g. cofinite solution set).
-    InfinitelyMany,
-    /// Proven not unique by external SMT solver.
-    SmtNotUnique,
+    /// If the third field is `true`, `k1.min(k2)` is proven to be `min(sat(φ))`.
+    MultipleSolutions(u128, u128, bool),
+    /// Proven to have infinitely many solutions in `N`, with accompanying Mayo evidence.
+    InfinitelyMany(MayoEvidence),
+    /// Proven not unique by external SMT/ATP solver, with optional verified witness.
+    SmtNotUnique(Option<BigUint>),
+}
+
+impl Decision {
+    /// Extract sound evidence about `min(sat(φ))` for `Mayo_FOA`.
+    pub fn mayo_evidence(&self) -> MayoEvidence {
+        match self {
+            Decision::Unique(k) => MayoEvidence::ExactMin(k.clone()),
+            Decision::HoldoutWithWitness(k) => MayoEvidence::UpperBound(k.clone()),
+            Decision::Holdout => MayoEvidence::Unknown,
+            Decision::NotUnique(reason) => match reason {
+                NotUniqueReason::NoFreeVar | NotUniqueReason::Unsatisfiable => {
+                    MayoEvidence::Eliminated
+                }
+                NotUniqueReason::MultipleSolutions(k1, k2, exact_min) => {
+                    let m = (*k1).min(*k2);
+                    if *exact_min {
+                        MayoEvidence::ExactMin(BigUint::from(m))
+                    } else {
+                        MayoEvidence::UpperBound(BigUint::from(m))
+                    }
+                }
+                NotUniqueReason::InfinitelyMany(ev) => ev.clone(),
+                NotUniqueReason::SmtNotUnique(Some(w)) => MayoEvidence::UpperBound(w.clone()),
+                NotUniqueReason::SmtNotUnique(None) => MayoEvidence::Unknown,
+            },
+        }
+    }
 }
 
 /// Configuration for the decider pipeline.
@@ -357,10 +399,15 @@ impl SolutionSet {
                     let mut it = s.iter();
                     let k1 = *it.next().unwrap();
                     let k2 = *it.next().unwrap();
-                    Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2))
+                    Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2, true))
                 }
             },
-            SolutionSet::Cofinite(_) => Decision::NotUnique(NotUniqueReason::InfinitelyMany),
+            SolutionSet::Cofinite(excluded) => {
+                let min_k = (0u128..).find(|k| !excluded.contains(k)).unwrap();
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::ExactMin(
+                    BigUint::from(min_k),
+                )))
+            }
         }
     }
 }
@@ -1647,16 +1694,46 @@ fn solve_const_denom(num: &Poly, denom: i128, excluded_a: Option<&Poly>) -> Opti
                 if abs_d > 50_000 {
                     return None;
                 }
-                let mut found_residue = false;
+                let mut found_residue: Option<u128> = None;
                 for r in 0..abs_d {
                     let val = num.eval(r)?;
                     if val % denom == 0 {
-                        found_residue = true;
+                        found_residue = Some(r);
                         break;
                     }
                 }
-                if found_residue {
-                    return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+                if let Some(r) = found_residue {
+                    // Find a concrete non-negative witness x = num(y) / denom for Mayo upper bound.
+                    let mut witness: Option<u128> = None;
+                    for m in 0u128..10_000 {
+                        let Some(y) = m.checked_mul(abs_d).and_then(|v| v.checked_add(r)) else {
+                            break;
+                        };
+                        if let Some(a_poly) = excluded_a {
+                            if a_poly.eval(y) == Some(0) {
+                                continue;
+                            }
+                        }
+                        if let Some(val) = num.eval(y) {
+                            if val % denom == 0 {
+                                let x = val / denom;
+                                if x >= 0 {
+                                    witness = Some(x as u128);
+                                    break;
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    let mayo_ev = match witness {
+                        Some(0) => MayoEvidence::Eliminated,
+                        Some(w) => MayoEvidence::UpperBound(BigUint::from(w)),
+                        None => MayoEvidence::Unknown,
+                    };
+                    return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                        mayo_ev,
+                    )));
                 } else {
                     return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
                 }
@@ -1691,6 +1768,7 @@ fn solve_const_denom(num: &Poly, denom: i128, excluded_a: Option<&Poly>) -> Opti
                                     NotUniqueReason::MultipleSolutions(
                                         *it.next().unwrap(),
                                         *it.next().unwrap(),
+                                        false,
                                     ),
                                 ));
                             }
@@ -1719,7 +1797,9 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
         return if b_roots.is_empty() {
             Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable))
         } else {
-            Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany))
+            Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                MayoEvidence::Eliminated,
+            )))
         };
     };
 
@@ -1733,7 +1813,9 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
     if let SolutionSet::Finite(a_roots) = a.roots_in_nat()? {
         for y0 in a_roots {
             if b.eval(y0)? == 0 {
-                return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+                return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                    MayoEvidence::Eliminated,
+                )));
             }
         }
     } else {
@@ -1809,7 +1891,7 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
                     let k1 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                     let k2 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                     return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
-                        k1, k2,
+                        k1, k2, false,
                     )));
                 }
                 let q_div = abs_r0 / d;
@@ -1820,7 +1902,7 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
                         let k1 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                         let k2 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                         return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
-                            k1, k2,
+                            k1, k2, false,
                         )));
                     }
                 }
@@ -1871,7 +1953,7 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
                         let k1 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                         let k2 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                         return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
-                            k1, k2,
+                            k1, k2, false,
                         )));
                     }
                 }
@@ -1888,7 +1970,7 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
                         let k1 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                         let k2 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                         return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
-                            k1, k2,
+                            k1, k2, false,
                         )));
                     }
                 }
@@ -1920,7 +2002,7 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
         let dec = if is_contradiction(&simplified) {
             Decision::NotUnique(NotUniqueReason::Unsatisfiable)
         } else if is_tautology(&simplified) {
-            Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
         } else {
             Decision::NotUnique(NotUniqueReason::NoFreeVar)
         };
@@ -2024,7 +2106,7 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
                         if trues.len() >= 2 {
                             record_stage(5, t, true);
                             return Decision::NotUnique(NotUniqueReason::MultipleSolutions(
-                                trues[0], trues[1],
+                                trues[0], trues[1], !has_unknown,
                             ));
                         }
                     }
@@ -2050,16 +2132,29 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
     // Stage 5: Witness search for 2+ solutions
     let t = tick();
     let mut first_witness: Option<u128> = None;
+    let mut all_below_first_false = true;
     for k in 0..=config.witness_limit {
-        if eval_at_x(&simplified, k, config.inner_quantifier_limit) == TriBool::True {
-            if let Some(k1) = first_witness {
-                if prof {
-                    WITNESS_HIST[witness_hist_bucket(k)].fetch_add(1, Ordering::Relaxed);
+        match eval_at_x(&simplified, k, config.inner_quantifier_limit) {
+            TriBool::True => {
+                if let Some(k1) = first_witness {
+                    if prof {
+                        WITNESS_HIST[witness_hist_bucket(k)].fetch_add(1, Ordering::Relaxed);
+                    }
+                    record_stage(6, t, true);
+                    return Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                        k1,
+                        k,
+                        all_below_first_false,
+                    ));
                 }
-                record_stage(6, t, true);
-                return Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k));
+                first_witness = Some(k);
             }
-            first_witness = Some(k);
+            TriBool::False => {}
+            TriBool::Unknown => {
+                if first_witness.is_none() {
+                    all_below_first_false = false;
+                }
+            }
         }
     }
     record_stage(6, t, false);
@@ -2266,7 +2361,7 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
         }
         if !any_sol {
             return Some(if negated {
-                Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
             } else {
                 Decision::NotUnique(NotUniqueReason::Unsatisfiable)
             });
@@ -2291,6 +2386,7 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
                     return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
                         x1,
                         x as u128,
+                        false,
                     )));
                 }
                 first_x = Some(x as u128);
@@ -2348,7 +2444,7 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
             return Some(if negated {
                 Decision::NotUnique(NotUniqueReason::Unsatisfiable)
             } else {
-                Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
             });
         }
 
@@ -2391,7 +2487,9 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
 
         if found_ge_1 {
             if !negated {
-                return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+                return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                    MayoEvidence::UpperBound(BigUint::from(1u32)),
+                )));
             }
             // Check if `x = 0` also has a small witness `(y1..yk) ∈ [0..=4]^k`
             let has_zero_witness = match num_y {
@@ -2752,7 +2850,7 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                 || inner_exists_always_solvable(lhs, rhs, max_var)
             {
                 return Some(if outer_neg {
-                    Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                    Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
                 } else {
                     Decision::NotUnique(NotUniqueReason::Unsatisfiable)
                 });
@@ -2766,7 +2864,7 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                 return Some(if outer_neg {
                     Decision::NotUnique(NotUniqueReason::Unsatisfiable)
                 } else {
-                    Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                    Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
                 });
             }
         }
@@ -2781,7 +2879,9 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                     let rhs_no_y23 = !term_has_var(rhs, 2) && !term_has_var(rhs, 3);
                     if (lhs_no_y23 && term_ge_var(rhs, 2)) || (rhs_no_y23 && term_ge_var(lhs, 2)) {
                         return Some(if outer_neg {
-                            Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+                            Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                                MayoEvidence::Eliminated,
+                            ))
                         } else {
                             Decision::NotUnique(NotUniqueReason::Unsatisfiable)
                         });
@@ -2839,13 +2939,22 @@ fn decide_by_instantiation(f: &Formula, config: &DeciderConfig) -> Option<Decisi
         if !negated {
             // Every x satisfying `inst` also satisfies `∃y1. body`.
             match decide(&inst, &fast_cfg) {
-                Decision::NotUnique(NotUniqueReason::InfinitelyMany) => {
-                    result = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany));
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany(ev)) => {
+                    let propagated = match ev {
+                        MayoEvidence::Eliminated => MayoEvidence::Eliminated,
+                        MayoEvidence::ExactMin(k) | MayoEvidence::UpperBound(k) => {
+                            MayoEvidence::UpperBound(k)
+                        }
+                        MayoEvidence::Unknown => MayoEvidence::Unknown,
+                    };
+                    result = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                        propagated,
+                    )));
                     break;
                 }
-                Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2)) => {
+                Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2, _)) => {
                     result = Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
-                        k1, k2,
+                        k1, k2, false,
                     )));
                     break;
                 }
@@ -2854,7 +2963,7 @@ fn decide_by_instantiation(f: &Formula, config: &DeciderConfig) -> Option<Decisi
                         match first_unique {
                             Some(k1) if k1 != ku => {
                                 result = Some(Decision::NotUnique(
-                                    NotUniqueReason::MultipleSolutions(k1, ku),
+                                    NotUniqueReason::MultipleSolutions(k1, ku, false),
                                 ));
                                 break;
                             }
@@ -2896,11 +3005,11 @@ mod tests {
         let f1 = Formula::eq(Term::add(Term::var(0), Term::var(0)), Term::numeral(2));
         assert_eq!(decide(&f1, &cfg), Decision::Unique(BigUint::from(1u32)));
 
-        // x * x = x -> MultipleSolutions(0, 1)
+        // x * x = x -> MultipleSolutions(0, 1, true)
         let f2 = Formula::eq(Term::mul(Term::var(0), Term::var(0)), Term::var(0));
         assert_eq!(
             decide(&f2, &cfg),
-            Decision::NotUnique(NotUniqueReason::MultipleSolutions(0, 1))
+            Decision::NotUnique(NotUniqueReason::MultipleSolutions(0, 1, true))
         );
 
         // x * x = S^4(0) -> Unique(2)
@@ -2921,11 +3030,11 @@ mod tests {
             Decision::NotUnique(NotUniqueReason::Unsatisfiable)
         );
 
-        // x + 0 = x -> InfinitelyMany
+        // x + 0 = x -> InfinitelyMany(Eliminated)
         let f6 = Formula::eq(Term::add(Term::var(0), Term::zero()), Term::var(0));
         assert_eq!(
             decide(&f6, &cfg),
-            Decision::NotUnique(NotUniqueReason::InfinitelyMany)
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
         );
     }
 
@@ -2940,15 +3049,15 @@ mod tests {
         ));
         assert_eq!(decide(&f1, &cfg), Decision::Unique(BigUint::from(4u32)));
 
-        // ∃y1. (x = y1 + y1) -> InfinitelyMany (all even numbers)
+        // ∃y1. (x = y1 + y1) -> InfinitelyMany (all even numbers, min = 0)
         let f2 = Formula::exists(Formula::eq(
             Term::var(0),
             Term::add(Term::var(1), Term::var(1)),
         ));
-        assert_eq!(
+        assert!(matches!(
             decide(&f2, &cfg),
-            Decision::NotUnique(NotUniqueReason::InfinitelyMany)
-        );
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(_))
+        ));
 
         // ∃y1. (S(y1) = 0 ∧ x = y1) -> Unsatisfiable
         let f3 = Formula::exists(Formula::and(
@@ -3086,16 +3195,76 @@ mod tests {
                             );
                         }
                     }
-                    Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2)) => {
+                    Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2, exact_min)) => {
                         assert_ne!(k1, k2);
                         let mut env = vec![k1];
                         assert_eq!(eval_formula(&f, &mut env, 16), TriBool::True);
                         env[0] = k2;
                         assert_eq!(eval_formula(&f, &mut env, 16), TriBool::True);
+                        if exact_min {
+                            let m = k1.min(k2);
+                            for smaller in 0..m {
+                                env[0] = smaller;
+                                assert_ne!(
+                                    eval_formula(&f, &mut env, 16),
+                                    TriBool::True,
+                                    "exact_min={} but {} also satisfies {}",
+                                    m,
+                                    smaller,
+                                    f
+                                );
+                            }
+                        }
                     }
                     _ => {}
                 }
             }
         }
+    }
+
+    #[test]
+    fn mayo_evidence_cases() {
+        let cfg = DeciderConfig::default();
+
+        // Cofinite: ¬(x = 0) ∧ ¬(x = 1) -> InfinitelyMany(ExactMin(2))
+        let f_cofinite = Formula::and(
+            Formula::not(Formula::eq(Term::var(0), Term::zero())),
+            Formula::not(Formula::eq(Term::var(0), Term::numeral(1))),
+        );
+        assert_eq!(
+            decide(&f_cofinite, &cfg).mayo_evidence(),
+            MayoEvidence::ExactMin(BigUint::from(2u32))
+        );
+
+        // Existential linear in x: ∃y1. x = y1 + 3 -> UpperBound(3)
+        let f_ge3 = Formula::exists(Formula::eq(
+            Term::var(0),
+            Term::add(Term::var(1), Term::numeral(3)),
+        ));
+        assert_eq!(
+            decide(&f_ge3, &cfg).mayo_evidence(),
+            MayoEvidence::UpperBound(BigUint::from(3u32))
+        );
+
+        // Tautology: x = x -> Eliminated
+        let f_taut = Formula::eq(Term::var(0), Term::var(0));
+        assert_eq!(
+            decide(&f_taut, &cfg).mayo_evidence(),
+            MayoEvidence::Eliminated
+        );
+
+        // Exact finite multiple solutions: x * x = x -> ExactMin(0)
+        let f_mult = Formula::eq(Term::mul(Term::var(0), Term::var(0)), Term::var(0));
+        assert_eq!(
+            decide(&f_mult, &cfg).mayo_evidence(),
+            MayoEvidence::ExactMin(BigUint::from(0u32))
+        );
+
+        // Unsatisfiable: S(x) = 0 -> Eliminated
+        let f_unsat = Formula::eq(Term::succ(Term::var(0)), Term::zero());
+        assert_eq!(
+            decide(&f_unsat, &cfg).mayo_evidence(),
+            MayoEvidence::Eliminated
+        );
     }
 }

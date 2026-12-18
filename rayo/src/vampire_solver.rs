@@ -297,7 +297,7 @@ pub fn decide_with_vampire(
         let q2 = run_vampire_unsat(vampire_path, timeout_ms, &not_unique_script);
         if let SingleRunOutcome::Unsat(strategy) = q2 {
             record_solved(formula, "NotUnique", &strategy, formula_start.elapsed());
-            return Decision::NotUnique(NotUniqueReason::SmtNotUnique);
+            return Decision::NotUnique(NotUniqueReason::SmtNotUnique(Some(k.clone())));
         }
 
         record_unresolved(&q1, &q2);
@@ -330,7 +330,7 @@ pub fn decide_with_vampire(
     let q2 = run_vampire_unsat(vampire_path, timeout_ms, &not_unique_script);
     if let SingleRunOutcome::Unsat(strategy) = q2 {
         record_solved(formula, "NotUnique", &strategy, formula_start.elapsed());
-        return Decision::NotUnique(NotUniqueReason::SmtNotUnique);
+        return Decision::NotUnique(NotUniqueReason::SmtNotUnique(None));
     }
 
     record_unresolved(&q1, &q2);
@@ -382,7 +382,7 @@ mod tests {
         ));
         assert_eq!(
             decide_with_vampire(&f_even, None, "vampire", 2000),
-            Decision::NotUnique(NotUniqueReason::SmtNotUnique)
+            Decision::NotUnique(NotUniqueReason::SmtNotUnique(None))
         );
     }
 }

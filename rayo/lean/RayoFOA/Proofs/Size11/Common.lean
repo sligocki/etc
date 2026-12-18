@@ -7,25 +7,7 @@ import RayoFOA.Deciders.Standard
 namespace RayoFOA
 
 def ds11 : List Decider :=
-  [ freeVarDecider
-  , evalDecider 2 3
-  , polyQFDecider
-  , pnfDecider
-  , univInstDecider
-  , conjDecider 9
-  , diophDecider 9
-  , unitSuccDecider
-  , higherDecider
-  , higherExtDecider
-  , polyPosDecider
-  , notExAddBoundDecider 9
-  , bivModDecider
-  , forallExUnsatDecider
-  , forallExBoundDecider 9
-  , exBivBoundDecider 9
-  , evalDecider 10 9
-  , evalExactDecider 3 12 9
-  ]
+  standardDecidersV2 10 9
 
 def holdouts11 (l : List (Formula 0)) : List (Formula 0) :=
   holdoutsPipelineSafe ds11 .both 9 l

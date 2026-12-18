@@ -98,13 +98,10 @@ theorem rayoAndMayoFOA_11 : IsRayoFOA 11 9 ∧ IsMayoFOA 11 9 := by
   · intro φ hho
     rcases mem_of_mem_holdouts11_slices6 (enumPrunedFormulas 0 11) 3800 len_enum11_le φ hho with
       hc1 | hc2 | hc3 | hc4 | hc5 | hc6
-    · -- Chunk 1 (5 holdouts)
+    · -- Chunk 1 (2 holdouts)
       rw [size11_chunk1_eq] at hc1
       simp only [size11_chunk1_holdouts, List.mem_cons, List.not_mem_nil, or_false] at hc1
-      rcases hc1 with rfl | rfl | rfl | rfl | rfl
-      · refine both_unsat11 (fun m hm => hm ⟨m + 2, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩)
-      · refine both_unsat11 (fun m hm => hm ⟨3, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩)
-      · refine both_unsat11 (fun m hm => hm ⟨m * m, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩)
+      rcases hc1 with rfl | rfl
       · refine both_unsat11 (fun m hm => ?_)
         rcases even_sq_sub m with ⟨q, hq⟩
         exact hm ⟨q, by simp only [Formula.eval, Term.eval, extendEnv]; omega⟩
@@ -189,28 +186,11 @@ theorem rayoAndMayoFOA_11 : IsRayoFOA 11 9 ∧ IsMayoFOA 11 9 := by
         simp only [Formula.eval, Term.eval, extendEnv]
         rw [Nat.mul_add, Nat.mul_one]
     · rw [size11_chunk3_eq] at hc3; cases hc3
-    · -- Chunk 4 (20 holdouts)
+    · -- Chunk 4 (9 holdouts)
       rw [size11_chunk4_eq] at hc4
       simp only [size11_chunk4_holdouts, List.mem_cons, List.not_mem_nil, or_false] at hc4
-      rcases hc4 with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 + m + 1, by simp [Formula.eval, Term.eval, extendEnv]⟩)
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 * m + 1, by simp [Formula.eval, Term.eval, extendEnv]⟩)
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 * (m + 1), by simp [Formula.eval, Term.eval, extendEnv]⟩)
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨m * (y1 + 1), by simp [Formula.eval, Term.eval, extendEnv]⟩)
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨(y1 + 1) * (m + 1) - 1, ?_⟩)
-        simp only [Formula.eval, Term.eval, extendEnv]
-        have : 1 ≤ (y1 + 1) * (m + 1) := Nat.mul_pos (by omega) (by omega); omega
+      rcases hc4 with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
       · refine both_sat11 (w := 0) (by omega) ⟨4, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2⟩
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨m + 1, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩)
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 * m, ?_⟩)
-        simp only [Formula.eval, Term.eval, extendEnv]; rw [Nat.mul_add, Nat.mul_one]
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨m + 1, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩)
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 + 1, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩)
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨m * y1, ?_⟩)
-        simp only [Formula.eval, Term.eval, extendEnv]; rw [Nat.mul_add, Nat.mul_one]
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 + 1, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩)
       · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
         have h0 : y1 = m + (0 + 0) := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
         have h1 : y1 = m + (1 + 1) := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩

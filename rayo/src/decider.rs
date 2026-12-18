@@ -1962,11 +1962,18 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
             Some(false)
         };
 
+        let find_all = abs_r0 <= 1_000_000;
+        if !find_all {
+            // Check y = 0 first so x = 0 (if valid) is immediately captured.
+            let _ = test_divisor(a0);
+        }
+
         let mut d: u128 = 1;
         while d.saturating_mul(d) <= abs_r0 {
             if abs_r0 % d == 0 {
                 let d_i = i128::try_from(d).ok()?;
-                if test_divisor(d_i)? || test_divisor(d_i.checked_neg()?)? {
+                let hit1 = test_divisor(d_i)? || test_divisor(d_i.checked_neg()?)?;
+                if !find_all && hit1 {
                     let mut it = sols.iter();
                     let k1 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                     let k2 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
@@ -1977,7 +1984,8 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
                 let q_div = abs_r0 / d;
                 if q_div != d {
                     let q_i = i128::try_from(q_div).ok()?;
-                    if test_divisor(q_i)? || test_divisor(q_i.checked_neg()?)? {
+                    let hit2 = test_divisor(q_i)? || test_divisor(q_i.checked_neg()?)?;
+                    if !find_all && hit2 {
                         let mut it = sols.iter();
                         let k1 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
                         let k2 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
@@ -1993,7 +2001,12 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
         return Some(match sols.len() {
             0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
             1 => Decision::Unique(sols.into_iter().next().unwrap()),
-            _ => unreachable!(),
+            _ => {
+                let mut it = sols.iter();
+                let k1 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
+                let k2 = it.next().unwrap().try_into().unwrap_or(u128::MAX);
+                Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2, find_all))
+            }
         });
     }
 

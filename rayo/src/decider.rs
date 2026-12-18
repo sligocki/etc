@@ -1703,7 +1703,87 @@ fn solve_const_denom(num: &Poly, denom: i128, excluded_a: Option<&Poly>) -> Opti
                     }
                 }
                 if let Some(r) = found_residue {
-                    // Find a concrete non-negative witness x = num(y) / denom for Mayo upper bound.
+                    // Compute monotonicity threshold `y_mono` via Cauchy's bound on `num'(y)`:
+                    // for all `y >= y_mono`, `num(y) / denom` is strictly increasing.
+                    let sign_d: i128 = if denom > 0 { 1 } else { -1 };
+                    let all_nonneg_deriv = (1..=deg).all(|i| {
+                        num.coeffs[i].checked_mul(sign_d).map_or(false, |v| v >= 0)
+                    });
+                    let y_mono: Option<u128> = if all_nonneg_deriv {
+                        Some(0)
+                    } else {
+                        let lead_deriv = (deg as u128).checked_mul(lc.unsigned_abs());
+                        let max_other_deriv = (1..deg)
+                            .filter_map(|i| (i as u128).checked_mul(num.coeffs[i].unsigned_abs()))
+                            .max()
+                            .unwrap_or(0);
+                        lead_deriv
+                            .map(|ld| 1u128.saturating_add(max_other_deriv / ld))
+                            .filter(|&b| b <= 100_000)
+                    };
+
+                    if let Some(ym) = y_mono {
+                        // Exact minimum: scan 0..=ym, then find the first valid y > ym.
+                        let mut best_x: Option<u128> = None;
+                        let mut exact_ok = true;
+                        for y in 0..=ym {
+                            if let Some(a_poly) = excluded_a {
+                                if a_poly.eval(y) == Some(0) {
+                                    continue;
+                                }
+                            }
+                            if let Some(val) = num.eval(y) {
+                                if val % denom == 0 {
+                                    let x = val / denom;
+                                    if x >= 0 {
+                                        let xu = x as u128;
+                                        best_x = Some(best_x.map_or(xu, |b| b.min(xu)));
+                                    }
+                                }
+                            } else {
+                                exact_ok = false;
+                                break;
+                            }
+                        }
+                        if exact_ok && best_x == Some(0) {
+                            return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                                MayoEvidence::ExactMin(BigUint::zero()),
+                            )));
+                        }
+                        if exact_ok {
+                            // Scan y > ym until the first valid non-negative x; since
+                            // num(y) / denom is strictly increasing for y >= ym, no larger y
+                            // can produce a smaller x.
+                            let scan_end = ym.saturating_add(100_000);
+                            let mut found_after: Option<u128> = None;
+                            for y in (ym + 1)..=scan_end {
+                                if let Some(a_poly) = excluded_a {
+                                    if a_poly.eval(y) == Some(0) {
+                                        continue;
+                                    }
+                                }
+                                if let Some(val) = num.eval(y) {
+                                    if val % denom == 0 {
+                                        let x = val / denom;
+                                        if x >= 0 {
+                                            found_after = Some(x as u128);
+                                            break;
+                                        }
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            if let Some(after_x) = found_after {
+                                let exact_min = best_x.map_or(after_x, |b| b.min(after_x));
+                                return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                                    MayoEvidence::ExactMin(BigUint::from(exact_min)),
+                                )));
+                            }
+                        }
+                    }
+
+                    // Fallback: find any concrete non-negative witness x = num(y) / denom.
                     let mut witness: Option<u128> = None;
                     for m in 0u128..10_000 {
                         let Some(y) = m.checked_mul(abs_d).and_then(|v| v.checked_add(r)) else {
@@ -3236,14 +3316,26 @@ mod tests {
             MayoEvidence::ExactMin(BigUint::from(2u32))
         );
 
-        // Existential linear in x: ∃y1. x = y1 + 3 -> UpperBound(3)
+        // Existential linear in x: ∃y1. x = y1 + 3 -> ExactMin(3)
         let f_ge3 = Formula::exists(Formula::eq(
             Term::var(0),
             Term::add(Term::var(1), Term::numeral(3)),
         ));
         assert_eq!(
             decide(&f_ge3, &cfg).mayo_evidence(),
-            MayoEvidence::UpperBound(BigUint::from(3u32))
+            MayoEvidence::ExactMin(BigUint::from(3u32))
+        );
+
+        // Existential linear in x: ∃y1. SSx = y1 * y1 * y1 * y1 -> ExactMin(14)
+        let y = Term::var(1);
+        let y4 = Term::mul(y.clone(), Term::mul(y.clone(), Term::mul(y.clone(), y)));
+        let f_y4_minus_2 = Formula::exists(Formula::eq(
+            Term::succ(Term::succ(Term::var(0))),
+            y4,
+        ));
+        assert_eq!(
+            decide(&f_y4_minus_2, &cfg).mayo_evidence(),
+            MayoEvidence::ExactMin(BigUint::from(14u32))
         );
 
         // Tautology: x = x -> Eliminated

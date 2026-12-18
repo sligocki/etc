@@ -1507,9 +1507,9 @@ def decideExBivBound (k : Nat) : Formula 0 → Bool
   | .ex (.and _ (.eq c d)) => eqBivUnsatAbove k c d
   | _ => false
 
-theorem decideExBivBound_sound (k : Nat) (φ : Formula 0) (h : decideExBivBound k φ = true) :
-    ∀ m : Nat, UniqueSol φ m → m ≤ k := by
-  intro m ⟨hsat, _⟩
+theorem decideExBivBound_allLe (k : Nat) (φ : Formula 0) (h : decideExBivBound k φ = true) :
+    ∀ m : Nat, Sat φ m → m ≤ k := by
+  intro m hsat
   by_cases hle : m ≤ k
   · exact hle
   · exfalso
@@ -1677,7 +1677,7 @@ private def addEqSatAbove (k : Nat) (lhs rhs : Term 1) : Bool :=
     (v == .var 0 && addEqSatPair k u rhs)
   | _ => false
 
-private theorem addEqSatAbove_sound (k : Nat) (lhs rhs : Term 1) (h : addEqSatAbove k lhs rhs = true)
+theorem addEqSatAbove_sound (k : Nat) (lhs rhs : Term 1) (h : addEqSatAbove k lhs rhs = true)
     (m : Nat) (hm : k < m) :
     ∃ y : Nat, lhs.eval (extendEnv y (fun _ => m)) = rhs.eval (extendEnv y (fun _ => m)) := by
   cases lhs with

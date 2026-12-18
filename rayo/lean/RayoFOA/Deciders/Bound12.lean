@@ -62,9 +62,9 @@ def decideForallExBound (k : Nat) : Formula 0 → Bool
     eqBivUnsatAbove k (a.substY1 2) (b.substY1 2)
   | _ => false
 
-theorem decideForallExBound_sound (k : Nat) (φ : Formula 0) (h : decideForallExBound k φ = true) :
-    ∀ m : Nat, UniqueSol φ m → m ≤ k := by
-  intro m ⟨hsat, _⟩
+theorem decideForallExBound_allLe (k : Nat) (φ : Formula 0) (h : decideForallExBound k φ = true) :
+    ∀ m : Nat, Sat φ m → m ≤ k := by
+  intro m hsat
   by_cases hle : m ≤ k
   · exact hle
   · exfalso
@@ -1271,7 +1271,7 @@ theorem decideBound12_sound (k : Nat) (φ : Formula 0) (h : decideBound12 k φ =
   · intro m hm; exact absurd hm.1 (decideExNotExDiv_sound φ h6 m)
   · exact decideExForallEqBound_sound k φ h7
   · exact decideExNotExExDom_sound k φ h8
-  · exact decideForallExBound_sound k φ h9
+  · exact fun m hm => decideForallExBound_allLe k φ h9 m hm.1
   · exact decideForallExDom2_sound k φ h10
   · exact decideNotExExDom2_sound k φ h11
   · exact decideNotExExGrid_sound k φ h12

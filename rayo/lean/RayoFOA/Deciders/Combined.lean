@@ -62,7 +62,7 @@ theorem decideBound_sound (k : Nat) (φ : Formula 0) (h : decideBound k φ = tru
   · exact decideForallExDom_sound k φ h10
   · intro m hm; exact absurd hm (decideExNotExIdent_sound φ h11 m)
   · intro m hm; exact absurd hm (decidePolyPos_sound φ h12 m)
-  · exact decideExBivBound_sound k φ h13
+  · exact fun m hm => decideExBivBound_allLe k φ h13 m hm.1
   · exact decideNotExAddBound_sound k φ h14
   · intro m hm; exact absurd hm.1 (decideUnivInst_sound φ h15 m)
   · intro m hm; exact absurd hm.1 (decideUnivInst2_sound φ h16 m)

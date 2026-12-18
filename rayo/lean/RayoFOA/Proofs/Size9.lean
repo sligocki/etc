@@ -4,7 +4,7 @@ import RayoFOA.Proofs.Small
 /-!
 # Proof that `Rayo_FOA(9) = 6` and `Mayo_FOA(9) = 6`
 
-Uses `isRayoAndMayoFOA_same` with `standardDeciders 10 6` (8 trivial unsat holdouts).
+Uses `isRayoAndMayoFOA_same` with `standardDecidersV1 10 6` (8 trivial unsat holdouts).
 -/
 
 namespace RayoFOA
@@ -23,7 +23,7 @@ private def size9_holdouts : List (Formula 0) :=
   ]
 
 private theorem holdouts_9_eq :
-    holdoutsPipelineSafe (standardDeciders 10 6) .both 6 (enumPrunedFormulas 0 9) =
+    holdoutsPipelineSafe (standardDecidersV1 10 6) .both 6 (enumPrunedFormulas 0 9) =
       size9_holdouts := by decide
 
 private theorem no_succ_eq_mul_sq (a b : Nat) (h : a + 1 = a * (b * b)) : False := by
@@ -47,7 +47,7 @@ private theorem unsat_bounds {φ : Formula 0} (h : ∀ m, ¬ Sat φ m) :
   ⟨fun m hm => False.elim (h m hm.1), fun m hm => False.elim (h m hm.1)⟩
 
 theorem rayoAndMayoFOA_9 : IsRayoFOA 9 6 ∧ IsMayoFOA 9 6 := by
-  refine isRayoAndMayoFOA_same (standardDeciders 10 6) 9 6 (numeralFormula 6)
+  refine isRayoAndMayoFOA_same (standardDecidersV1 10 6) 9 6 (numeralFormula 6)
     (numeralFormula_size 6) (numeralFormula_uniqueSol 6) ?_ ?_ ?_
   · intro s hs φ hsz m hm
     have := φ.size_ge_three

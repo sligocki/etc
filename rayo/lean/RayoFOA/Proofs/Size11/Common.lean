@@ -1,5 +1,4 @@
 import RayoFOA.Deciders.Standard
-import RayoFOA.Deciders.Extended
 
 /-!
 # Shared Configuration & Slicing Helpers for `Size11`
@@ -19,8 +18,12 @@ def ds11 : List Decider :=
   , higherDecider
   , higherExtDecider
   , polyPosDecider
-  ] ++ extendedDeciders 9 ++
-  [ evalDecider 10 9
+  , notExAddBoundDecider 9
+  , bivModDecider
+  , forallExUnsatDecider
+  , forallExBoundDecider 9
+  , exBivBoundDecider 9
+  , evalDecider 10 9
   , evalExactDecider 3 12 9
   ]
 

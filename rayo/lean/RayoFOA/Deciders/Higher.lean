@@ -881,4 +881,46 @@ theorem verdictHigherExt_sound (φ : Formula 0) : (verdictHigherExt φ).Holds φ
 
 def higherExtDecider : Decider := ⟨verdictHigherExt, verdictHigherExt_sound⟩
 
+/-- `decideForallExUnsat` as a `Verdict` decider (`.unsat`). -/
+def verdictForallExUnsat (φ : Formula 0) : Verdict :=
+  if decideForallExUnsat φ then .unsat else .unknown
+
+theorem verdictForallExUnsat_sound (φ : Formula 0) : (verdictForallExUnsat φ).Holds φ := by
+  unfold verdictForallExUnsat
+  split
+  · rename_i h; exact decideForallExUnsat_sound φ h
+  · trivial
+
+def forallExUnsatDecider : Decider := ⟨verdictForallExUnsat, verdictForallExUnsat_sound⟩
+
+/-- `decideForallExBound k` as a `Verdict` decider (`.allLe k`). -/
+def verdictForallExBound (k : Nat) (φ : Formula 0) : Verdict :=
+  if decideForallExBound k φ then .allLe k else .unknown
+
+theorem verdictForallExBound_sound (k : Nat) (φ : Formula 0) :
+    (verdictForallExBound k φ).Holds φ := by
+  unfold verdictForallExBound
+  split
+  · rename_i h; exact decideForallExBound_allLe k φ h
+  · trivial
+
+def forallExBoundDecider (k : Nat) : Decider :=
+  ⟨verdictForallExBound k, verdictForallExBound_sound k⟩
+
+/-- `decideExNotEx2` and `decideExNotExDiv` as a `Verdict` decider (`.unsat`). -/
+def verdictExNotEx (φ : Formula 0) : Verdict :=
+  if decideExNotEx2 φ || decideExNotExDiv φ then .unsat else .unknown
+
+theorem verdictExNotEx_sound (φ : Formula 0) : (verdictExNotEx φ).Holds φ := by
+  unfold verdictExNotEx
+  split
+  · rename_i h
+    simp only [Bool.or_eq_true] at h
+    rcases h with h1 | h2
+    · exact decideExNotEx2_sound φ h1
+    · exact decideExNotExDiv_sound φ h2
+  · trivial
+
+def exNotExDecider : Decider := ⟨verdictExNotEx, verdictExNotEx_sound⟩
+
 end RayoFOA

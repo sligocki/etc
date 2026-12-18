@@ -8,24 +8,26 @@ import RayoFOA.Deciders.UnivInst
 import RayoFOA.Deciders.PolyPos
 import RayoFOA.Deciders.Conj
 import RayoFOA.Deciders.Diophantine
+import RayoFOA.Deciders.MultiVarMod
 import RayoFOA.Deciders.Higher
 
 /-!
-# Standard `Decider` Pipeline Presets
+# Versioned Standard `Decider` Pipelines
 
-Bundles the modular `Verdict`-producing deciders into `standardDeciders`.
-To extend the pipeline for future sizes (e.g. `Size13+`) without invalidating
-existing proof `.olean`s, append new `Decider` values locally in the new proof
-file (`standardDeciders exBound k ++ [myNewDecider]`) and fold them in here when ready.
+Bundles the modular `Verdict`-producing deciders into versioned standard
+pipelines (`standardDecidersV1`, `standardDecidersV2`, ...), with
+`standardDeciders` aliased to the latest version.
 
--- TODO(follow-up): Add `Deciders/MultiVarMod.lean` implementing Rust Stage 5.5a
--- multi-variable modular obstruction (`has_sol_mod_fixed_x` for `∃y1..yk. a = b`).
+Proofs can pin a specific version (e.g. `standardDecidersV1`) so adding new
+deciders in `V2+` never breaks or invalidates existing proof `.olean`s, and
+older proofs can be upgraded to newer versions whenever desired to shrink
+their manual holdout lists.
 -/
 
 namespace RayoFOA
 
-/-- Fast, general-purpose `Verdict` decider list for both `Rayo_FOA` and `Mayo_FOA`. -/
-def standardDeciders (exBound k : Nat) : List Decider :=
+/-- V1 standard pipeline (used by `Small`, `Size9`, `Size10`). -/
+def standardDecidersV1 (exBound k : Nat) : List Decider :=
   [ freeVarDecider
   , evalDecider exBound k
   , polyQFDecider
@@ -39,5 +41,36 @@ def standardDeciders (exBound k : Nat) : List Decider :=
   , polyPosDecider
   , evalExactDecider 3 12 k
   ]
+
+/-- V2 standard pipeline: adds multi-variable modular obstruction (`MultiVarMod`),
+    bivariate bounds (`bivMod`, `notExAddBound`, `exBivBound`), and higher-quantifier
+    refutation (`forallExUnsat`, `forallExBound`, `exNotEx`), with cheap deciders
+    ordered before `evalExactDecider` for lower memory and faster kernel `decide`. -/
+def standardDecidersV2 (exBound k : Nat) : List Decider :=
+  [ freeVarDecider
+  , evalDecider 2 3
+  , polyQFDecider
+  , pnfDecider
+  , univInstDecider
+  , conjDecider k
+  , diophDecider k
+  , unitSuccDecider
+  , bivModDecider
+  , multiVarModDecider
+  , notExAddBoundDecider k
+  , exBivBoundDecider k
+  , higherDecider
+  , higherExtDecider
+  , forallExUnsatDecider
+  , forallExBoundDecider k
+  , exNotExDecider
+  , polyPosDecider
+  , evalDecider exBound k
+  , evalExactDecider 3 12 k
+  ]
+
+/-- Alias to the latest standard pipeline version. -/
+abbrev standardDeciders (exBound k : Nat) : List Decider :=
+  standardDecidersV2 exBound k
 
 end RayoFOA

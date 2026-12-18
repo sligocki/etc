@@ -1,6 +1,6 @@
 import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.Combined
-import RayoFOA.Proofs.Size11Chunk1
+import RayoFOA.Proofs.Size11.Chunk1
 
 /-!
 # Size 11 — Chunk 4 (`∃y1. a = b`, `sa = 3` and `sa = 4`)

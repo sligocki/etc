@@ -1,6 +1,7 @@
 import RayoFOA.Defs
 import RayoFOA.Deciders.Eval
 import RayoFOA.Deciders.PolyQF
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Decider 2+ (Exact 1-Quantifier Evaluation): `EvalExact`
@@ -356,5 +357,66 @@ theorem decideMultipleExact_sound (exBound exactLim lim : Nat) (φ : Formula 0)
     have h1 := huniq p.1 ha
     have h2 := huniq p.2 hb
     exact hne (h1.trans h2.symm)
+
+/-- Find the smallest witness `w ≤ k` where `evalExact exBound exactLim (fun _ => w) φ = .ttrue`. -/
+def findFirstWitnessExact (exBound exactLim : Nat) (φ : Formula 0) : Nat → Option Nat
+  | 0     => if evalExact exBound exactLim (fun _ => 0) φ == .ttrue then some 0 else none
+  | k + 1 =>
+    match findFirstWitnessExact exBound exactLim φ k with
+    | some w => some w
+    | none   =>
+      if evalExact exBound exactLim (fun _ => k + 1) φ == .ttrue then some (k + 1) else none
+
+theorem findFirstWitnessExact_sound (exBound exactLim : Nat) (φ : Formula 0) :
+    ∀ k w, findFirstWitnessExact exBound exactLim φ k = some w → w ≤ k ∧ Sat φ w
+  | 0, w, h => by
+    simp only [findFirstWitnessExact] at h
+    split at h
+    · rename_i ht; simp only [Option.some.injEq] at h; subst h
+      exact ⟨Nat.le_refl 0, evalExact_ttrue (beq_iff_eq.mp ht)⟩
+    · simp at h
+  | k + 1, w, h => by
+    simp only [findFirstWitnessExact] at h
+    cases hprev : findFirstWitnessExact exBound exactLim φ k with
+    | some w' =>
+      rw [hprev] at h; simp only [Option.some.injEq] at h; subst h
+      obtain ⟨hle, hsat⟩ := findFirstWitnessExact_sound exBound exactLim φ k w' hprev
+      exact ⟨Nat.le_succ_of_le hle, hsat⟩
+    | none =>
+      rw [hprev] at h
+      simp only [] at h
+      split at h
+      · rename_i ht; simp only [Option.some.injEq] at h; subst h
+        exact ⟨Nat.le_refl _, evalExact_ttrue (beq_iff_eq.mp ht)⟩
+      · simp at h
+
+/-- Verdict decider: exact witness search in `0..=k`, with fallback to `k+1, k+2` multi-witness. -/
+def verdictEvalExact (exBound exactLim k : Nat) (φ : Formula 0) : Verdict :=
+  match findFirstWitnessExact exBound exactLim φ k with
+  | some w => .witness w
+  | none   =>
+    if evalExact exBound exactLim (fun _ => k + 1) φ == .ttrue &&
+       evalExact exBound exactLim (fun _ => k + 2) φ == .ttrue then
+      .notUnique (some (k + 1))
+    else .unknown
+
+theorem verdictEvalExact_sound (exBound exactLim k : Nat) (φ : Formula 0) :
+    (verdictEvalExact exBound exactLim k φ).Holds φ := by
+  unfold verdictEvalExact
+  cases hf : findFirstWitnessExact exBound exactLim φ k with
+  | some w => exact (findFirstWitnessExact_sound exBound exactLim φ k w hf).2
+  | none =>
+    simp only []
+    split
+    · rename_i hboth
+      simp only [Bool.and_eq_true, beq_iff_eq] at hboth
+      have h1 := evalExact_ttrue hboth.1
+      have h2 := evalExact_ttrue hboth.2
+      have h := Verdict.holdsP_notUnique_of_two (P := Sat φ) (a := k + 1) (b := k + 2) (by omega) h1 h2
+      simpa [Verdict.Holds, Nat.min_eq_left (by omega : k + 1 ≤ k + 2)] using h
+    · trivial
+
+def evalExactDecider (exBound exactLim k : Nat) : Decider :=
+  ⟨verdictEvalExact exBound exactLim k, verdictEvalExact_sound exBound exactLim k⟩
 
 end RayoFOA

@@ -1,4 +1,5 @@
 import RayoFOA.Defs
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Decider 1: Free Variable Absence (`FreeVar`)
@@ -94,5 +95,22 @@ theorem decideNoFreeVar_sound (φ : Formula 0) (h : decideNoFreeVar φ = true) :
   have hm1 : Sat φ (m + 1) := hiff.mp hm
   have heq : m + 1 = m := huniq (m + 1) hm1
   omega
+
+/-- Verdict decider: if `φ` does not use `x`, it is constant in `x` (`constSat`). -/
+def verdictNoFreeVar (φ : Formula 0) : Verdict :=
+  if !φ.usesFreeVar then .constSat else .unknown
+
+theorem verdictNoFreeVar_sound (φ : Formula 0) : (verdictNoFreeVar φ).Holds φ := by
+  unfold verdictNoFreeVar
+  cases hf : φ.usesFreeVar with
+  | true => simp [Verdict.Holds, Verdict.HoldsP]
+  | false =>
+    simp only [Bool.not_false, ↓reduceIte, Verdict.Holds, Verdict.HoldsP]
+    intro m
+    have hagree : AgreeBound (fun _ : Fin 1 => m) (fun _ : Fin 1 => 0) := by
+      intro i hi; exfalso; omega
+    exact Formula.eval_iff_of_not_usesFreeVar φ hagree hf
+
+def freeVarDecider : Decider := ⟨verdictNoFreeVar, verdictNoFreeVar_sound⟩
 
 end RayoFOA

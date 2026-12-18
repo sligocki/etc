@@ -1,5 +1,6 @@
 import RayoFOA.Defs
 import RayoFOA.Deciders.Bound12
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Prenex Normal Form (PNF) & Unified Quantifier Decider
@@ -128,14 +129,12 @@ private theorem pnfInsertEnv_succ {d : Nat} (k : Nat) (hk : k ≤ d + 1) (v w : 
       simp [h1, h1', hlt1, hlt2]
     · have h1' : ¬ (n + 1 < k + 1) := by omega
       by_cases h2 : n = k
-      · have h2' : n + 1 = k + 1 := by omega
-        simp [h1, h1', h2, h2']
-      · have h2' : ¬ (n + 1 = k + 1) := by omega
-        cases n with
+      · simp [h2]
+      · cases n with
         | zero => omega
-        | succ n' => simp [h1, h1', h2, h2']
+        | succ n' => simp [h1, h1', h2]
 
-theorem Term.eval_liftAt {d : Nat} (k : Nat) (hk : k ≤ d + 1) (t : Term d) (v : Nat) (env : Fin (d + 1) → Nat) :
+theorem Term.eval_liftAt {d : Nat} (k : Nat) (_hk : k ≤ d + 1) (t : Term d) (v : Nat) (env : Fin (d + 1) → Nat) :
     (t.liftAt k).eval (pnfInsertEnv k v env) = t.eval env := by
   induction t with
   | zero => rfl
@@ -292,7 +291,7 @@ theorem Term.eval_substAt {d : Nat} (k : Nat) (r : Term d) (t : Term (d + 1)) (e
       · rename_i h'; simp [Term.eval, pnfInsertEnv, h, h']
     · rename_i h
       split
-      · rename_i h2; simp [Term.eval, pnfInsertEnv, h, h2]
+      · rename_i h2; simp [Term.eval, pnfInsertEnv, h2]
       · rename_i h2; simp [Term.eval, pnfInsertEnv, h, h2]
   | succ s ih => simp [Term.substAt, Term.eval, ih]
   | add a b iha ihb => simp [Term.substAt, Term.eval, iha, ihb]
@@ -1134,5 +1133,50 @@ def decidePNF (k : Nat) (φ : Formula 0) : Bool := decideEPNF k φ
 theorem decidePNF_sound (k : Nat) (φ : Formula 0) (h : decidePNF k φ = true) :
     ∀ m : Nat, UniqueSol φ m → m ≤ k :=
   decideEPNF_sound k φ h
+
+/-- Verdict decider on `PNF 0`: structural `isAlwaysFalse`, `isAlwaysTrue`, and small-`x` witnesses. -/
+def verdictPNF (φ : Formula 0) : Verdict :=
+  let p := φ.toPNF
+  if p.isAlwaysFalse then .unsat
+  else if p.isAlwaysTrue then .constSat
+  else if (p.substX 0).isAlwaysTrue then .witness 0
+  else if (p.substX 1).isAlwaysTrue then .witness 1
+  else if (p.substX 2).isAlwaysTrue then .witness 2
+  else if (p.substX 3).isAlwaysTrue then .witness 3
+  else if (p.substX 4).isAlwaysTrue then .witness 4
+  else if (p.substX 5).isAlwaysTrue then .witness 5
+  else .unknown
+
+theorem verdictPNF_sound (φ : Formula 0) : (verdictPNF φ).Holds φ := by
+  have satAt : ∀ w : Nat, (φ.toPNF.substX w).isAlwaysTrue = true → Sat φ w := fun w ht =>
+    (φ.eval_toPNF (fun _ => w)).mp
+      ((PNF.eval_substX w φ.toPNF (fun _ => w) rfl).mp (PNF.eval_of_isAlwaysTrue _ ht (fun _ => w)))
+  unfold verdictPNF
+  dsimp only
+  split
+  · rename_i hf
+    intro m hm
+    exact PNF.not_eval_of_isAlwaysFalse φ.toPNF hf (fun _ => m) ((φ.eval_toPNF (fun _ => m)).mpr hm)
+  split
+  · rename_i ht
+    intro m
+    have hm : Sat φ m := (φ.eval_toPNF (fun _ => m)).mp (PNF.eval_of_isAlwaysTrue _ ht (fun _ => m))
+    have h0 : Sat φ 0 := (φ.eval_toPNF (fun _ => 0)).mp (PNF.eval_of_isAlwaysTrue _ ht (fun _ => 0))
+    exact ⟨fun _ => h0, fun _ => hm⟩
+  split
+  · rename_i h; exact satAt 0 h
+  split
+  · rename_i h; exact satAt 1 h
+  split
+  · rename_i h; exact satAt 2 h
+  split
+  · rename_i h; exact satAt 3 h
+  split
+  · rename_i h; exact satAt 4 h
+  split
+  · rename_i h; exact satAt 5 h
+  trivial
+
+def pnfDecider : Decider := ⟨verdictPNF, verdictPNF_sound⟩
 
 end RayoFOA

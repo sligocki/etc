@@ -1,4 +1,4 @@
-import RayoFOA.PrunedEnum2Sound
+import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.Bound12
 import RayoFOA.Deciders.PNF
 import RayoFOA.Deciders.Diophantine

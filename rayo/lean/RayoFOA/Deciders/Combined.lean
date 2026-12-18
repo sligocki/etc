@@ -109,37 +109,6 @@ theorem isRayoFOA_of_no_holdouts (n k : Nat) (champ : Formula 0) (cover : List (
     IsRayoFOA n k :=
   isRayoFOA_of_cover n k champ cover h_cover h_size h_uniq (by simp [h_empty])
 
-/-- Helper: build the numeral term `S^k(0)` at depth `0`. -/
-def Term.numeral : Nat → Term 0
-  | 0     => .zero
-  | k + 1 => .succ (Term.numeral k)
-
-theorem Term.eval_numeral (k : Nat) (env : Fin 1 → Nat) :
-    (Term.numeral k).eval env = k := by
-  induction k with
-  | zero => rfl
-  | succ n ih => simp [Term.numeral, Term.eval, ih]
-
-theorem Term.size_numeral (k : Nat) : (Term.numeral k).size = k + 1 := by
-  induction k with
-  | zero => rfl
-  | succ n ih => simp [Term.numeral, Term.size, ih]; omega
-
-/-- Standard champion formula `x = S^k(0)` of AST size `k + 3` uniquely defining `k`. -/
-def numeralFormula (k : Nat) : Formula 0 :=
-  .eq (.var ⟨0, by omega⟩) (Term.numeral k)
-
-theorem numeralFormula_size (k : Nat) : (numeralFormula k).size = k + 3 := by
-  simp [numeralFormula, Formula.size, Term.size, Term.size_numeral]
-  omega
-
-theorem numeralFormula_uniqueSol (k : Nat) : UniqueSol (numeralFormula k) k := by
-  constructor
-  · simp [Sat, numeralFormula, Formula.eval, Term.eval, Term.eval_numeral]
-  · intro m hm
-    simp [Sat, numeralFormula, Formula.eval, Term.eval, Term.eval_numeral] at hm
-    exact hm
-
 /-- Incremental step harness: prove `IsRayoFOA n k` using only exact-size pruned
     formulas `enumPrunedExact n`, delegating all smaller sizes `s < n` to `h_smaller`. -/
 theorem isRayoFOA_of_prunedExact (n k : Nat) (champ : Formula 0)
@@ -158,10 +127,6 @@ theorem isRayoFOA_of_prunedExact (n k : Nat) (champ : Formula 0)
       have hmem : ψ ∈ holdoutsOf k (enumPrunedExact n) := by
         simp [holdoutsOf, hψ_mem, hdec]
       exact h_holdouts ψ hmem m hψ_uniq
-
-/-- Slice a list `[start, start + len)` for parallel chunked kernel verification. -/
-def listSlice {α : Type} (l : List α) (start len : Nat) : List α :=
-  (l.drop start).take len
 
 theorem mem_of_mem_holdoutsOf_slices (k : Nat) (l : List (Formula 0)) (c1 c2 c3 c4 : Nat)
     (hcover : l.length ≤ c1 + c2 + c3 + c4) (φ : Formula 0) (hmem : φ ∈ holdoutsOf k l) :

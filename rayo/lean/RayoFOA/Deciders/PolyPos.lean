@@ -1,5 +1,6 @@
 import RayoFOA.Defs
 import RayoFOA.Deciders.PolyQF
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Decider 6: Bivariate Polynomial Positivity & Product-1 Unsat (`PolyPos`)
@@ -1796,5 +1797,20 @@ theorem decideNotExAddBound_sound (k : Nat) (φ : Formula 0) (h : decideNotExAdd
     | .not (.ex (.not _)) | .not (.ex (.and _ _))
     | .not (.ex (.ex (.not _))) | .not (.ex (.ex (.and _ _))) | .not (.ex (.ex (.ex _))) =>
       simp [decideNotExAddBound] at h
+
+/-- Verdict decider: `decidePolyPos` (`notUnique none`). -/
+def verdictPolyPos (φ : Formula 0) : Verdict :=
+  if decidePolyPos φ then .notUnique none else .unknown
+
+theorem verdictPolyPos_sound (φ : Formula 0) : (verdictPolyPos φ).Holds φ := by
+  unfold verdictPolyPos
+  split
+  · rename_i h
+    refine ⟨?_, fun _ h' => by simp at h'⟩
+    rintro ⟨m, hm, huniq⟩
+    exact decidePolyPos_sound φ h m ⟨hm, huniq⟩
+  · trivial
+
+def polyPosDecider : Decider := ⟨verdictPolyPos, verdictPolyPos_sound⟩
 
 end RayoFOA

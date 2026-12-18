@@ -1,6 +1,6 @@
 import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.Combined
-import RayoFOA.Proofs.Size11Chunk1
+import RayoFOA.Proofs.Size11.Chunk1
 
 /-!
 # Size 11 — Chunk 3 (`not_ex_exs`, 30 holdouts)

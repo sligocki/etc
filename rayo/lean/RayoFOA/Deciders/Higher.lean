@@ -293,4 +293,182 @@ theorem decideHigher_sound (k : Nat) (φ : Formula 0) (h : decideHigher k φ = t
     | .all (.all (.qf (.and _ _))) | .all (.all (.qf (.or _ _)))
     | .all (.all (.ex _)) | .all (.all (.all _)) => simp at h
 
+/-- Verdict decider for higher-quantifier formulas operating directly on `PNF 0`. -/
+def verdictHigher (φ : Formula 0) : Verdict :=
+  match φ.toPNF with
+  | .qf _ => .unknown
+  | .ex p =>
+    match p.elimEq with
+    | .all (.qf (.eq a b)) =>
+      if twoPointRefutesEq a b then .allLe 0 else .unknown
+    | .all (.all (.qf (.eq a b))) =>
+      if twoPointRefutesEq a b then .allLe 0 else .unknown
+    | .all (.ex (.qf (.eq a b))) =>
+      if exAllExRefute a b then .unsat else .unknown
+    | .all (.all (.qf (.neq a b))) =>
+      if exAllAllNeqRefute a b then .unsat else .unknown
+    | _ => .unknown
+  | .all p =>
+    match p.neg.elimEq with
+    | .all (.qf (.eq a b)) =>
+      if twoPointRefutesEq a b then .notUnique (some 1) else .unknown
+    | .all (.all (.qf (.eq a b))) =>
+      if twoPointRefutesEq a b then .notUnique (some 1) else .unknown
+    | .all (.ex (.qf (.eq a b))) =>
+      if exAllExRefute a b then .constSat else .unknown
+    | .all (.all (.qf (.neq a b))) =>
+      if exAllAllNeqRefute a b then .constSat else .unknown
+    | _ => .unknown
+
+theorem verdictHigher_sound (φ : Formula 0) : (verdictHigher φ).Holds φ := by
+  unfold verdictHigher
+  cases hpnf : φ.toPNF with
+  | qf _ => simp [Verdict.Holds, Verdict.HoldsP]
+  | ex p =>
+    simp only []
+    have heq : ∀ m, Sat φ m ↔ ∃ v, p.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      exact ⟨fun hm => let ⟨v, hv⟩ := h.mpr hm; ⟨v, (p.eval_elimEq _).mpr hv⟩,
+             fun ⟨v, hv⟩ => h.mp ⟨v, (p.eval_elimEq _).mp hv⟩⟩
+    split
+    · rename_i a b hbody
+      split
+      · rename_i h2p
+        intro m hm
+        cases m with
+        | zero => exact Nat.le_refl 0
+        | succ n =>
+          exfalso
+          rcases (heq (n + 1)).mp hm with ⟨y1, hall⟩
+          rw [hbody] at hall
+          exact twoPointRefutesEq_sound a b h2p (extendEnv y1 (fun _ => n)) (fun y2 => by
+            have hy := hall y2
+            have hsh : extendEnv y2 (envShiftX1 (extendEnv y1 (fun _ : Fin 1 => n))) =
+                extendEnv y2 (extendEnv y1 (fun _ : Fin 1 => n + 1)) := by
+              funext ⟨i, hi⟩
+              match i with
+              | 0 => rfl
+              | 1 => rfl
+              | 2 => rfl
+            rw [hsh]; exact hy)
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i h2p
+        intro m hm
+        cases m with
+        | zero => exact Nat.le_refl 0
+        | succ n =>
+          exfalso
+          rcases (heq (n + 1)).mp hm with ⟨y1, hall⟩
+          rw [hbody] at hall
+          exact twoPointRefutesEq_sound a b h2p (extendEnv 0 (extendEnv y1 (fun _ => n))) (fun y3 => by
+            have hy := hall 0 y3
+            have hsh : extendEnv y3 (envShiftX1 (extendEnv 0 (extendEnv y1 (fun _ : Fin 1 => n)))) =
+                extendEnv y3 (extendEnv 0 (extendEnv y1 (fun _ : Fin 1 => n + 1))) := by
+              funext ⟨i, hi⟩
+              match i with
+              | 0 => rfl
+              | 1 => rfl
+              | 2 => rfl
+              | 3 => rfl
+            rw [hsh]; exact hy)
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i href
+        intro m hm
+        rcases (heq m).mp hm with ⟨y1, hall⟩
+        rw [hbody] at hall
+        exact exAllExRefute_sound a b href m y1 hall
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i href
+        intro m hm
+        rcases (heq m).mp hm with ⟨y1, hall⟩
+        rw [hbody] at hall
+        exact exAllAllNeqRefute_sound a b href m y1 hall
+      · trivial
+    · trivial
+  | all p =>
+    simp only []
+    have heq : ∀ m, Sat φ m ↔ ¬ ∃ v, p.neg.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      constructor
+      · intro hm ⟨v, hv⟩
+        exact (p.eval_neg _).mp ((p.neg.eval_elimEq _).mp hv) (h.mpr hm v)
+      · intro hnot
+        apply h.mp; intro v
+        match Classical.em (p.eval (extendEnv v (fun _ => m))) with
+        | Or.inl hv => exact hv
+        | Or.inr hnv => exact absurd ⟨v, (p.neg.eval_elimEq _).mpr ((p.eval_neg _).mpr hnv)⟩ hnot
+    split
+    · rename_i a b hbody
+      split
+      · rename_i h2p
+        have hgt : ∀ m : Nat, 0 < m → Sat φ m := fun m hm => by
+          cases m with
+          | zero => omega
+          | succ n =>
+            apply (heq (n + 1)).mpr
+            rintro ⟨y1, hall⟩
+            rw [hbody] at hall
+            exact twoPointRefutesEq_sound a b h2p (extendEnv y1 (fun _ => n)) (fun y2 => by
+              have hy := hall y2
+              have hsh : extendEnv y2 (envShiftX1 (extendEnv y1 (fun _ : Fin 1 => n))) =
+                  extendEnv y2 (extendEnv y1 (fun _ : Fin 1 => n + 1)) := by
+                funext ⟨i, hi⟩
+                match i with
+                | 0 => rfl
+                | 1 => rfl
+                | 2 => rfl
+              rw [hsh]; exact hy)
+        exact Verdict.holdsP_notUnique_of_satAbove hgt
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i h2p
+        have hgt : ∀ m : Nat, 0 < m → Sat φ m := fun m hm => by
+          cases m with
+          | zero => omega
+          | succ n =>
+            apply (heq (n + 1)).mpr
+            rintro ⟨y1, hall⟩
+            rw [hbody] at hall
+            exact twoPointRefutesEq_sound a b h2p (extendEnv 0 (extendEnv y1 (fun _ => n))) (fun y3 => by
+              have hy := hall 0 y3
+              have hsh : extendEnv y3 (envShiftX1 (extendEnv 0 (extendEnv y1 (fun _ : Fin 1 => n)))) =
+                  extendEnv y3 (extendEnv 0 (extendEnv y1 (fun _ : Fin 1 => n + 1))) := by
+                funext ⟨i, hi⟩
+                match i with
+                | 0 => rfl
+                | 1 => rfl
+                | 2 => rfl
+                | 3 => rfl
+              rw [hsh]; exact hy)
+        exact Verdict.holdsP_notUnique_of_satAbove hgt
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i href
+        intro m
+        have hall : ∀ n, Sat φ n := fun n => (heq n).mpr (by
+          rw [hbody]; rintro ⟨y1, hall⟩; exact exAllExRefute_sound a b href n y1 hall)
+        exact ⟨fun _ => hall 0, fun _ => hall m⟩
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i href
+        intro m
+        have hall : ∀ n, Sat φ n := fun n => (heq n).mpr (by
+          rw [hbody]; rintro ⟨y1, hall⟩; exact exAllAllNeqRefute_sound a b href n y1 hall)
+        exact ⟨fun _ => hall 0, fun _ => hall m⟩
+      · trivial
+    · trivial
+
+def higherDecider : Decider := ⟨verdictHigher, verdictHigher_sound⟩
+
 end RayoFOA

@@ -78,4 +78,56 @@ def IsRayoFOA (n k : Nat) : Prop :=
   (∃ φ : Formula 0, φ.size = n ∧ UniqueSol φ k) ∧
   (∀ φ : Formula 0, φ.size = n → ∀ m : Nat, UniqueSol φ m → m ≤ k)
 
+/-- `MinSol φ k` means `k` is the minimum natural number satisfying `φ`. -/
+def MinSol (φ : Formula 0) (k : Nat) : Prop :=
+  Sat φ k ∧ ∀ m : Nat, Sat φ m → k ≤ m
+
+/-- `IsMayoFOA n k` means `k = Mayo_FOA(n)`: some size-`n` formula has minimum
+    solution `k`, and no size-`n` formula has minimum solution `m > k`. -/
+def IsMayoFOA (n k : Nat) : Prop :=
+  (∃ φ : Formula 0, φ.size = n ∧ MinSol φ k) ∧
+  (∀ φ : Formula 0, φ.size = n → ∀ m : Nat, MinSol φ m → m ≤ k)
+
+theorem UniqueSol.toMinSol {φ : Formula 0} {k : Nat} (h : UniqueSol φ k) : MinSol φ k :=
+  ⟨h.1, fun m hm => Nat.le_of_eq (h.2 m hm).symm⟩
+
+theorem minSol_of_equiv {φ ψ : Formula 0} {k : Nat}
+    (heq : ∀ m : Nat, Sat φ m ↔ Sat ψ m) (h : MinSol φ k) : MinSol ψ k :=
+  ⟨(heq k).mp h.1, fun m hm => h.2 m ((heq m).mpr hm)⟩
+
+/-- Build the numeral term `S^k(0)` at depth `0`. -/
+def Term.numeral : Nat → Term 0
+  | 0     => .zero
+  | k + 1 => .succ (Term.numeral k)
+
+theorem Term.eval_numeral (k : Nat) (env : Fin 1 → Nat) :
+    (Term.numeral k).eval env = k := by
+  induction k with
+  | zero => rfl
+  | succ n ih => simp [Term.numeral, Term.eval, ih]
+
+theorem Term.size_numeral (k : Nat) : (Term.numeral k).size = k + 1 := by
+  induction k with
+  | zero => rfl
+  | succ n ih => simp [Term.numeral, Term.size, ih]; omega
+
+/-- Standard champion formula `x = S^k(0)` of AST size `k + 3` uniquely defining `k`. -/
+def numeralFormula (k : Nat) : Formula 0 :=
+  .eq (.var ⟨0, by omega⟩) (Term.numeral k)
+
+theorem numeralFormula_size (k : Nat) : (numeralFormula k).size = k + 3 := by
+  simp [numeralFormula, Formula.size, Term.size, Term.size_numeral]
+  omega
+
+theorem numeralFormula_uniqueSol (k : Nat) : UniqueSol (numeralFormula k) k := by
+  constructor
+  · simp [Sat, numeralFormula, Formula.eval, Term.eval, Term.eval_numeral]
+  · intro m hm
+    simp [Sat, numeralFormula, Formula.eval, Term.eval, Term.eval_numeral] at hm
+    exact hm
+
+/-- Slice a list `[start, start + len)` for parallel chunked kernel verification. -/
+def listSlice {α : Type} (l : List α) (start len : Nat) : List α :=
+  (l.drop start).take len
+
 end RayoFOA

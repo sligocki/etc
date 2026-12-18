@@ -1197,5 +1197,152 @@ theorem decideDiophantine_sound (k : Nat) (φ : Formula 0) (h : decideDiophantin
           | ex _ | all _ => simp at h2
         | all _ => simp at h2
 
+/-- Verdict decider for Σ₁/Π₁ Diophantine formulas operating directly on `PNF 0`. -/
+def verdictDioph (k : Nat) (φ : Formula 0) : Verdict :=
+  match φ.toPNF with
+  | .qf _ => .unknown
+  | .ex p =>
+    let body := p.elimEq
+    if pnfExEqUnsat body then .unsat
+    else match body with
+    | .qf (.eq a b) =>
+      if ex1LinDivUnsatAbove k a b || ex1SqSandwichUnsatAbove k a b then .allLe k
+      else .unknown
+    | .qf (.neq a b) =>
+      if (BivPoly.sub a.toBivPoly b.toBivPoly).all (fun p => p.all (· == 0)) then .unsat
+      else .unknown
+    | _ => .unknown
+  | .all p =>
+    let body := p.neg.elimEq
+    if pnfExEqUnsat body then .constSat
+    else match body with
+    | .qf (.eq a b) =>
+      if ex1UnsatAtPoly 0 a b then .witness 0
+      else if ex1UnsatAtPoly 1 a b then .witness 1
+      else if ex1UnsatAtPoly 2 a b then .witness 2
+      else if ex1UnsatAtPoly 3 a b then .witness 3
+      else if ex1UnsatAtPoly 4 a b then .witness 4
+      else if ex1UnsatAtPoly 5 a b then .witness 5
+      else if ex1ShiftSatAbove0 a b then .allLe 0
+      else .unknown
+    | .ex (.qf (.eq a b)) =>
+      if ex2ShiftSatAbove0 a b then .allLe 0
+      else .unknown
+    | _ => .unknown
+
+theorem verdictDioph_sound (k : Nat) (φ : Formula 0) : (verdictDioph k φ).Holds φ := by
+  unfold verdictDioph
+  cases hpnf : φ.toPNF with
+  | qf _ => trivial
+  | ex p =>
+    have heq : ∀ m, Sat φ m ↔ ∃ v, p.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      exact ⟨fun hm => let ⟨v, hv⟩ := h.mpr hm; ⟨v, (p.eval_elimEq _).mpr hv⟩,
+             fun ⟨v, hv⟩ => h.mp ⟨v, (p.eval_elimEq _).mp hv⟩⟩
+    dsimp only
+    split
+    · rename_i hu
+      intro m hm
+      rcases (heq m).mp hm with ⟨v, hv⟩
+      exact pnfExEqUnsat_sound p.elimEq hu (extendEnv v (fun _ => m)) hv
+    · cases hbody : p.elimEq with
+      | qf q =>
+        cases q with
+        | eq a b =>
+          simp only []
+          split
+          · rename_i hle
+            intro m hm
+            rcases (heq m).mp hm with ⟨v, hv⟩
+            rw [hbody] at hv; simp only [PNF.eval, QF.eval] at hv
+            simp only [Bool.or_eq_true] at hle
+            by_cases hmk : m ≤ k
+            · exact hmk
+            · exfalso
+              rcases hle with h1 | h2
+              · exact ex1LinDivUnsatAbove_sound k a b h1 m (by omega) ⟨v, hv⟩
+              · exact ex1SqSandwichUnsatAbove_sound k a b h2 m (by omega) ⟨v, hv⟩
+          · trivial
+        | neq a b =>
+          simp only []
+          split
+          · rename_i hz
+            intro m hm
+            rcases (heq m).mp hm with ⟨v, hv⟩
+            rw [hbody] at hv; simp only [PNF.eval, QF.eval] at hv
+            have hz' := biv_eval_all_zero _ hz (m : Int) (v : Int)
+            rw [BivPoly.eval_sub, Term.eval_toBivPoly a m v, Term.eval_toBivPoly b m v] at hz'
+            exact hv (by omega)
+          · trivial
+        | _ => trivial
+      | _ => trivial
+  | all p =>
+    have heq : ∀ m, Sat φ m ↔ ¬ ∃ v, p.neg.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      constructor
+      · intro hm ⟨v, hv⟩
+        exact (p.eval_neg _).mp ((p.neg.eval_elimEq _).mp hv) (h.mpr hm v)
+      · intro hnot
+        apply h.mp; intro v
+        match Classical.em (p.eval (extendEnv v (fun _ => m))) with
+        | Or.inl hv => exact hv
+        | Or.inr hnv => exact absurd ⟨v, (p.neg.eval_elimEq _).mpr ((p.eval_neg _).mpr hnv)⟩ hnot
+    dsimp only
+    split
+    · rename_i hu
+      intro m
+      have hall : ∀ n, Sat φ n := fun n => (heq n).mpr (fun ⟨v, hv⟩ =>
+        pnfExEqUnsat_sound p.neg.elimEq hu (extendEnv v (fun _ => n)) hv)
+      exact ⟨fun _ => hall 0, fun _ => hall m⟩
+    · cases hbody : p.neg.elimEq with
+      | qf q =>
+        cases q with
+        | eq a b =>
+          have satAt : ∀ w, ex1UnsatAtPoly w a b = true → Sat φ w := fun w hu =>
+            (heq w).mpr (by rw [hbody]; exact ex1UnsatAtPoly_sound w a b hu)
+          simp only []
+          split; · exact satAt 0 ‹_›
+          split; · exact satAt 1 ‹_›
+          split; · exact satAt 2 ‹_›
+          split; · exact satAt 3 ‹_›
+          split; · exact satAt 4 ‹_›
+          split; · exact satAt 5 ‹_›
+          split
+          · rename_i hsh
+            intro m hm
+            cases m with
+            | zero => exact Nat.le_refl 0
+            | succ m' =>
+              exfalso
+              have hnot := (heq (m' + 1)).mp hm
+              rw [hbody] at hnot
+              exact hnot (ex1ShiftSatAbove0_sound a b hsh m')
+          · trivial
+        | _ => trivial
+      | ex inner =>
+        cases inner with
+        | qf q =>
+          cases q with
+          | eq a b =>
+            simp only []
+            split
+            · rename_i hsh
+              intro m hm
+              cases m with
+              | zero => exact Nat.le_refl 0
+              | succ m' =>
+                exfalso
+                have hnot := (heq (m' + 1)).mp hm
+                rw [hbody] at hnot
+                exact hnot (ex2ShiftSatAbove0_sound a b hsh m')
+            · trivial
+          | _ => trivial
+        | _ => trivial
+      | _ => trivial
+
+def diophDecider (k : Nat) : Decider := ⟨verdictDioph k, verdictDioph_sound k⟩
+
 end RayoFOA
 

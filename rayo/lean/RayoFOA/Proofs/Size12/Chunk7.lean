@@ -1,4 +1,4 @@
-import RayoFOA.Proofs.Size12Common
+import RayoFOA.Proofs.Size12.Common
 
 /-!
 # Size 12 Chunk 7: `ex(and sa=3..5)`

@@ -1,4 +1,5 @@
 import RayoFOA.Defs
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Decider 2: Sound 3-Valued Evaluator, Dominated Witness & Multiple Solutions
@@ -206,5 +207,52 @@ theorem decideMultiple_sound (exBound lim : Nat) (φ : Formula 0)
     have h1 := huniq p.1 ha
     have h2 := huniq p.2 hb
     exact hne (h1.trans h2.symm)
+
+/-- Find the smallest witness `w ≤ k` where `evalFormula exBound (fun _ => w) φ = .ttrue`. -/
+def findFirstWitness (exBound : Nat) (φ : Formula 0) : Nat → Option Nat
+  | 0     => if evalFormula exBound (fun _ => 0) φ == .ttrue then some 0 else none
+  | k + 1 =>
+    match findFirstWitness exBound φ k with
+    | some w => some w
+    | none   => if evalFormula exBound (fun _ => k + 1) φ == .ttrue then some (k + 1) else none
+
+theorem findFirstWitness_sound (exBound : Nat) (φ : Formula 0) :
+    ∀ k w, findFirstWitness exBound φ k = some w → w ≤ k ∧ Sat φ w
+  | 0, w, h => by
+    simp only [findFirstWitness] at h
+    split at h
+    · rename_i ht; simp only [Option.some.injEq] at h; subst h
+      exact ⟨Nat.le_refl 0, evalFormula_ttrue (beq_iff_eq.mp ht)⟩
+    · simp at h
+  | k + 1, w, h => by
+    simp only [findFirstWitness] at h
+    cases hprev : findFirstWitness exBound φ k with
+    | some w' =>
+      rw [hprev] at h; simp only [Option.some.injEq] at h; subst h
+      obtain ⟨hle, hsat⟩ := findFirstWitness_sound exBound φ k w' hprev
+      exact ⟨Nat.le_succ_of_le hle, hsat⟩
+    | none =>
+      rw [hprev] at h
+      simp only [] at h
+      split at h
+      · rename_i ht; simp only [Option.some.injEq] at h; subst h
+        exact ⟨Nat.le_refl _, evalFormula_ttrue (beq_iff_eq.mp ht)⟩
+      · simp at h
+
+/-- Verdict decider: witness search in `0..=k`. -/
+def verdictEval (exBound k : Nat) (φ : Formula 0) : Verdict :=
+  match findFirstWitness exBound φ k with
+  | some w => .witness w
+  | none   => .unknown
+
+theorem verdictEval_sound (exBound k : Nat) (φ : Formula 0) :
+    (verdictEval exBound k φ).Holds φ := by
+  unfold verdictEval
+  cases hf : findFirstWitness exBound φ k with
+  | none => trivial
+  | some w => exact (findFirstWitness_sound exBound φ k w hf).2
+
+def evalDecider (exBound k : Nat) : Decider :=
+  ⟨verdictEval exBound k, verdictEval_sound exBound k⟩
 
 end RayoFOA

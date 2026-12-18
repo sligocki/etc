@@ -1,19 +1,14 @@
 import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.Combined
-import RayoFOA.Proofs.Size3
-import RayoFOA.Proofs.Size4
-import RayoFOA.Proofs.Size5
-import RayoFOA.Proofs.Size6
-import RayoFOA.Proofs.Size7
-import RayoFOA.Proofs.Size8
+import RayoFOA.Proofs.Small
 import RayoFOA.Proofs.Size9
 import RayoFOA.Proofs.Size10
-import RayoFOA.Proofs.Size11Chunk1
-import RayoFOA.Proofs.Size11Chunk2
-import RayoFOA.Proofs.Size11Chunk3
-import RayoFOA.Proofs.Size11Chunk4
-import RayoFOA.Proofs.Size11Chunk5
-import RayoFOA.Proofs.Size11Chunk6
+import RayoFOA.Proofs.Size11.Chunk1
+import RayoFOA.Proofs.Size11.Chunk2
+import RayoFOA.Proofs.Size11.Chunk3
+import RayoFOA.Proofs.Size11.Chunk4
+import RayoFOA.Proofs.Size11.Chunk5
+import RayoFOA.Proofs.Size11.Chunk6
 
 /-!
 # Proof that `Rayo_FOA(11) = 9`

@@ -1,4 +1,4 @@
-import RayoFOA.Proofs.Size12Common
+import RayoFOA.Proofs.Size12.Common
 
 /-!
 # Size 12 Chunk 2: `not(ex(eq sa=1..4))` and `not(ex(and sa=3..4))`

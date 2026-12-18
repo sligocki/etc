@@ -1,5 +1,6 @@
 import RayoFOA.Defs
 import RayoFOA.Deciders.PolyQF
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Decider 4: Universal Instantiation (`UnivInst`)
@@ -1083,5 +1084,22 @@ theorem decideUnivInst3_sound (φ : Formula 0) (h : decideUnivInst3 φ = true) :
   | .not (.ex (.eq _ _)) | .not (.ex (.not _)) | .not (.ex (.and _ _))
   | .not (.ex (.ex (.eq _ _))) | .not (.ex (.ex (.not _))) | .not (.ex (.ex (.and _ _))) =>
     simp [decideUnivInst3] at h
+
+/-- Verdict decider: universal instantiation refutation (`unsat`). -/
+def verdictUnivInst (φ : Formula 0) : Verdict :=
+  if decideUnivInst φ || decideUnivInst2 φ || decideUnivInst3 φ then .unsat else .unknown
+
+theorem verdictUnivInst_sound (φ : Formula 0) : (verdictUnivInst φ).Holds φ := by
+  unfold verdictUnivInst
+  split
+  · rename_i h
+    simp only [Bool.or_eq_true] at h
+    rcases h with (h1 | h2) | h3
+    · exact decideUnivInst_sound φ h1
+    · exact decideUnivInst2_sound φ h2
+    · exact decideUnivInst3_sound φ h3
+  · trivial
+
+def univInstDecider : Decider := ⟨verdictUnivInst, verdictUnivInst_sound⟩
 
 end RayoFOA

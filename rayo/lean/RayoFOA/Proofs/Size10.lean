@@ -1,11 +1,6 @@
 import RayoFOA.PrunedEnum
 import RayoFOA.Deciders.Combined
-import RayoFOA.Proofs.Size3
-import RayoFOA.Proofs.Size4
-import RayoFOA.Proofs.Size5
-import RayoFOA.Proofs.Size6
-import RayoFOA.Proofs.Size7
-import RayoFOA.Proofs.Size8
+import RayoFOA.Proofs.Small
 import RayoFOA.Proofs.Size9
 
 /-!

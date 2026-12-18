@@ -1,5 +1,6 @@
 import RayoFOA.Defs
 import RayoFOA.Deciders.Eval
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Decider 3: Exact Quantifier-Free Univariate Polynomial Solver (`PolyQF`)
@@ -417,5 +418,38 @@ theorem decidePolyQF_sound (k : Nat) (φ : Formula 0) (h : decidePolyQF k φ = t
         · exact allFalseRange_sound φ (k + 1) B h m (by omega) hB hm
         · have hiff := qfAsymptotic_sound φ false B hq m (by omega)
           exact Bool.false_ne_true (hiff.mp hm)
+
+/-- Verdict decider for quantifier-free formulas via univariate polynomial asymptotics. -/
+def verdictPolyQF (φ : Formula 0) : Verdict :=
+  match qfAsymptotic φ with
+  | none            => .unknown
+  | some (true, B)  => .notUnique (some (B + 1))
+  | some (false, B) =>
+    if allFalseRange φ 0 B then .unsat else .allLe B
+
+theorem verdictPolyQF_sound (φ : Formula 0) : (verdictPolyQF φ).Holds φ := by
+  unfold verdictPolyQF
+  cases hq : qfAsymptotic φ with
+  | none => trivial
+  | some p =>
+    rcases p with ⟨v, B⟩
+    cases v with
+    | true =>
+      exact Verdict.holdsP_notUnique_of_satAbove (fun m hgt =>
+        (qfAsymptotic_sound φ true B hq m hgt).mpr rfl)
+    | false =>
+      simp only []
+      split
+      · rename_i hall
+        intro m hm
+        by_cases hle : m ≤ B
+        · exact allFalseRange_sound φ 0 B hall m (Nat.zero_le m) hle hm
+        · exact Bool.false_ne_true ((qfAsymptotic_sound φ false B hq m (by omega)).mp hm)
+      · intro m hm
+        by_cases hle : m ≤ B
+        · exact hle
+        · exact False.elim (Bool.false_ne_true ((qfAsymptotic_sound φ false B hq m (by omega)).mp hm))
+
+def polyQFDecider : Decider := ⟨verdictPolyQF, verdictPolyQF_sound⟩
 
 end RayoFOA

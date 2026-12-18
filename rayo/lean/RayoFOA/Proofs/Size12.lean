@@ -1,20 +1,15 @@
 import RayoFOA.Deciders.All12
-import RayoFOA.Proofs.Size3
-import RayoFOA.Proofs.Size4
-import RayoFOA.Proofs.Size5
-import RayoFOA.Proofs.Size6
-import RayoFOA.Proofs.Size7
-import RayoFOA.Proofs.Size8
+import RayoFOA.Proofs.Small
 import RayoFOA.Proofs.Size9
 import RayoFOA.Proofs.Size10
 import RayoFOA.Proofs.Size11
-import RayoFOA.Proofs.Size12Chunk1
-import RayoFOA.Proofs.Size12Chunk2
-import RayoFOA.Proofs.Size12Chunk3
-import RayoFOA.Proofs.Size12Chunk4
-import RayoFOA.Proofs.Size12Chunk5
-import RayoFOA.Proofs.Size12Chunk6
-import RayoFOA.Proofs.Size12Chunk7
+import RayoFOA.Proofs.Size12.Chunk1
+import RayoFOA.Proofs.Size12.Chunk2
+import RayoFOA.Proofs.Size12.Chunk3
+import RayoFOA.Proofs.Size12.Chunk4
+import RayoFOA.Proofs.Size12.Chunk5
+import RayoFOA.Proofs.Size12.Chunk6
+import RayoFOA.Proofs.Size12.Chunk7
 import RayoFOA.Proofs.Mordell
 
 /-!

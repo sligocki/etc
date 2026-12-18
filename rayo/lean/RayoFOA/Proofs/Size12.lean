@@ -1,4 +1,3 @@
-import RayoFOA.Deciders.All12
 import RayoFOA.Proofs.Small
 import RayoFOA.Proofs.Size9
 import RayoFOA.Proofs.Size10
@@ -13,17 +12,18 @@ import RayoFOA.Proofs.Size12.Chunk7
 import RayoFOA.Proofs.Mordell
 
 /-!
-# Proof that `Rayo_FOA(12) = 12`
+# Proof that `Rayo_FOA(12) = 12` and `Mayo_FOA(12) = 14`
 
-Champion formula: `x = SSS0 * SSSS0` (AST size 12, unique solution `k = 12`).
-Decomposes `enumPrunedFormulas 0 12` (61,971 → 48,258 after `PrunedEnum2Sound`)
-symbolically by top-level constructors across `Size12Chunk1..7`, discharging
-the Mordell curve `y² = x³ + 2` via `RayoFOA.Proofs.Mordell`.
+- `Rayo_FOA(12) = 12`: champion `x = SSS0 * SSSS0` (AST size 12, unique solution 12).
+- `Mayo_FOA(12) = 14`: champion `∃y1. x + 2 = y1 * (y1 * (y1 * y1))` (AST size 12, minimum solution 14).
+
+Uses `standardDecidersV3` across `Size12.Chunk1..7`, discharging the Mordell curve
+`y² = x³ + 2` via `RayoFOA.Proofs.Mordell`.
 -/
 
 namespace RayoFOA
 
-/-- Champion formula for `n = 12`: `x = SSS0 * SSSS0` (size 12, unique solution 12). -/
+/-- Champion formula for `Rayo_FOA(12) = 12`: `x = SSS0 * SSSS0`. -/
 def champ12 : Formula 0 :=
   .eq (.var 0) (.mul (Term.numeral 3) (Term.numeral 4))
 
@@ -34,11 +34,31 @@ theorem champ12_uniqueSol : UniqueSol champ12 12 := by
   intro m hm
   simpa [champ12, Sat, Formula.eval, Term.eval, Term.eval_numeral] using hm
 
-private theorem mem_holdoutsSafe12 {l : List (Formula 0)} {φ : Formula 0}
+/-- Champion formula for `Mayo_FOA(12) = 14`: `∃y1. x + 2 = y1 * (y1 * (y1 * y1))`. -/
+def champMayo12 : Formula 0 :=
+  .ex (.eq (.succ (.succ (.var 1))) (.mul (.var 0) (.mul (.var 0) (.mul (.var 0) (.var 0)))))
+
+theorem champMayo12_size : champMayo12.size = 12 := rfl
+
+theorem champMayo12_minSol : MinSol champMayo12 14 := by
+  refine ⟨⟨2, rfl⟩, ?_⟩
+  intro m ⟨y, hy⟩
+  simp only [Formula.eval, Term.eval, extendEnv] at hy
+  match y with
+  | 0 => simp at hy
+  | 1 => simp at hy
+  | y' + 2 =>
+    have h1 : 2 ≤ y' + 2 := by omega
+    have h2 : 4 ≤ (y' + 2) * (y' + 2) := Nat.mul_le_mul h1 h1
+    have h3 : 8 ≤ (y' + 2) * ((y' + 2) * (y' + 2)) := Nat.mul_le_mul h1 h2
+    have h4 : 16 ≤ (y' + 2) * ((y' + 2) * ((y' + 2) * (y' + 2))) := Nat.mul_le_mul h1 h3
+    omega
+
+private theorem mem_holdouts12 {l : List (Formula 0)} {φ : Formula 0}
     (hl : φ ∈ l) (hu : φ.usesFreeVar = true) (hp : (!φ.hasPrunableSafe) = true)
-    (hd : (!decideAll12 12 φ) = true) :
-    φ ∈ holdoutsSafe12 l := by
-  simp only [holdoutsSafe12, holdoutsSafe, List.mem_filter]
+    (hd : (!(runPipeline ds12 .both 12 φ).bounds .both 12) = true) :
+    φ ∈ holdouts12 l := by
+  simp only [holdouts12, holdoutsPipelineSafe, List.mem_filter]
   exact ⟨⟨⟨hl, hu⟩, hp⟩, hd⟩
 
 private theorem mem_s12WrapNot {d : Nat} {l : List (Formula d)} {f : Formula d}
@@ -57,10 +77,11 @@ private theorem enumPrunedFormulas_zero12 (d : Nat) : enumPrunedFormulas d 0 = [
 private theorem enumPrunedFormulas_one12 (d : Nat) : enumPrunedFormulas d 1 = [] := rfl
 private theorem enumPrunedFormulas_two12 (d : Nat) : enumPrunedFormulas d 2 = [] := rfl
 
-/-- `Rayo_FOA(12) = 12` conditional ONLY on the Mordell curve `y² = x³ + 2` having no solutions in `ℕ`. -/
-theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) + 2) :
-    IsRayoFOA 12 12 := by
-  apply isRayoFOA_of_prunedSafeExact 12 12 champ12 champ12_size champ12_uniqueSol
+/-- `Rayo_FOA(12) = 12 ∧ Mayo_FOA(12) = 14` conditional ONLY on the Mordell curve `y² = x³ + 2`. -/
+theorem rayoAndMayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) + 2) :
+    IsRayoFOA 12 12 ∧ IsMayoFOA 12 14 := by
+  apply isRayoAndMayoFOA_of_pipeline ds12 12 12 14 champ12 champMayo12
+    champ12_size champ12_uniqueSol champMayo12_size champMayo12_minSol
   · intro s hs φ hsz m hm
     have hge := φ.size_ge_three
     match s with
@@ -75,8 +96,22 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
     | 10 => exact Nat.le_trans (rayoFOA_10.2 φ hsz m hm) (by omega)
     | 11 => exact Nat.le_trans (rayoFOA_11.2 φ hsz m hm) (by omega)
     | s' + 12 => omega
-  · intro φ hφ m hm
-    simp only [holdoutsSafe, List.mem_filter] at hφ
+  · intro s hs φ hsz m hm
+    have hge := φ.size_ge_three
+    match s with
+    | 0 | 1 | 2 => omega
+    | 3 => exact Nat.le_trans (mayoFOA_3.2 φ hsz m hm) (by omega)
+    | 4 => exact Nat.le_trans (mayoFOA_4.2 φ hsz m hm) (by omega)
+    | 5 => exact Nat.le_trans (mayoFOA_5.2 φ hsz m hm) (by omega)
+    | 6 => exact Nat.le_trans (mayoFOA_6.2 φ hsz m hm) (by omega)
+    | 7 => exact Nat.le_trans (mayoFOA_7.2 φ hsz m hm) (by omega)
+    | 8 => exact Nat.le_trans (mayoFOA_8.2 φ hsz m hm) (by omega)
+    | 9 => exact Nat.le_trans (mayoFOA_9.2 φ hsz m hm) (by omega)
+    | 10 => exact Nat.le_trans (mayoFOA_10.2 φ hsz m hm) (by omega)
+    | 11 => exact Nat.le_trans (mayoFOA_11.2 φ hsz m hm) (by omega)
+    | s' + 12 => omega
+  · intro φ hφ
+    simp only [holdoutsPipelineSafe, List.mem_filter] at hφ
     rcases hφ with ⟨⟨⟨hmem, hfree⟩, hpr⟩, hdec⟩
     rw [show (12 : Nat) = 11 + 1 from rfl, enumPrunedFormulas_step] at hmem
     simp only [List.mem_append] at hmem
@@ -87,7 +122,7 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
       rcases heqs with ⟨sa, hsa, a, ha, b, hb, hφeq⟩
       have hmem_sa : φ ∈ s12EqsAt 0 11 sa := by
         simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hφeq⟩
-      have hho := mem_holdoutsSafe12 hmem_sa hfree hpr hdec
+      have hho := mem_holdouts12 hmem_sa hfree hpr hdec
       match sa with
       | 0 => simp [enumPrunedTerms_zero12] at ha
       | 1 => rw [s12_eqs_1] at hho; cases hho
@@ -112,7 +147,7 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
           rcases hf_eq with ⟨sa, hsa, a, ha, b, hb, hfeq⟩
           have hf_sa : f ∈ s12EqsAt 0 10 sa := by
             simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hfeq⟩
-          have hho := mem_holdoutsSafe12 (mem_s12WrapNot hf_sa hnot) hfree hpr hdec
+          have hho := mem_holdouts12 (mem_s12WrapNot hf_sa hnot) hfree hpr hdec
           match sa with
           | 0 => simp [enumPrunedTerms_zero12] at ha
           | 1 => rw [s12_notEqs_1] at hho; cases hho
@@ -142,13 +177,13 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
               rcases hg_eq with ⟨sa, hsa, a, ha, b, hb, hgeq⟩
               have hg_sa : g ∈ s12EqsAt 1 9 sa := by
                 simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hgeq⟩
-              have hho := mem_holdoutsSafe12 (mem_s12WrapNot (mem_s12WrapEx hg_sa huse) hnot) hfree hpr hdec
+              have hho := mem_holdouts12 (mem_s12WrapNot (mem_s12WrapEx hg_sa huse) hnot) hfree hpr hdec
               match sa with
               | 0 => simp [enumPrunedTerms_zero12] at ha
               | 1 => rw [s12_notExEqs_1] at hho; cases hho
               | 2 => rw [s12_notExEqs_2] at hho; cases hho
-              | 3 => exact s12_notExEqs_3_bound _ hho m hm
-              | 4 => exact s12_notExEqs_4_bound _ hho m hm
+              | 3 => exact s12_notExEqs_3_bound _ hho
+              | 4 => exact s12_notExEqs_4_bound _ hho
               | sa' + 5 => omega
             · -- `not(ex(not h))` where `h` has size 9 (s' = 8)
               simp only [List.mem_flatMap] at hg_not
@@ -166,7 +201,7 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   rcases h1_eq with ⟨sa, hsa, a, ha, b, hb, h1eq⟩
                   have h1_sa : h1 ∈ s12EqsAt 1 8 sa := by
                     simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, h1eq⟩
-                  have hho := mem_holdoutsSafe12
+                  have hho := mem_holdouts12
                     (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapNot h1_sa hnot1) huse) hnot) hfree hpr hdec
                   match sa with
                   | 0 => simp [enumPrunedTerms_zero12] at ha
@@ -187,21 +222,21 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   | true =>
                     simp only [huse1, ↓reduceIte, List.mem_singleton] at h1eq
                     subst h1eq
-                    have hho := mem_holdoutsSafe12
+                    have hho := mem_holdouts12
                       (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapNot (mem_s12WrapEx hk huse1) hnot1) huse) hnot)
                       hfree hpr hdec
-                    exact s12_notExNotEx_bound _ hho m hm
+                    exact s12_notExNotEx_bound _ hho
                 · simp only [List.mem_flatMap, List.mem_range] at h1_and
                   rcases h1_and with ⟨sa, hsa, a, ha, hr⟩
                   have h1_sa : h1 ∈ s12AndsAt 1 8 sa := by
                     simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-                  have hho := mem_holdoutsSafe12
+                  have hho := mem_holdouts12
                     (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapNot h1_sa hnot1) huse) hnot) hfree hpr hdec
                   match sa with
                   | 0 => simp [enumPrunedFormulas_zero12] at ha
                   | 1 => simp [enumPrunedFormulas_one12] at ha
                   | 2 => simp [enumPrunedFormulas_two12] at ha
-                  | 3 => exact s12_notExNotAnds_3_bound _ hho m hm
+                  | 3 => exact s12_notExNotAnds_3_bound _ hho
                   | 4 => rw [s12_notExNotAnds_4] at hho; cases hho
                   | sa' + 5 => omega
             · -- `not(ex(ex h1))` where `h1` has size 9 (s' = 8)
@@ -220,14 +255,14 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   rcases h1_eq with ⟨sa, hsa, a, ha, b, hb, h1eq⟩
                   have h1_sa : h1 ∈ s12EqsAt 2 8 sa := by
                     simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, h1eq⟩
-                  have hho := mem_holdoutsSafe12
+                  have hho := mem_holdouts12
                     (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapEx h1_sa huse1) huse) hnot) hfree hpr hdec
                   match sa with
                   | 0 => simp [enumPrunedTerms_zero12] at ha
-                  | 1 => exact s12_notExExEqs_1_bound _ hho m hm
-                  | 2 => rw [s12_notExExEqs_2] at hho; cases hho
-                  | 3 => exact s12_notExExEqs_3_bound _ hho m hm
-                  | 4 => exact s12_notExExEqs_4_bound _ hho m hm
+                  | 1 => exact s12_notExExEqs_1_bound _ hho
+                  | 2 => exact s12_notExExEqs_2_bound _ hho
+                  | 3 => exact s12_notExExEqs_3_bound _ hho
+                  | 4 => exact s12_notExExEqs_4_bound _ hho
                   | sa' + 5 => omega
                 · simp only [List.mem_flatMap] at h1_not
                   rcases h1_not with ⟨k, hk, h1eq⟩
@@ -236,10 +271,10 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   | false =>
                     simp only [hnot1, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at h1eq
                     subst h1eq
-                    have hho := mem_holdoutsSafe12
+                    have hho := mem_holdouts12
                       (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapEx (mem_s12WrapNot hk hnot1) huse1) huse) hnot)
                       hfree hpr hdec
-                    exact s12_notExExNot_bound _ hho m hm
+                    exact s12_notExExNot_bound _ hho
                 · simp only [List.mem_flatMap] at h1_ex
                   rcases h1_ex with ⟨k, hk, h1eq⟩
                   cases huse2 : (k.usesVarAt 0 && !k.isSplittableAnd) with
@@ -247,7 +282,7 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   | true =>
                     simp only [huse2, ↓reduceIte, List.mem_singleton] at h1eq
                     subst h1eq
-                    have hho := mem_holdoutsSafe12
+                    have hho := mem_holdouts12
                       (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapEx (mem_s12WrapEx hk huse2) huse1) huse) hnot)
                       hfree hpr hdec
                     rw [s12_notExExEx] at hho; cases hho
@@ -255,32 +290,32 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   rcases h1_and with ⟨sa, hsa, a, ha, hr⟩
                   have h1_sa : h1 ∈ s12AndsAt 2 8 sa := by
                     simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-                  have hho := mem_holdoutsSafe12
+                  have hho := mem_holdouts12
                     (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapEx h1_sa huse1) huse) hnot) hfree hpr hdec
                   match sa with
                   | 0 => simp [enumPrunedFormulas_zero12] at ha
                   | 1 => simp [enumPrunedFormulas_one12] at ha
                   | 2 => simp [enumPrunedFormulas_two12] at ha
                   | 3 => rw [s12_notExExAnds_3] at hho; cases hho
-                  | 4 => exact s12_notExExAnds_4_bound _ hho m hm
+                  | 4 => exact s12_notExExAnds_4_bound _ hho
                   | sa' + 5 => omega
             · simp only [List.mem_flatMap, List.mem_range] at hg_and
               rcases hg_and with ⟨sa, hsa, a, ha, hr⟩
               have hg_sa : g ∈ s12AndsAt 1 9 sa := by
                 simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-              have hho := mem_holdoutsSafe12 (mem_s12WrapNot (mem_s12WrapEx hg_sa huse) hnot) hfree hpr hdec
+              have hho := mem_holdouts12 (mem_s12WrapNot (mem_s12WrapEx hg_sa huse) hnot) hfree hpr hdec
               match sa with
               | 0 => simp [enumPrunedFormulas_zero12] at ha
               | 1 => simp [enumPrunedFormulas_one12] at ha
               | 2 => simp [enumPrunedFormulas_two12] at ha
               | 3 => rw [s12_notExAnds_3] at hho; cases hho
-              | 4 => exact s12_notExAnds_4_bound _ hho m hm
+              | 4 => exact s12_notExAnds_4_bound _ hho
               | sa' + 5 => omega
         · simp only [List.mem_flatMap, List.mem_range] at hf_and
           rcases hf_and with ⟨sa, hsa, a, ha, hr⟩
           have hf_sa : f ∈ s12AndsAt 0 10 sa := by
             simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-          have hho := mem_holdoutsSafe12 (mem_s12WrapNot hf_sa hnot) hfree hpr hdec
+          have hho := mem_holdouts12 (mem_s12WrapNot hf_sa hnot) hfree hpr hdec
           match sa with
           | 0 => simp [enumPrunedFormulas_zero12] at ha
           | 1 => simp [enumPrunedFormulas_one12] at ha
@@ -305,14 +340,14 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
           rcases hf_eq with ⟨sa, hsa, a, ha, b, hb, hfeq⟩
           have hf_sa : f ∈ s12EqsAt 1 10 sa := by
             simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hfeq⟩
-          have hho := mem_holdoutsSafe12 (mem_s12WrapEx hf_sa huse) hfree hpr hdec
+          have hho := mem_holdouts12 (mem_s12WrapEx hf_sa huse) hfree hpr hdec
           match sa with
           | 0 => simp [enumPrunedTerms_zero12] at ha
           | 1 => rw [s12_exEqs_1] at hho; cases hho
           | 2 => rw [s12_exEqs_2] at hho; cases hho
-          | 3 => exact s12_exEqs_3_bound hMordell _ hho m hm
+          | 3 => exact s12_exEqs_3_bound hMordell _ hho
           | 4 => rw [s12_exEqs_4] at hho; cases hho
-          | 5 => exact s12_exEqs_5_bound _ hho m hm
+          | 5 => exact s12_exEqs_5_bound _ hho
           | sa' + 6 => omega
         · -- `ex(not g)` where `g` has size 10 (s' = 9)
           simp only [List.mem_flatMap] at hf_not
@@ -330,7 +365,7 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
               rcases hg_eq with ⟨sa, hsa, a, ha, b, hb, hgeq⟩
               have hg_sa : g ∈ s12EqsAt 1 9 sa := by
                 simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hgeq⟩
-              have hho := mem_holdoutsSafe12 (mem_s12WrapEx (mem_s12WrapNot hg_sa hnot) huse) hfree hpr hdec
+              have hho := mem_holdouts12 (mem_s12WrapEx (mem_s12WrapNot hg_sa hnot) huse) hfree hpr hdec
               match sa with
               | 0 => simp [enumPrunedTerms_zero12] at ha
               | 1 => rw [s12_exNotEqs_1] at hho; cases hho
@@ -359,14 +394,14 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   rcases h1_eq with ⟨sa, hsa, a, ha, b, hb, h1eq⟩
                   have h1_sa : h1 ∈ s12EqsAt 2 8 sa := by
                     simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, h1eq⟩
-                  have hho := mem_holdoutsSafe12
+                  have hho := mem_holdouts12
                     (mem_s12WrapEx (mem_s12WrapNot (mem_s12WrapEx h1_sa huse1) hnot) huse) hfree hpr hdec
                   match sa with
                   | 0 => simp [enumPrunedTerms_zero12] at ha
                   | 1 => rw [s12_exNotExEqs_1] at hho; cases hho
                   | 2 => rw [s12_exNotExEqs_2] at hho; cases hho
-                  | 3 => exact s12_exNotExEqs_3_bound _ hho m hm
-                  | 4 => rw [s12_exNotExEqs_4] at hho; cases hho
+                  | 3 => exact s12_exNotExEqs_3_bound _ hho
+                  | 4 => exact s12_exNotExEqs_4_bound _ hho
                   | sa' + 5 => omega
                 · simp only [List.mem_flatMap] at h1_not
                   rcases h1_not with ⟨k, hk, h1eq⟩
@@ -375,10 +410,10 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   | false =>
                     simp only [hnot1, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at h1eq
                     subst h1eq
-                    have hho := mem_holdoutsSafe12
+                    have hho := mem_holdouts12
                       (mem_s12WrapEx (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapNot hk hnot1) huse1) hnot) huse)
                       hfree hpr hdec
-                    exact s12_exNotExNot_bound _ hho m hm
+                    rw [s12_exNotExNot] at hho; cases hho
                 · simp only [List.mem_flatMap] at h1_ex
                   rcases h1_ex with ⟨k, hk, h1eq⟩
                   cases huse2 : (k.usesVarAt 0 && !k.isSplittableAnd) with
@@ -386,28 +421,28 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
                   | true =>
                     simp only [huse2, ↓reduceIte, List.mem_singleton] at h1eq
                     subst h1eq
-                    have hho := mem_holdoutsSafe12
+                    have hho := mem_holdouts12
                       (mem_s12WrapEx (mem_s12WrapNot (mem_s12WrapEx (mem_s12WrapEx hk huse2) huse1) hnot) huse)
                       hfree hpr hdec
-                    exact s12_exNotExEx_bound _ hho m hm
+                    exact s12_exNotExEx_bound _ hho
                 · simp only [List.mem_flatMap, List.mem_range] at h1_and
                   rcases h1_and with ⟨sa, hsa, a, ha, hr⟩
                   have h1_sa : h1 ∈ s12AndsAt 2 8 sa := by
                     simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-                  have hho := mem_holdoutsSafe12
+                  have hho := mem_holdouts12
                     (mem_s12WrapEx (mem_s12WrapNot (mem_s12WrapEx h1_sa huse1) hnot) huse) hfree hpr hdec
                   match sa with
                   | 0 => simp [enumPrunedFormulas_zero12] at ha
                   | 1 => simp [enumPrunedFormulas_one12] at ha
                   | 2 => simp [enumPrunedFormulas_two12] at ha
                   | 3 => rw [s12_exNotExAnds_3] at hho; cases hho
-                  | 4 => exact s12_exNotExAnds_4_bound _ hho m hm
+                  | 4 => exact s12_exNotExAnds_4_bound _ hho
                   | sa' + 5 => omega
             · simp only [List.mem_flatMap, List.mem_range] at hg_and
               rcases hg_and with ⟨sa, hsa, a, ha, hr⟩
               have hg_sa : g ∈ s12AndsAt 1 9 sa := by
                 simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-              have hho := mem_holdoutsSafe12 (mem_s12WrapEx (mem_s12WrapNot hg_sa hnot) huse) hfree hpr hdec
+              have hho := mem_holdouts12 (mem_s12WrapEx (mem_s12WrapNot hg_sa hnot) huse) hfree hpr hdec
               match sa with
               | 0 => simp [enumPrunedFormulas_zero12] at ha
               | 1 => simp [enumPrunedFormulas_one12] at ha
@@ -431,7 +466,7 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
               rcases hg_eq with ⟨sa, hsa, a, ha, b, hb, hgeq⟩
               have hg_sa : g ∈ s12EqsAt 2 9 sa := by
                 simp only [s12EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hgeq⟩
-              have hho := mem_holdoutsSafe12 (mem_s12WrapEx (mem_s12WrapEx hg_sa huse1) huse) hfree hpr hdec
+              have hho := mem_holdouts12 (mem_s12WrapEx (mem_s12WrapEx hg_sa huse1) huse) hfree hpr hdec
               match sa with
               | 0 => simp [enumPrunedTerms_zero12] at ha
               | 1 => rw [s12_exExEqs_1] at hho; cases hho
@@ -446,7 +481,7 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
               | false =>
                 simp only [hnot1, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hgeq
                 subst hgeq
-                have hho := mem_holdoutsSafe12
+                have hho := mem_holdouts12
                   (mem_s12WrapEx (mem_s12WrapEx (mem_s12WrapNot hk hnot1) huse1) huse) hfree hpr hdec
                 rw [s12_exExNot] at hho; cases hho
             · simp only [List.mem_flatMap] at hg_ex
@@ -456,51 +491,54 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
               | true =>
                 simp only [huse2, ↓reduceIte, List.mem_singleton] at hgeq
                 subst hgeq
-                have hho := mem_holdoutsSafe12
+                have hho := mem_holdouts12
                   (mem_s12WrapEx (mem_s12WrapEx (mem_s12WrapEx hk huse2) huse1) huse) hfree hpr hdec
                 rw [s12_exExEx] at hho; cases hho
             · simp only [List.mem_flatMap, List.mem_range] at hg_and
               rcases hg_and with ⟨sa, hsa, a, ha, hr⟩
               have hg_sa : g ∈ s12AndsAt 2 9 sa := by
                 simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-              have hho := mem_holdoutsSafe12 (mem_s12WrapEx (mem_s12WrapEx hg_sa huse1) huse) hfree hpr hdec
+              have hho := mem_holdouts12 (mem_s12WrapEx (mem_s12WrapEx hg_sa huse1) huse) hfree hpr hdec
               match sa with
               | 0 => simp [enumPrunedFormulas_zero12] at ha
               | 1 => simp [enumPrunedFormulas_one12] at ha
               | 2 => simp [enumPrunedFormulas_two12] at ha
               | 3 => rw [s12_exExAnds_3] at hho; cases hho
-              | 4 => exact s12_exExAnds_4_bound _ hho m hm
+              | 4 => exact s12_exExAnds_4_bound _ hho
               | sa' + 5 => omega
         · simp only [List.mem_flatMap, List.mem_range] at hf_and
           rcases hf_and with ⟨sa, hsa, a, ha, hr⟩
           have hf_sa : f ∈ s12AndsAt 1 10 sa := by
             simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-          have hho := mem_holdoutsSafe12 (mem_s12WrapEx hf_sa huse) hfree hpr hdec
+          have hho := mem_holdouts12 (mem_s12WrapEx hf_sa huse) hfree hpr hdec
           match sa with
           | 0 => simp [enumPrunedFormulas_zero12] at ha
           | 1 => simp [enumPrunedFormulas_one12] at ha
           | 2 => simp [enumPrunedFormulas_two12] at ha
           | 3 => rw [s12_exAnds_3] at hho; cases hho
-          | 4 => exact s12_exAnds_4_bound _ hho m hm
-          | 5 => exact s12_exAnds_5_bound _ hho m hm
+          | 4 => exact s12_exAnds_4_bound _ hho
+          | 5 => exact s12_exAnds_5_bound _ hho
           | sa' + 6 => omega
     · -- Top-level `and` (s' = 11, sa = 3..5)
       simp only [List.mem_flatMap, List.mem_range] at hands
       rcases hands with ⟨sa, hsa, a, ha, hr⟩
       have hmem_sa : φ ∈ s12AndsAt 0 11 sa := by
         simp only [s12AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-      have hho := mem_holdoutsSafe12 hmem_sa hfree hpr hdec
+      have hho := mem_holdouts12 hmem_sa hfree hpr hdec
       match sa with
       | 0 => simp [enumPrunedFormulas_zero12] at ha
       | 1 => simp [enumPrunedFormulas_one12] at ha
       | 2 => simp [enumPrunedFormulas_two12] at ha
       | 3 => rw [s12_ands_3] at hho; cases hho
-      | 4 => rw [s12_ands_4] at hho; cases hho
-      | 5 => exact s12_ands_5_bound _ hho m hm
+      | 4 => exact s12_ands_4_bound _ hho
+      | 5 => exact s12_ands_5_bound _ hho
       | sa' + 6 => omega
 
-/-- Unconditional proof that `Rayo_FOA(12) = 12`. -/
-theorem rayoFOA_12 : IsRayoFOA 12 12 :=
-  rayoFOA_12_of_mordell (fun a b h => square_ne_cube_add_two ⟨a, b, h⟩)
+/-- Unconditional proof that `Rayo_FOA(12) = 12 ∧ Mayo_FOA(12) = 14`. -/
+theorem rayoAndMayoFOA_12 : IsRayoFOA 12 12 ∧ IsMayoFOA 12 14 :=
+  rayoAndMayoFOA_12_of_mordell (fun a b h => square_ne_cube_add_two ⟨a, b, h⟩)
+
+theorem rayoFOA_12 : IsRayoFOA 12 12 := rayoAndMayoFOA_12.1
+theorem mayoFOA_12 : IsMayoFOA 12 14 := rayoAndMayoFOA_12.2
 
 end RayoFOA

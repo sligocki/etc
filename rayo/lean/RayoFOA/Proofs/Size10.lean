@@ -1,289 +1,120 @@
-import RayoFOA.PrunedEnum
-import RayoFOA.Deciders.Combined
+import RayoFOA.Deciders.Standard
 import RayoFOA.Proofs.Small
 import RayoFOA.Proofs.Size9
 
 /-!
-# Proof that `Rayo_FOA(10) = 7`
+# Proof that `Rayo_FOA(10) = 7` and `Mayo_FOA(10) = 7`
 
-Decomposes `enumPrunedExact 10` (4,533 formulas) symbolically by its top-level
-constructors via `enumPrunedFormulas_step`. Only 15 holdouts remain (9 in `¬∃`
-and 6 in `∃y1. a = b`), each discharged in a few lines.
+Uses `isRayoAndMayoFOA_same` with `standardDeciders 10 7` (32 short holdout proofs).
 -/
 
 namespace RayoFOA
 
-def eqsAt (d s' sa : Nat) : List (Formula d) :=
-  (enumPrunedTerms d sa).flatMap fun a =>
-    (enumPrunedTerms d (s' - sa)).flatMap fun b =>
-      if sa < s' - sa || a.cmp b == .lt then [.eq a b] else []
+set_option maxRecDepth 200000
+set_option maxHeartbeats 8000000
 
-def andsAt (d s' sa : Nat) : List (Formula d) :=
-  (enumPrunedFormulas d sa).flatMap fun a =>
-    if a.isTautZero then []
-    else (enumPrunedFormulas d (s' - sa)).flatMap fun b =>
-      if b.isTautZero then []
-      else if sa < s' - sa || a.cmp b == .lt then [.and a b] else []
+private def size10_holdouts : List (Formula 0) :=
+  [ .not (.ex (.eq (.succ (.var 0)) (.mul (.succ (.var 1)) (.succ (.var 1)))))
+  , .not (.ex (.eq (.add (.var 0) (.var 0)) (.mul (.var 1) (.succ (.var 1)))))
+  , .not (.ex (.eq (.add (.var 0) (.var 1)) (.succ (.succ (.succ (.var 1))))))
+  , .not (.ex (.eq (.add (.var 0) (.var 1)) (.succ (.mul (.var 1) (.var 1)))))
+  , .not (.ex (.eq (.add (.var 0) (.var 1)) (.mul (.var 1) (.succ (.var 1)))))
+  , .not (.ex (.not (.eq (.add (.var 0) (.var 1)) (.mul (.var 0) (.var 0)))))
+  , .not (.ex (.not (.ex (.eq (.var 1) (.mul (.var 2) (.succ (.var 0)))))))
+  , .not (.ex (.not (.ex (.eq (.succ (.var 0)) (.add (.var 1) (.var 2))))))
+  , .not (.ex (.not (.ex (.eq (.succ (.var 1)) (.add (.var 0) (.var 2))))))
+  , .not (.ex (.not (.ex (.eq (.succ (.var 1)) (.mul (.var 0) (.var 2))))))
+  , .not (.ex (.not (.ex (.eq (.succ (.var 2)) (.add (.var 0) (.var 1))))))
+  , .not (.ex (.ex (.eq (.var 2) (.mul (.var 1) (.add (.var 0) (.var 1))))))
+  , .not (.ex (.ex (.eq (.add (.var 0) (.var 2)) (.mul (.var 1) (.var 1)))))
+  , .ex (.eq (.succ (.var 0)) (.mul (.succ (.var 0)) (.add (.var 1) (.var 1))))
+  , .ex (.eq (.succ (.var 1)) (.mul (.succ (.var 1)) (.add (.var 0) (.var 0))))
+  , .ex (.eq (.succ (.succ (.var 0))) (.add (.var 0) (.mul (.var 1) (.var 1))))
+  , .ex (.eq (.succ (.succ (.var 0))) (.mul (.var 0) (.mul (.var 1) (.var 1))))
+  , .ex (.eq (.succ (.succ (.var 0))) (.mul (.var 1) (.add (.var 0) (.var 1))))
+  , .ex (.eq (.succ (.succ (.var 0))) (.mul (.var 1) (.mul (.var 0) (.var 1))))
+  , .ex (.eq (.succ (.succ (.var 1))) (.mul (.var 0) (.add (.var 0) (.var 1))))
+  , .ex (.eq (.succ (.succ (.var 1))) (.mul (.var 0) (.mul (.var 0) (.var 1))))
+  , .ex (.eq (.succ (.succ (.var 1))) (.add (.var 1) (.mul (.var 0) (.var 0))))
+  , .ex (.eq (.succ (.succ (.var 1))) (.mul (.var 1) (.mul (.var 0) (.var 0))))
+  , .ex (.eq (.add (.var 0) (.var 0)) (.succ (.mul (.var 1) (.succ (.var 1)))))
+  , .ex (.eq (.mul (.var 0) (.var 1)) (.mul (.succ (.var 0)) (.succ (.var 1))))
+  , .ex (.eq (.add (.var 1) (.var 1)) (.succ (.mul (.var 0) (.succ (.var 0)))))
+  , .ex (.eq (.succ (.add (.var 0) (.var 0))) (.mul (.var 1) (.succ (.var 1))))
+  , .ex (.eq (.succ (.add (.var 1) (.var 1))) (.mul (.var 0) (.succ (.var 0))))
+  , .ex (.not (.ex (.eq (.succ (.var 0)) (.succ (.add (.var 1) (.var 2))))))
+  , .ex (.not (.ex (.eq (.succ (.var 0)) (.succ (.mul (.var 1) (.var 2))))))
+  , .ex (.not (.ex (.eq (.add (.var 0) (.var 1)) (.add (.var 1) (.var 2)))))
+  , .ex (.not (.ex (.eq (.mul (.var 0) (.var 1)) (.mul (.var 1) (.var 2)))))
+  ]
 
-private def wrapNot10 (l : List (Formula 0)) : List (Formula 0) :=
-  l.flatMap fun f => if f.isNot then [] else [.not f]
+private theorem holdouts_10_eq :
+    holdoutsPipelineSafe (standardDeciders 10 7) .both 7 (enumPrunedFormulas 0 10) =
+      size10_holdouts := by decide
 
-private def wrapEx10 (l : List (Formula 1)) : List (Formula 0) :=
-  l.flatMap fun f => if f.usesVarAt 0 && !f.isSplittableAnd then [.ex f] else []
+private theorem both_unsat10 {φ : Formula 0} (h : ∀ m, ¬ Sat φ m) :
+    (∀ m, UniqueSol φ m → m ≤ 7) ∧ (∀ m, MinSol φ m → m ≤ 7) :=
+  ⟨fun m hm => False.elim (h m hm.1), fun m hm => False.elim (h m hm.1)⟩
 
-private def holdouts10 (l : List (Formula 0)) : List (Formula 0) :=
-  holdoutsOf 7 (l.filter Formula.usesFreeVar)
+private theorem both_sat10 {φ : Formula 0} {w : Nat} (hw : w ≤ 7) (hs : Sat φ w) :
+    (∀ m, UniqueSol φ m → m ≤ 7) ∧ (∀ m, MinSol φ m → m ≤ 7) :=
+  ⟨fun m hm => by have := hm.2 w hs; omega, fun m hm => by have := hm.2 w hs; omega⟩
 
--- Zero-holdout sub-slices
-set_option maxRecDepth 65536 in
-private theorem s10_eqs_1 : holdouts10 (eqsAt 0 9 1) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_eqs_2 : holdouts10 (eqsAt 0 9 2) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_eqs_3 : holdouts10 (eqsAt 0 9 3) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_eqs_4 : holdouts10 (eqsAt 0 9 4) = [] := rfl
-
-set_option maxRecDepth 65536 in
-private theorem s10_notEqs_1 : holdouts10 (wrapNot10 (eqsAt 0 8 1)) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_notEqs_2 : holdouts10 (wrapNot10 (eqsAt 0 8 2)) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_notEqs_3 : holdouts10 (wrapNot10 (eqsAt 0 8 3)) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_notEqs_4 : holdouts10 (wrapNot10 (eqsAt 0 8 4)) = [] := rfl
-
-set_option maxRecDepth 65536 in
-private theorem s10_notAnds_3 : holdouts10 (wrapNot10 (andsAt 0 8 3)) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_notAnds_4 : holdouts10 (wrapNot10 (andsAt 0 8 4)) = [] := rfl
-
-set_option maxRecDepth 65536 in
-private theorem s10_exEqs_1 : holdouts10 (wrapEx10 (eqsAt 1 8 1)) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_exEqs_2 : holdouts10 (wrapEx10 (eqsAt 1 8 2)) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_exEqs_4 : holdouts10 (wrapEx10 (eqsAt 1 8 4)) = [] := rfl
-
-set_option maxRecDepth 65536 in
-private theorem s10_exNots :
-    holdouts10 (wrapEx10 ((enumPrunedFormulas 1 8).flatMap fun f =>
-      if Formula.isNot f then [] else [.not f])) = [] := rfl
-
-set_option maxRecDepth 65536 in
-set_option maxHeartbeats 800000 in
-private theorem s10_exExs : holdouts10 (wrapEx10 ((enumPrunedFormulas 2 8).flatMap fun f =>
-    if Formula.usesVarAt 0 f && !Formula.isSplittableAnd f then [.ex f] else [])) = [] := rfl
-
-set_option maxRecDepth 65536 in
-private theorem s10_exAnds_3 : holdouts10 (wrapEx10 (andsAt 1 8 3)) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_exAnds_4 : holdouts10 (wrapEx10 (andsAt 1 8 4)) = [] := rfl
-
-set_option maxRecDepth 65536 in
-private theorem s10_ands_3 : holdouts10 (andsAt 0 9 3) = [] := rfl
-set_option maxRecDepth 65536 in
-private theorem s10_ands_4 : holdouts10 (andsAt 0 9 4) = [] := rfl
-
--- 9 holdouts in `¬∃`
-private def x1 : Term 1 := .var 1
-private def y1_1 : Term 1 := .var 0
-private def x2 : Term 2 := .var 2
-private def y1_2 : Term 2 := .var 1
-private def y2_2 : Term 2 := .var 0
-
-private def s10_notEx_list : List (Formula 0) :=
-  [ .not (.ex (.eq (.mul x1 x1) (.mul x1 (.succ y1_1)))),
-    .not (.ex (.not (.eq (.add y1_1 x1) (.mul y1_1 y1_1)))),
-    .not (.ex (.not (.ex (.eq y1_2 (.mul x2 (.succ y2_2)))))),
-    .not (.ex (.not (.ex (.eq (.succ x2) (.add y2_2 y1_2))))),
-    .not (.ex (.not (.ex (.not (.eq y1_2 (.mul y2_2 x2)))))),
-    .not (.ex (.not (.ex (.not (.eq x2 (.mul y2_2 y1_2)))))),
-    .not (.ex (.ex (.eq (.add y2_2 x2) (.mul y1_2 y1_2)))),
-    .not (.ex (.ex (.eq (.add y1_2 x2) (.mul y2_2 y2_2)))),
-    .not (.ex (.and (.eq y1_1 x1) (.ex (.eq y2_2 y1_2)))) ]
-
-set_option maxRecDepth 65536 in
-set_option maxHeartbeats 1000000 in
-private theorem s10_notEx_rfl :
-    holdouts10 (wrapNot10 ((enumPrunedFormulas 1 8).flatMap fun f =>
-      if Formula.usesVarAt 0 f && !Formula.isSplittableAnd f then [.ex f] else [])) = s10_notEx_list := rfl
-
-private theorem s10_notEx_bound :
-    ∀ φ ∈ holdouts10 (wrapNot10 ((enumPrunedFormulas 1 8).flatMap fun f =>
-      if Formula.usesVarAt 0 f && !Formula.isSplittableAnd f then [.ex f] else [])),
-      ∀ m : Nat, UniqueSol φ m → m ≤ 7 := by
-  rw [s10_notEx_rfl]
-  intro φ hφ m ⟨hm, huniq⟩
-  simp only [s10_notEx_list, List.mem_cons, List.not_mem_nil, or_false] at hφ
-  rcases hφ with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · exfalso; apply hm
-    cases m with
-    | zero => exact ⟨0, by simp [x1, y1_1, Formula.eval, Term.eval, extendEnv]⟩
-    | succ m' => exact ⟨m', by simp [x1, y1_1, Formula.eval, Term.eval, extendEnv]⟩
-  · exfalso; apply hm
-    refine ⟨m + 2, ?_⟩
-    simp only [x1, y1_1, Formula.eval, Term.eval, extendEnv]
-    have hmul : (m + 2) * (m + 2) = m * m + 4 * m + 4 := by
+private theorem even_mul_succ (n : Nat) : ∃ q, q + q = n * (n + 1) := by
+  induction n with
+  | zero => exact ⟨0, rfl⟩
+  | succ k ih =>
+    rcases ih with ⟨q, hq⟩
+    refine ⟨q + k + 1, ?_⟩
+    have : (k + 1) * (k + 1 + 1) = k * (k + 1) + 2 * (k + 1) := by
       rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
     omega
-  · exfalso; apply hm
-    cases m with
-    | zero =>
-      refine ⟨1, ?_⟩
-      rintro ⟨y2, hy2⟩
-      simp [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv] at hy2
-    | succ m' =>
-      refine ⟨0, ?_⟩
-      rintro ⟨y2, hy2⟩
-      simp only [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv] at hy2
-      have hpos : 0 < (m' + 1) * (y2 + 1) := Nat.mul_pos (Nat.succ_pos m') (Nat.succ_pos y2)
-      omega
-  · exfalso; apply hm
-    refine ⟨m + 2, ?_⟩
-    rintro ⟨y2, hy2⟩
-    simp only [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv] at hy2; omega
-  · have hsat : ∀ k ≥ 1, Sat (.not (.ex (.not (.ex (.not (.eq y1_2 (.mul y2_2 x2))))))) k := by
-      intro k hk; rintro ⟨v1, hv1⟩
-      apply hv1; refine ⟨v1 + 1, ?_⟩
-      simp only [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv]
-      have : (v1 + 1) * k ≥ (v1 + 1) * 1 := Nat.mul_le_mul_left _ hk
-      omega
-    have e1 := huniq 1 (hsat 1 (by omega))
-    have e2 := huniq 2 (hsat 2 (by omega))
-    omega
-  · have hsat : ∀ k ≥ 1, Sat (.not (.ex (.not (.ex (.not (.eq x2 (.mul y2_2 y1_2))))))) k := by
-      intro k hk; rintro ⟨v1, hv1⟩
-      apply hv1
-      cases v1 with
-      | zero => exact ⟨0, by simp [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv]; omega⟩
-      | succ v1' =>
-        refine ⟨k + 1, ?_⟩
-        simp only [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv]
-        have : (k + 1) * (v1' + 1) ≥ (k + 1) * 1 := Nat.mul_le_mul_left _ (by omega)
-        omega
-    have e1 := huniq 1 (hsat 1 (by omega))
-    have e2 := huniq 2 (hsat 2 (by omega))
-    omega
-  · exfalso; apply hm
-    refine ⟨m, m * m - m, ?_⟩
-    simp only [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv]
-    have : m ≤ m * m := Nat.le_mul_self m
-    omega
-  · exfalso; apply hm
-    refine ⟨m * m - m, m, ?_⟩
-    simp only [x2, y1_2, y2_2, Formula.eval, Term.eval, extendEnv]
-    have : m ≤ m * m := Nat.le_mul_self m
-    omega
-  · exfalso; exact hm ⟨m, rfl, m, rfl⟩
 
--- 6 holdouts in `∃y1. a = b` (`sa = 3`)
-private def s10_exEq3_list : List (Formula 0) :=
-  [ .ex (.eq (.mul y1_1 y1_1) (.succ (.succ (.mul x1 x1)))),
-    .ex (.eq (.mul y1_1 y1_1) (.succ (.mul y1_1 (.succ x1)))),
-    .ex (.eq (.mul y1_1 y1_1) (.mul (.succ y1_1) (.succ x1))),
-    .ex (.eq (.mul x1 x1) (.succ (.succ (.mul y1_1 y1_1)))),
-    .ex (.eq (.mul x1 x1) (.succ (.mul x1 (.succ y1_1)))),
-    .ex (.eq (.mul x1 x1) (.mul (.succ y1_1) (.succ x1))) ]
-
-set_option maxRecDepth 65536 in
-private theorem s10_exEq3_rfl :
-    holdouts10 (wrapEx10 (eqsAt 1 8 3)) = s10_exEq3_list := rfl
-
-private theorem s10_no_sq_eq_sq_add2 (a b : Nat) (h : a * a = b * b + 2) : False := by
-  have hlt : b < a := by
-    match Nat.lt_or_ge b a with
-    | Or.inl hlt => exact hlt
-    | Or.inr hle =>
-      have : a * a ≤ b * b := Nat.mul_le_mul hle hle
-      omega
-  have hge : (b + 1) * (b + 1) ≤ a * a := Nat.mul_le_mul hlt hlt
-  have h1 : (b + 1) * (b + 1) = b * b + 2 * b + 1 := by
-    rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
+private theorem no_succ_eq_mul_dbl (a b : Nat) (h : a + 1 = (a + 1) * (b + b)) : False := by
   cases b with
-  | zero =>
-    match a with
-    | 0 | 1 | 2 => simp at h
-    | a' + 3 =>
-      have h3 : 3 ≤ a' + 3 := by omega
-      have : (a' + 3) * (a' + 3) ≥ 3 * 3 := Nat.mul_le_mul h3 h3
-      omega
-  | succ b' => omega
-
-private theorem s10_no_sq_eq_mul_add1 (a b : Nat) (h : a * a = a * (b + 1) + 1) : False := by
-  cases a with
   | zero => simp at h
-  | succ a' =>
-    have hdvd : (a' + 1) ∣ (a' + 1) * (b + 1) + 1 := by rw [← h]; exact Nat.dvd_mul_right _ _
-    have h1 : (a' + 1) ∣ 1 := (Nat.dvd_add_right (Nat.dvd_mul_right (a' + 1) (b + 1))).mp hdvd
-    have ha1 := Nat.eq_one_of_dvd_one h1
-    rw [ha1] at h; omega
-
-private theorem s10_no_sq_eq_succ_mul (a b : Nat) (h : a * a = (a + 1) * (b + 1)) : False := by
-  cases a with
-  | zero => simp at h
-  | succ a' =>
-    have hdvd1 : (a' + 2) ∣ (a' + 1) * (a' + 1) := ⟨b + 1, h⟩
-    have hdvd2 : (a' + 2) ∣ (a' + 1) * (a' + 1) + (a' + 1) := by
-      refine ⟨a' + 1, ?_⟩
-      rw [Nat.add_mul, Nat.add_mul, Nat.one_mul]; omega
-    have hdvd : (a' + 2) ∣ (a' + 1) := (Nat.dvd_add_right hdvd1).mp hdvd2
-    have hle := Nat.le_of_dvd (Nat.succ_pos a') hdvd
+  | succ b' =>
+    have : (a + 1) * (b' + 1 + (b' + 1)) ≥ (a + 1) * 2 := Nat.mul_le_mul_left _ (by omega)
     omega
 
-private theorem s10_exEq3_bound :
-    ∀ φ ∈ holdouts10 (wrapEx10 (eqsAt 1 8 3)), ∀ m : Nat, UniqueSol φ m → m ≤ 7 := by
-  rw [s10_exEq3_rfl]
-  intro φ hφ m ⟨hm, _⟩
-  simp only [s10_exEq3_list, List.mem_cons, List.not_mem_nil, or_false] at hφ
-  rcases hφ with rfl | rfl | rfl | rfl | rfl | rfl
-  · exfalso; rcases hm with ⟨y, hy⟩
-    simp only [x1, y1_1, Formula.eval, Term.eval, extendEnv] at hy
-    exact s10_no_sq_eq_sq_add2 y m hy
-  · exfalso; rcases hm with ⟨y, hy⟩
-    simp only [x1, y1_1, Formula.eval, Term.eval, extendEnv] at hy
-    exact s10_no_sq_eq_mul_add1 y m hy
-  · exfalso; rcases hm with ⟨y, hy⟩
-    simp only [x1, y1_1, Formula.eval, Term.eval, extendEnv] at hy
-    exact s10_no_sq_eq_succ_mul y m hy
-  · exfalso; rcases hm with ⟨y, hy⟩
-    simp only [x1, y1_1, Formula.eval, Term.eval, extendEnv] at hy
-    exact s10_no_sq_eq_sq_add2 m y hy
-  · exfalso; rcases hm with ⟨y, hy⟩
-    simp only [x1, y1_1, Formula.eval, Term.eval, extendEnv] at hy
-    exact s10_no_sq_eq_mul_add1 m y hy
-  · exfalso; rcases hm with ⟨y, hy⟩
-    simp only [x1, y1_1, Formula.eval, Term.eval, extendEnv] at hy
-    exact s10_no_sq_eq_succ_mul m y (by rw [Nat.mul_comm (y + 1) (m + 1)] at hy; exact hy)
+private theorem no_add2_eq_sq (b : Nat) (h : b * b = 2) : False := by
+  match b with
+  | 0 | 1 => simp at h
+  | b' + 2 =>
+    have : (b' + 2) * (b' + 2) ≥ 4 := Nat.mul_le_mul (show 2 ≤ b' + 2 by omega) (show 2 ≤ b' + 2 by omega)
+    omega
 
--- Main theorem
-private theorem mem_holdouts10 {l : List (Formula 0)} {φ : Formula 0}
-    (hl : φ ∈ l) (hu : φ.usesFreeVar = true) (hd : (!decideBound 7 φ) = true) :
-    φ ∈ holdouts10 l := by
-  simp only [holdouts10, holdoutsOf, List.mem_filter]
-  exact ⟨⟨hl, hu⟩, hd⟩
+private theorem no_add2_eq_mul_sq (a b : Nat) (h : a + 2 = a * (b * b)) : False := by
+  match a with
+  | 0 => simp at h
+  | 1 =>
+    simp at h
+    match b with
+    | 0 | 1 => simp at h
+    | b' + 2 =>
+      have : (b' + 2) * (b' + 2) ≥ 4 := Nat.mul_le_mul (show 2 ≤ b' + 2 by omega) (show 2 ≤ b' + 2 by omega)
+      omega
+  | a' + 2 =>
+    match b with
+    | 0 | 1 => simp at h
+    | b' + 2 =>
+      have h4 : (b' + 2) * (b' + 2) ≥ 4 := Nat.mul_le_mul (show 2 ≤ b' + 2 by omega) (show 2 ≤ b' + 2 by omega)
+      have := Nat.mul_le_mul_left (a' + 2) h4
+      omega
 
-private theorem mem_wrapNot10 {l : List (Formula 0)} {f : Formula 0}
-    (hf : f ∈ l) (hnot : f.isNot = false) : Formula.not f ∈ wrapNot10 l := by
-  simp only [wrapNot10, List.mem_flatMap]
-  exact ⟨f, hf, by simp [hnot]⟩
+private theorem no_add2_eq_mul_add (a b : Nat) (h : a + 2 = b * (a + b)) : False := by
+  match b with
+  | 0 | 1 => simp at h
+  | b' + 2 =>
+    have : (b' + 2) * (a + (b' + 2)) ≥ 2 * (a + 2) :=
+      Nat.mul_le_mul (show 2 ≤ b' + 2 by omega) (show a + 2 ≤ a + (b' + 2) by omega)
+    omega
 
-private theorem mem_wrapEx10 {l : List (Formula 1)} {f : Formula 1}
-    (hf : f ∈ l) (huse : (f.usesVarAt 0 && !f.isSplittableAnd) = true) : Formula.ex f ∈ wrapEx10 l := by
-  simp only [wrapEx10, List.mem_flatMap]
-  exact ⟨f, hf, by simp [huse]⟩
-
-private theorem enumPrunedTerms_zero (d : Nat) : enumPrunedTerms d 0 = [] := rfl
-private theorem enumPrunedFormulas_zero (d : Nat) : enumPrunedFormulas d 0 = [] := rfl
-private theorem enumPrunedFormulas_one (d : Nat) : enumPrunedFormulas d 1 = [] := rfl
-private theorem enumPrunedFormulas_two (d : Nat) : enumPrunedFormulas d 2 = [] := rfl
-
-theorem rayoFOA_10 : IsRayoFOA 10 7 := by
-  apply isRayoFOA_of_prunedExact 10 7 (numeralFormula 7)
-    (numeralFormula_size 7)
-    (numeralFormula_uniqueSol 7)
+theorem rayoAndMayoFOA_10 : IsRayoFOA 10 7 ∧ IsMayoFOA 10 7 := by
+  refine isRayoAndMayoFOA_same (standardDeciders 10 7) 10 7 (numeralFormula 7)
+    (numeralFormula_size 7) (numeralFormula_uniqueSol 7) ?_ ?_ ?_
   · intro s hs φ hsz m hm
-    have hge := φ.size_ge_three
+    have := φ.size_ge_three
     match s with
     | 0 | 1 | 2 => omega
     | 3 => exact Nat.le_trans (rayoFOA_3.2 φ hsz m hm) (by omega)
@@ -293,119 +124,153 @@ theorem rayoFOA_10 : IsRayoFOA 10 7 := by
     | 7 => exact Nat.le_trans (rayoFOA_7.2 φ hsz m hm) (by omega)
     | 8 => exact Nat.le_trans (rayoFOA_8.2 φ hsz m hm) (by omega)
     | 9 => exact Nat.le_trans (rayoFOA_9.2 φ hsz m hm) (by omega)
-    | s' + 10 => omega
-  · intro φ hφ m hm
-    simp only [holdoutsOf, enumPrunedExact, List.mem_filter] at hφ
-    rcases hφ with ⟨⟨hmem, hfree⟩, hdec⟩
-    rw [show (10 : Nat) = 9 + 1 from rfl, enumPrunedFormulas_step] at hmem
-    simp only [List.mem_append] at hmem
-    rcases hmem with (((heq_taut | heqs) | hnots) | hexs) | hands
-    · simp at heq_taut
-    · simp only [List.mem_flatMap, List.mem_range] at heqs
-      rcases heqs with ⟨sa, hsa, a, ha, b, hb, hφeq⟩
-      have hmem_sa : φ ∈ eqsAt 0 9 sa := by
-        simp only [eqsAt, List.mem_flatMap]
-        exact ⟨a, ha, b, hb, hφeq⟩
-      have hho := mem_holdouts10 hmem_sa hfree hdec
-      match sa with
-      | 0 => simp [enumPrunedTerms_zero] at ha
-      | 1 => rw [s10_eqs_1] at hho; cases hho
-      | 2 => rw [s10_eqs_2] at hho; cases hho
-      | 3 => rw [s10_eqs_3] at hho; cases hho
-      | 4 => rw [s10_eqs_4] at hho; cases hho
-      | sa' + 5 => omega
-    · simp only [List.mem_flatMap] at hnots
-      rcases hnots with ⟨f, hf, hφeq⟩
-      cases hnot : f.isNot with
-      | true => simp [hnot] at hφeq
-      | false =>
-        simp only [hnot, Bool.false_eq_true, ↓reduceIte, List.mem_singleton] at hφeq
-        subst hφeq
-        rw [show (9 : Nat) = 8 + 1 from rfl, enumPrunedFormulas_step] at hf
-        simp only [List.mem_append] at hf
-        rcases hf with (((hf_taut | hf_eq) | hf_not) | hf_ex) | hf_and
-        · simp at hf_taut
-        · simp only [List.mem_flatMap, List.mem_range] at hf_eq
-          rcases hf_eq with ⟨sa, hsa, a, ha, b, hb, hfeq⟩
-          have hf_sa : f ∈ eqsAt 0 8 sa := by
-            simp only [eqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hfeq⟩
-          have hho := mem_holdouts10 (mem_wrapNot10 hf_sa hnot) hfree hdec
-          match sa with
-          | 0 => simp [enumPrunedTerms_zero] at ha
-          | 1 => rw [s10_notEqs_1] at hho; cases hho
-          | 2 => rw [s10_notEqs_2] at hho; cases hho
-          | 3 => rw [s10_notEqs_3] at hho; cases hho
-          | 4 => rw [s10_notEqs_4] at hho; cases hho
-          | sa' + 5 => omega
-        · simp only [List.mem_flatMap] at hf_not
-          rcases hf_not with ⟨g, _, hg⟩
-          split at hg
-          · cases hg
-          · simp only [List.mem_singleton] at hg; subst hg; simp [Formula.isNot] at hnot
-        · have hho := mem_holdouts10 (mem_wrapNot10 hf_ex hnot) hfree hdec
-          exact s10_notEx_bound (.not f) hho m hm
-        · simp only [List.mem_flatMap, List.mem_range] at hf_and
-          rcases hf_and with ⟨sa, hsa, a, ha, hrest⟩
-          have hf_sa : f ∈ andsAt 0 8 sa := by
-            simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, hrest⟩
-          have hho := mem_holdouts10 (mem_wrapNot10 hf_sa hnot) hfree hdec
-          match sa with
-          | 0 => simp [andsAt, enumPrunedFormulas_zero] at hf_sa
-          | 1 => simp [andsAt, enumPrunedFormulas_one] at hf_sa
-          | 2 => simp [andsAt, enumPrunedFormulas_two] at hf_sa
-          | 3 => rw [s10_notAnds_3] at hho; cases hho
-          | 4 => rw [s10_notAnds_4] at hho; cases hho
-          | sa' + 5 => omega
-    · simp only [List.mem_flatMap] at hexs
-      rcases hexs with ⟨f, hf, hφeq⟩
-      cases huse : (f.usesVarAt 0 && !f.isSplittableAnd) with
-      | false => simp [huse] at hφeq
-      | true =>
-        simp only [huse, ↓reduceIte, List.mem_singleton] at hφeq
-        subst hφeq
-        rw [show (9 : Nat) = 8 + 1 from rfl, enumPrunedFormulas_step] at hf
-        simp only [List.mem_append] at hf
-        rcases hf with (((hf_taut | hf_eq) | hf_not) | hf_ex) | hf_and
-        · simp at hf_taut
-        · simp only [List.mem_flatMap, List.mem_range] at hf_eq
-          rcases hf_eq with ⟨sa, hsa, a, ha, b, hb, hfeq⟩
-          have hf_sa : f ∈ eqsAt 1 8 sa := by
-            simp only [eqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hfeq⟩
-          have hho := mem_holdouts10 (mem_wrapEx10 hf_sa huse) hfree hdec
-          match sa with
-          | 0 => simp [enumPrunedTerms_zero] at ha
-          | 1 => rw [s10_exEqs_1] at hho; cases hho
-          | 2 => rw [s10_exEqs_2] at hho; cases hho
-          | 3 => exact s10_exEq3_bound (.ex f) hho m hm
-          | 4 => rw [s10_exEqs_4] at hho; cases hho
-          | sa' + 5 => omega
-        · have hho := mem_holdouts10 (mem_wrapEx10 hf_not huse) hfree hdec
-          rw [s10_exNots] at hho; cases hho
-        · have hho := mem_holdouts10 (mem_wrapEx10 hf_ex huse) hfree hdec
-          rw [s10_exExs] at hho; cases hho
-        · simp only [List.mem_flatMap, List.mem_range] at hf_and
-          rcases hf_and with ⟨sa, hsa, a, ha, hrest⟩
-          have hf_sa : f ∈ andsAt 1 8 sa := by
-            simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, hrest⟩
-          have hho := mem_holdouts10 (mem_wrapEx10 hf_sa huse) hfree hdec
-          match sa with
-          | 0 => simp [andsAt, enumPrunedFormulas_zero] at hf_sa
-          | 1 => simp [andsAt, enumPrunedFormulas_one] at hf_sa
-          | 2 => simp [andsAt, enumPrunedFormulas_two] at hf_sa
-          | 3 => rw [s10_exAnds_3] at hho; cases hho
-          | 4 => rw [s10_exAnds_4] at hho; cases hho
-          | sa' + 5 => omega
-    · simp only [List.mem_flatMap, List.mem_range] at hands
-      rcases hands with ⟨sa, hsa, a, ha, hrest⟩
-      have hmem_sa : φ ∈ andsAt 0 9 sa := by
-        simp only [andsAt, List.mem_flatMap]; exact ⟨a, ha, hrest⟩
-      have hho := mem_holdouts10 hmem_sa hfree hdec
-      match sa with
-      | 0 => simp [andsAt, enumPrunedFormulas_zero] at hmem_sa
-      | 1 => simp [andsAt, enumPrunedFormulas_one] at hmem_sa
-      | 2 => simp [andsAt, enumPrunedFormulas_two] at hmem_sa
-      | 3 => rw [s10_ands_3] at hho; cases hho
-      | 4 => rw [s10_ands_4] at hho; cases hho
-      | sa' + 5 => omega
+    | _ + 10 => omega
+  · intro s hs φ hsz m hm
+    have := φ.size_ge_three
+    match s with
+    | 0 | 1 | 2 => omega
+    | 3 => exact Nat.le_trans (mayoFOA_3.2 φ hsz m hm) (by omega)
+    | 4 => exact Nat.le_trans (mayoFOA_4.2 φ hsz m hm) (by omega)
+    | 5 => exact Nat.le_trans (mayoFOA_5.2 φ hsz m hm) (by omega)
+    | 6 => exact Nat.le_trans (mayoFOA_6.2 φ hsz m hm) (by omega)
+    | 7 => exact Nat.le_trans (mayoFOA_7.2 φ hsz m hm) (by omega)
+    | 8 => exact Nat.le_trans (mayoFOA_8.2 φ hsz m hm) (by omega)
+    | 9 => exact Nat.le_trans (mayoFOA_9.2 φ hsz m hm) (by omega)
+    | _ + 10 => omega
+  · intro φ hho
+    rw [holdouts_10_eq] at hho
+    simp only [size10_holdouts, List.mem_cons, List.not_mem_nil, or_false] at hho
+    rcases hho with
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · -- 0: ¬∃y. S(y) = S(x) * S(x)
+      refine both_unsat10 (fun m hm => hm ⟨(m + 1) * (m + 1) - 1, ?_⟩)
+      simp only [Formula.eval, Term.eval, extendEnv]
+      have : 1 ≤ (m + 1) * (m + 1) := Nat.mul_pos (by omega) (by omega)
+      omega
+    · -- 1: ¬∃y. y + y = x * S(x)
+      refine both_unsat10 (fun m hm => ?_)
+      rcases even_mul_succ m with ⟨q, hq⟩
+      exact hm ⟨q, by simp only [Formula.eval, Term.eval, extendEnv]; exact hq⟩
+    · -- 2: ¬∃y. y + x = S(S(S(x)))
+      refine both_unsat10 (fun m hm => hm ⟨3, ?_⟩)
+      simp [Formula.eval, Term.eval, extendEnv]; omega
+    · -- 3: ¬∃y. y + x = S(x * x)
+      refine both_unsat10 (fun m hm => hm ⟨m * m + 1 - m, ?_⟩)
+      simp only [Formula.eval, Term.eval, extendEnv]
+      have : m ≤ m * m := by cases m with | zero => simp | succ k => exact Nat.le_mul_of_pos_left _ (by omega)
+      omega
+    · -- 4: ¬∃y. y + x = x * S(x)
+      refine both_unsat10 (fun m hm => hm ⟨m * m, ?_⟩)
+      simp only [Formula.eval, Term.eval, extendEnv]
+      rw [Nat.mul_add, Nat.mul_one]
+    · -- 5: ¬∃y. y + x ≠ y * y
+      refine both_unsat10 (fun m hm => hm ⟨m + 2, ?_⟩)
+      simp only [Formula.eval, Term.eval, extendEnv]
+      have : (m + 2) * (m + 2) = m * m + 4 * m + 4 := by
+        rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
+      omega
+    · -- 6: ¬∃y1. ¬∃y2. y1 = x * S(y2)
+      refine both_unsat10 (fun m hm => ?_)
+      cases m with
+      | zero =>
+        exact hm ⟨1, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2⟩
+      | succ k =>
+        exact hm ⟨0, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2⟩
+    · -- 7: ¬∃y1. ¬∃y2. S(y2) = y1 + x (sat at x = 1)
+      refine both_sat10 (w := 1) (by omega) (fun ⟨y1, hy1⟩ => hy1 ⟨y1, ?_⟩)
+      simp [Formula.eval, Term.eval, extendEnv]
+    · -- 8: ¬∃y1. ¬∃y2. S(y1) = y2 + x (sat at x = 1)
+      refine both_sat10 (w := 1) (by omega) (fun ⟨y1, hy1⟩ => hy1 ⟨y1, ?_⟩)
+      simp [Formula.eval, Term.eval, extendEnv]
+    · -- 9: ¬∃y1. ¬∃y2. S(y1) = y2 * x (sat at x = 1)
+      refine both_sat10 (w := 1) (by omega) (fun ⟨y1, hy1⟩ => hy1 ⟨y1 + 1, ?_⟩)
+      simp [Formula.eval, Term.eval, extendEnv]
+    · -- 10: ¬∃y1. ¬∃y2. S(x) = y2 + y1
+      refine both_unsat10 (fun m hm => hm ⟨m + 2, fun ⟨y2, hy2⟩ => ?_⟩)
+      simp [Formula.eval, Term.eval, extendEnv] at hy2; omega
+    · -- 11: ¬∃y1 y2. x = y1 * (y2 + y1)
+      refine both_unsat10 (fun m hm => ?_)
+      cases m with
+      | zero => exact hm ⟨0, 0, by simp [Formula.eval, Term.eval, extendEnv]⟩
+      | succ k => exact hm ⟨1, k, by simp [Formula.eval, Term.eval, extendEnv]⟩
+    · -- 12: ¬∃y1 y2. y2 + x = y1 * y1
+      refine both_unsat10 (fun m hm => hm ⟨m, m * m - m, ?_⟩)
+      simp only [Formula.eval, Term.eval, extendEnv]
+      have : m ≤ m * m := by cases m with | zero => simp | succ k => exact Nat.le_mul_of_pos_left _ (by omega)
+      omega
+    · -- 13: ∃y. S(y) = S(y) * (x + x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      exact no_succ_eq_mul_dbl y m hy
+    · -- 14: ∃y. S(x) = S(x) * (y + y)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      exact no_succ_eq_mul_dbl m y hy
+    · -- 15: ∃y. S(S(y)) = y + x * x
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      exact no_add2_eq_sq m (by omega)
+    · -- 16: ∃y. S(S(y)) = y * (x * x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      exact no_add2_eq_mul_sq y m hy
+    · -- 17: ∃y. S(S(y)) = x * (y + x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      exact no_add2_eq_mul_add y m hy
+    · -- 18: ∃y. S(S(y)) = x * (y * x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rw [Nat.mul_left_comm] at hy; exact no_add2_eq_mul_sq y m hy
+    · -- 19: ∃y. S(S(x)) = y * (y + x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rw [Nat.add_comm y m] at hy; exact no_add2_eq_mul_add m y hy
+    · -- 20: ∃y. S(S(x)) = y * (y * x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rw [← Nat.mul_assoc, Nat.mul_comm (y * y) m] at hy; exact no_add2_eq_mul_sq m y hy
+    · -- 21: ∃y. S(S(x)) = x + y * y
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      exact no_add2_eq_sq y (by omega)
+    · -- 22: ∃y. S(S(x)) = x * (y * y)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      exact no_add2_eq_mul_sq m y hy
+    · -- 23: ∃y. y + y = S(x * S(x))
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rcases even_mul_succ m with ⟨q, hq⟩; omega
+    · -- 24: ∃y. y * x = S(y) * S(x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rw [Nat.add_mul, Nat.mul_add] at hy; omega
+    · -- 25: ∃y. x + x = S(y * S(y))
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rcases even_mul_succ y with ⟨q, hq⟩; omega
+    · -- 26: ∃y. S(y + y) = x * S(x)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rcases even_mul_succ m with ⟨q, hq⟩; omega
+    · -- 27: ∃y. S(x + x) = y * S(y)
+      refine both_unsat10 (fun m ⟨y, hy⟩ => ?_)
+      simp only [Formula.eval, Term.eval, extendEnv] at hy
+      rcases even_mul_succ y with ⟨q, hq⟩; omega
+    · -- 28: ∃y1. ¬∃y2. S(y2) = S(y1 + x)
+      refine both_unsat10 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 + m, by simp [Formula.eval, Term.eval, extendEnv]⟩)
+    · -- 29: ∃y1. ¬∃y2. S(y2) = S(y1 * x)
+      refine both_unsat10 (fun m ⟨y1, hy1⟩ => hy1 ⟨y1 * m, by simp [Formula.eval, Term.eval, extendEnv]⟩)
+    · -- 30: ∃y1. ¬∃y2. y2 + y1 = y1 + x
+      refine both_unsat10 (fun m ⟨y1, hy1⟩ => hy1 ⟨m, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩)
+    · -- 31: ∃y1. ¬∃y2. y2 * y1 = y1 * x
+      refine both_unsat10 (fun m ⟨y1, hy1⟩ => hy1 ⟨m, by simp [Formula.eval, Term.eval, extendEnv]; rw [Nat.mul_comm]⟩)
+
+theorem rayoFOA_10 : IsRayoFOA 10 7 := rayoAndMayoFOA_10.1
+theorem mayoFOA_10 : IsMayoFOA 10 7 := rayoAndMayoFOA_10.2
 
 end RayoFOA

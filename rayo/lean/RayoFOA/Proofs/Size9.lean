@@ -20,7 +20,6 @@ private def size9_holdouts : List (Formula 0) :=
   , .ex (.eq (.succ (.var 1)) (.add (.var 0) (.add (.var 0) (.var 1))))
   , .ex (.eq (.succ (.var 1)) (.mul (.var 0) (.mul (.var 0) (.var 1))))
   , .ex (.eq (.succ (.var 1)) (.mul (.var 1) (.mul (.var 0) (.var 0))))
-  , .and (.eq .zero (.var 0)) (.ex (.eq (.var 1) (.succ (.var 0))))
   ]
 
 private theorem holdouts_9_eq :
@@ -75,7 +74,7 @@ theorem rayoAndMayoFOA_9 : IsRayoFOA 9 6 ∧ IsMayoFOA 9 6 := by
   · intro φ hho
     rw [holdouts_9_eq] at hho
     simp only [size9_holdouts, List.mem_cons, List.not_mem_nil, or_false] at hho
-    rcases hho with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rcases hho with rfl | rfl | rfl | rfl | rfl | rfl | rfl
     · refine unsat_bounds (fun m hm => hm ⟨m * m - m, ?_⟩)
       simp only [Formula.eval, Term.eval, extendEnv]
       have : m ≤ m * m := by cases m with | zero => simp | succ k => exact Nat.le_mul_of_pos_left _ (by omega)
@@ -96,8 +95,6 @@ theorem rayoAndMayoFOA_9 : IsRayoFOA 9 6 ∧ IsMayoFOA 9 6 := by
     · refine unsat_bounds (fun m ⟨y, hy⟩ => ?_)
       simp only [Formula.eval, Term.eval, extendEnv] at hy
       exact no_succ_eq_mul_sq m y hy
-    · refine unsat_bounds (fun m ⟨h0, y, h1⟩ => ?_)
-      simp [Formula.eval, Term.eval, extendEnv] at h0 h1; omega
 
 theorem rayoFOA_9 : IsRayoFOA 9 6 := rayoAndMayoFOA_9.1
 theorem mayoFOA_9 : IsMayoFOA 9 6 := rayoAndMayoFOA_9.2

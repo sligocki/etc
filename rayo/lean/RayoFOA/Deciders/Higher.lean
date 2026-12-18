@@ -471,4 +471,414 @@ theorem verdictHigher_sound (φ : Formula 0) : (verdictHigher φ).Holds φ := by
 
 def higherDecider : Decider := ⟨verdictHigher, verdictHigher_sound⟩
 
+
+/-! ## 3. Expanded `∃∀∀(≠)` refutation -/
+
+/-- Check if `t : Term 3` is `S^c(var i)` and return `some (i, c)`. -/
+def peelVarSucc3 : Term 3 → Option (Nat × Nat)
+  | .var i => some (i.val, 0)
+  | .succ u => (peelVarSucc3 u).map (fun (i, c) => (i, c + 1))
+  | _ => none
+
+theorem peelVarSucc3_eval (t : Term 3) (i c : Nat) (h : peelVarSucc3 t = some (i, c))
+    (env : Fin 4 → Nat) : ∃ hi : i < 4, t.eval env = env ⟨i, hi⟩ + c := by
+  induction t generalizing c with
+  | var j =>
+    simp only [peelVarSucc3, Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, rfl⟩
+    exact ⟨j.isLt, by simp [Term.eval]⟩
+  | succ u ih =>
+    simp only [peelVarSucc3, Option.map_eq_some_iff] at h
+    rcases h with ⟨⟨i', c'⟩, hu, hpair⟩
+    simp only [Prod.mk.injEq] at hpair
+    rcases hpair with ⟨rfl, rfl⟩
+    rcases ih c' hu with ⟨hi, hev⟩
+    exact ⟨hi, by simp [Term.eval, hev]; omega⟩
+  | zero => simp [peelVarSucc3] at h
+  | add _ _ => simp [peelVarSucc3] at h
+  | mul _ _ => simp [peelVarSucc3] at h
+
+/-- Check if `t` is independent of `y2` (var 1) and `y3` (var 0). -/
+def indepY2Y3 (t : Term 3) : Bool :=
+  !t.usesVarAt 0 && !t.usesVarAt 1
+
+theorem indepY2Y3_eval (t : Term 3) (h : indepY2Y3 t = true) (x y1 y2 y3 y2' y3' : Nat) :
+    t.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) =
+    t.eval (extendEnv y3' (extendEnv y2' (extendEnv y1 (fun _ => x)))) := by
+  simp only [indepY2Y3, Bool.and_eq_true, Bool.not_eq_true'] at h
+  induction t with
+  | zero => rfl
+  | var i =>
+    rcases i with ⟨iv, hiv⟩
+    match iv with
+    | 0 => simp [Term.usesVarAt] at h
+    | 1 => simp [Term.usesVarAt] at h
+    | 2 => rfl
+    | 3 => rfl
+    | iv' + 4 => omega
+  | succ u ih =>
+    simp only [Term.usesVarAt] at h
+    simp [Term.eval, ih h]
+  | add a b iha ihb =>
+    simp only [Term.usesVarAt, Bool.or_eq_false_iff] at h
+    simp [Term.eval, iha ⟨h.1.1, h.2.1⟩, ihb ⟨h.1.2, h.2.2⟩]
+  | mul a b iha ihb =>
+    simp only [Term.usesVarAt, Bool.or_eq_false_iff] at h
+    simp [Term.eval, iha ⟨h.1.1, h.2.1⟩, ihb ⟨h.1.2, h.2.2⟩]
+
+/-- If `b` is `y2 + t` or `t + y2` where `t` is independent of `y2, y3`, return `some t`. -/
+def extractAddY2Indep (b : Term 3) : Option (Term 3) :=
+  match b with
+  | .add b1 b2 =>
+    if b1 == .var ⟨1, by omega⟩ && indepY2Y3 b2 then some b2
+    else if b2 == .var ⟨1, by omega⟩ && indepY2Y3 b1 then some b1
+    else none
+  | _ => none
+
+theorem extractAddY2Indep_sound (b t : Term 3) (h : extractAddY2Indep b = some t)
+    (x y1 y2 y3 : Nat) :
+    indepY2Y3 t = true ∧
+    b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) =
+      y2 + t.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x)))) := by
+  unfold extractAddY2Indep at h
+  cases b with
+  | add b1 b2 =>
+    dsimp only at h
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      simp only [Option.some.injEq] at h
+      rcases hc with ⟨rfl, hb2⟩; subst h
+      refine ⟨hb2, ?_⟩
+      simp only [Term.eval, extendEnv]
+      rw [indepY2Y3_eval b2 hb2 x y1 y2 y3 0 0]
+    · split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc
+        simp only [Option.some.injEq] at h
+        rcases hc with ⟨rfl, hb1⟩; subst h
+        refine ⟨hb1, ?_⟩
+        simp only [Term.eval, extendEnv]
+        rw [indepY2Y3_eval b1 hb1 x y1 y2 y3 0 0, Nat.add_comm]
+      · simp at h
+  | _ => simp at h
+
+/-- Check if `a = b` is solvable in `(y2, y3)` for all `(x, y1)` (proving `∃y1. ∀y2. ∀y3. a ≠ b` is AlwaysFalse). -/
+def exAllAllNeqPair13 (a b : Term 3) : Bool :=
+  -- (a) `y3 + y2 = t` or `y2 + y3 = t` with `t` indep of y2, y3
+  if (a == .add (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) ||
+      a == .add (.var ⟨1, by omega⟩) (.var ⟨0, by omega⟩)) && indepY2Y3 b then true
+  -- (b) `y3 + c = y2 + t` or `t + y2` with `t` indep of y2, y3
+  else match peelVarSucc3 a, extractAddY2Indep b with
+  | some (0, _), some _ => true
+  | _, some _ => a == .mul (.var ⟨0, by omega⟩) (.var ⟨0, by omega⟩)
+  | _, none => false
+
+theorem exAllAllNeqPair13_sound (a b : Term 3) (h : exAllAllNeqPair13 a b = true) (x y1 : Nat) :
+    ∃ y2 y3 : Nat,
+      a.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) =
+      b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) := by
+  unfold exAllAllNeqPair13 at h
+  split at h
+  · rename_i hc
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+    rcases hc with ⟨rfl | rfl, hb⟩
+    · let tv := b.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+      refine ⟨0, tv, ?_⟩
+      rw [indepY2Y3_eval b hb x y1 0 tv 0 0]
+      simp [Term.eval, extendEnv, tv]
+    · let tv := b.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+      refine ⟨0, tv, ?_⟩
+      rw [indepY2Y3_eval b hb x y1 0 tv 0 0]
+      simp [Term.eval, extendEnv, tv]
+  · cases hb : extractAddY2Indep b with
+    | none =>
+      rw [hb] at h
+      cases hpa : peelVarSucc3 a <;> simp [hpa] at h
+    | some t =>
+      rw [hb] at h
+      cases hpa : peelVarSucc3 a with
+      | some p =>
+        rcases p with ⟨i, c⟩
+        rw [hpa] at h
+        match i with
+        | 0 =>
+          let tv := t.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+          refine ⟨c, tv, ?_⟩
+          rcases peelVarSucc3_eval a 0 c hpa (extendEnv tv (extendEnv c (extendEnv y1 (fun _ => x)))) with ⟨_, haev⟩
+          have hbev := (extractAddY2Indep_sound b t hb x y1 c tv).2
+          rw [haev, hbev]; simp [extendEnv, tv]; omega
+        | i' + 1 =>
+          simp only [beq_iff_eq] at h
+          subst h; simp [peelVarSucc3] at hpa
+      | none =>
+        rw [hpa] at h
+        simp only [beq_iff_eq] at h
+        subst h
+        let tv := t.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+        refine ⟨tv * tv - tv, tv, ?_⟩
+        have hbev := (extractAddY2Indep_sound b t hb x y1 (tv * tv - tv) tv).2
+        rw [hbev]; simp only [Term.eval, extendEnv]
+        have hle : tv ≤ tv * tv := by cases tv with | zero => simp | succ k => exact Nat.le_mul_of_pos_left _ (by omega)
+        omega
+
+
+/-! ## 4. Expanded `∃∀∃(=)` refutation -/
+
+/-- Check if `t : Term 3` is always `≥ y2` (var 1). -/
+def termGeY2 : Term 3 → Bool
+  | .var i => i.val == 1
+  | .succ u => termGeY2 u
+  | .add a b => termGeY2 a || termGeY2 b
+  | .mul a b => (termGeY2 a && termMinWithOnes [] b ≥ 1) || (termGeY2 b && termMinWithOnes [] a ≥ 1)
+  | .zero => false
+
+theorem termGeY2_sound (t : Term 3) (h : termGeY2 t = true) (env : Fin 4 → Nat) :
+    env ⟨1, by omega⟩ ≤ t.eval env := by
+  induction t with
+  | zero => simp [termGeY2] at h
+  | var i =>
+    simp only [termGeY2, beq_iff_eq] at h
+    have hi : i = ⟨1, by omega⟩ := Fin.ext h
+    rw [hi]; exact Nat.le_refl _
+  | succ u ih =>
+    simp only [termGeY2] at h
+    have := ih h; simp only [Term.eval]; omega
+  | add a b iha ihb =>
+    simp only [termGeY2, Bool.or_eq_true] at h
+    simp only [Term.eval]
+    rcases h with ha | hb
+    · have := iha ha; omega
+    · have := ihb hb; omega
+  | mul a b iha ihb =>
+    simp only [termGeY2, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Term.eval]
+    rcases h with ⟨ha, hb⟩ | ⟨hb, ha⟩
+    · have h1 := iha ha
+      have h2 := termMinWithOnes_le [] b env (by intro _ hi; simp at hi)
+      have h3 : a.eval env ≤ a.eval env * b.eval env := Nat.le_mul_of_pos_right _ (by omega)
+      omega
+    · have h1 := ihb hb
+      have h2 := termMinWithOnes_le [] a env (by intro _ hi; simp at hi)
+      have h3 : b.eval env ≤ a.eval env * b.eval env := Nat.le_mul_of_pos_left _ (by omega)
+      omega
+
+/-- If `b` is `t * S(u)` or `S(u) * t` with `t` indep of `y2, y3`, return `some t`. -/
+def extractMulSuccIndep (b : Term 3) : Option (Term 3) :=
+  match b with
+  | .mul b1 (.succ _) => if indepY2Y3 b1 then some b1 else none
+  | .mul (.succ _) b2 => if indepY2Y3 b2 then some b2 else none
+  | _ => none
+
+theorem extractMulSuccIndep_sound (b t : Term 3) (h : extractMulSuccIndep b = some t)
+    (x y1 y2 y3 : Nat) :
+    let tv := t.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+    (tv = 0 → b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) = 0) ∧
+    (tv ≠ 0 → 1 ≤ b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x))))) := by
+  unfold extractMulSuccIndep at h
+  cases b with
+  | mul b1 b2 =>
+    match b2 with
+    | .succ u =>
+      dsimp only at h
+      split at h
+      · rename_i hb1
+        simp only [Option.some.injEq] at h; subst h
+        refine ⟨fun h0 => ?_, fun hne => ?_⟩
+        · simp only [Term.eval]
+          rw [indepY2Y3_eval b1 hb1 x y1 y2 y3 0 0, h0]; simp
+        · simp only [Term.eval]
+          rw [indepY2Y3_eval b1 hb1 x y1 y2 y3 0 0]
+          exact Nat.mul_pos (Nat.pos_of_ne_zero hne) (Nat.succ_pos _)
+      · simp at h
+    | .zero | .var _ | .add _ _ | .mul _ _ =>
+      cases b1 with
+      | succ u =>
+        dsimp only at h
+        split at h
+        · rename_i hb2i
+          simp only [Option.some.injEq] at h; subst h
+          have hev := indepY2Y3_eval _ hb2i x y1 y2 y3 0 0
+          refine ⟨fun h0 => ?_, fun hne => ?_⟩
+          · rw [Term.eval, hev, h0]; simp
+          · rw [Term.eval, hev, Term.eval]
+            exact Nat.mul_pos (Nat.succ_pos _) (Nat.pos_of_ne_zero hne)
+        · simp at h
+      | _ => simp at h
+  | _ => simp at h
+
+/-- Check if `a = b` makes `∃y1. ∀y2. ∃y3. a = b` AlwaysFalse. -/
+def exAllExUnsatPair (a b : Term 3) : Bool :=
+  -- (a) `a` indep of y2, y3 and `b ≥ y2`
+  if indepY2Y3 a && termGeY2 b then true
+  -- (b) `a = y2` and `b = t * S(u)` or `b = t + u * S(v)`
+  else if a == .var ⟨1, by omega⟩ then
+    if (extractMulSuccIndep b).isSome then true
+    else match b with
+    | .add t r => indepY2Y3 t && (extractMulSuccIndep r).isSome
+    | _ => false
+  else false
+
+theorem exAllExUnsatPair_sound (a b : Term 3) (h : exAllExUnsatPair a b = true) (x y1 : Nat) :
+    ∃ y2 : Nat, ∀ y3 : Nat,
+      a.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) ≠
+      b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) := by
+  unfold exAllExUnsatPair at h
+  split at h
+  · rename_i hc
+    simp only [Bool.and_eq_true] at hc
+    let tv := a.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+    refine ⟨tv + 1, fun y3 => ?_⟩
+    rw [indepY2Y3_eval a hc.1 x y1 (tv + 1) y3 0 0]
+    have hge := termGeY2_sound b hc.2 (extendEnv y3 (extendEnv (tv + 1) (extendEnv y1 (fun _ => x))))
+    simp only [extendEnv] at hge
+    omega
+  · split at h
+    · rename_i haeq
+      have ha : a = .var ⟨1, by omega⟩ := by simpa [beq_iff_eq] using haeq
+      subst ha
+      cases hmb : extractMulSuccIndep b with
+      | some t =>
+        let tv := t.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+        by_cases htv : tv = 0
+        · refine ⟨1, fun y3 => ?_⟩
+          have h0 := (extractMulSuccIndep_sound b t hmb x y1 1 y3).1 htv
+          simp only [Term.eval, extendEnv]; omega
+        · refine ⟨0, fun y3 => ?_⟩
+          have h1 := (extractMulSuccIndep_sound b t hmb x y1 0 y3).2 htv
+          simp only [Term.eval, extendEnv]; omega
+      | none =>
+        rw [hmb] at h; simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at h
+        cases b with
+        | add t r =>
+          simp only [Bool.and_eq_true] at h
+          cases hmr : extractMulSuccIndep r with
+          | none => rw [hmr] at h; simp at h
+          | some u =>
+            let tv := t.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+            let uv := u.eval (extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x))))
+            by_cases h0 : tv = 0 ∧ uv = 0
+            · refine ⟨1, fun y3 => ?_⟩
+              have hr0 := (extractMulSuccIndep_sound r u hmr x y1 1 y3).1 h0.2
+              simp only [Term.eval, extendEnv]
+              rw [indepY2Y3_eval t h.1 x y1 1 y3 0 0]; omega
+            · refine ⟨0, fun y3 => ?_⟩
+              simp only [Term.eval, extendEnv]
+              rw [indepY2Y3_eval t h.1 x y1 0 y3 0 0]
+              by_cases ht0 : tv = 0
+              · have hu0 : uv ≠ 0 := fun hu => h0 ⟨ht0, hu⟩
+                have hr1 := (extractMulSuccIndep_sound r u hmr x y1 0 y3).2 hu0
+                omega
+              · omega
+        | _ => simp at h
+    · simp at h
+
+/-- Extended higher-quantifier verdict decider (`∃∀∀(≠)` and `∃∀∃(=)` pairs) on `PNF 0`. -/
+def verdictHigherExt (φ : Formula 0) : Verdict :=
+  match φ.toPNF with
+  | .qf _ => .unknown
+  | .ex p =>
+    match p.elimEq with
+    | .all (.all (.qf (.neq a b))) =>
+      if exAllAllNeqPair13 a b || exAllAllNeqPair13 b a then .unsat else .unknown
+    | .all (.ex (.qf (.eq a b))) =>
+      if exAllExUnsatPair a b || exAllExUnsatPair b a then .unsat else .unknown
+    | _ => .unknown
+  | .all p =>
+    match p.neg.elimEq with
+    | .all (.all (.qf (.neq a b))) =>
+      if exAllAllNeqPair13 a b || exAllAllNeqPair13 b a then .constSat else .unknown
+    | .all (.ex (.qf (.eq a b))) =>
+      if exAllExUnsatPair a b || exAllExUnsatPair b a then .constSat else .unknown
+    | _ => .unknown
+
+theorem verdictHigherExt_sound (φ : Formula 0) : (verdictHigherExt φ).Holds φ := by
+  unfold verdictHigherExt
+  cases hpnf : φ.toPNF with
+  | qf _ => simp [Verdict.Holds, Verdict.HoldsP]
+  | ex p =>
+    simp only []
+    have heq : ∀ m, Sat φ m ↔ ∃ v, p.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      exact ⟨fun hm => let ⟨v, hv⟩ := h.mpr hm; ⟨v, (p.eval_elimEq _).mpr hv⟩,
+             fun ⟨v, hv⟩ => h.mp ⟨v, (p.eval_elimEq _).mp hv⟩⟩
+    split
+    · rename_i a b hbody
+      split
+      · rename_i h
+        simp only [Bool.or_eq_true] at h
+        intro m hm
+        rcases (heq m).mp hm with ⟨y1, hall⟩
+        rw [hbody] at hall
+        rcases h with h1 | h2
+        · rcases exAllAllNeqPair13_sound a b h1 m y1 with ⟨y2, y3, heqv⟩
+          exact hall y2 y3 heqv
+        · rcases exAllAllNeqPair13_sound b a h2 m y1 with ⟨y2, y3, heqv⟩
+          exact hall y2 y3 heqv.symm
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i h
+        simp only [Bool.or_eq_true] at h
+        intro m hm
+        rcases (heq m).mp hm with ⟨y1, hall⟩
+        rw [hbody] at hall
+        rcases h with h1 | h2
+        · rcases exAllExUnsatPair_sound a b h1 m y1 with ⟨y2, hne⟩
+          rcases hall y2 with ⟨y3, heqv⟩
+          exact hne y3 heqv
+        · rcases exAllExUnsatPair_sound b a h2 m y1 with ⟨y2, hne⟩
+          rcases hall y2 with ⟨y3, heqv⟩
+          exact hne y3 heqv.symm
+      · trivial
+    · trivial
+  | all p =>
+    simp only []
+    have heq : ∀ m, Sat φ m ↔ ¬ ∃ v, p.neg.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      constructor
+      · intro hm ⟨v, hv⟩
+        exact (p.eval_neg _).mp ((p.neg.eval_elimEq _).mp hv) (h.mpr hm v)
+      · intro hnot
+        apply h.mp; intro v
+        match Classical.em (p.eval (extendEnv v (fun _ => m))) with
+        | Or.inl hv => exact hv
+        | Or.inr hnv => exact absurd ⟨v, (p.neg.eval_elimEq _).mpr ((p.eval_neg _).mpr hnv)⟩ hnot
+    split
+    · rename_i a b hbody
+      split
+      · rename_i h
+        simp only [Bool.or_eq_true] at h
+        intro m
+        have hall : ∀ n, Sat φ n := fun n => (heq n).mpr (fun ⟨y1, h'⟩ => by
+          rw [hbody] at h'
+          rcases h with h1 | h2
+          · rcases exAllAllNeqPair13_sound a b h1 n y1 with ⟨y2, y3, heqv⟩
+            exact h' y2 y3 heqv
+          · rcases exAllAllNeqPair13_sound b a h2 n y1 with ⟨y2, y3, heqv⟩
+            exact h' y2 y3 heqv.symm)
+        exact ⟨fun _ => hall 0, fun _ => hall m⟩
+      · trivial
+    · rename_i a b hbody
+      split
+      · rename_i h
+        simp only [Bool.or_eq_true] at h
+        intro m
+        have hall : ∀ n, Sat φ n := fun n => (heq n).mpr (fun ⟨y1, h'⟩ => by
+          rw [hbody] at h'
+          rcases h with h1 | h2
+          · rcases exAllExUnsatPair_sound a b h1 n y1 with ⟨y2, hne⟩
+            rcases h' y2 with ⟨y3, heqv⟩
+            exact hne y3 heqv
+          · rcases exAllExUnsatPair_sound b a h2 n y1 with ⟨y2, hne⟩
+            rcases h' y2 with ⟨y3, heqv⟩
+            exact hne y3 heqv.symm)
+        exact ⟨fun _ => hall 0, fun _ => hall m⟩
+      · trivial
+    · trivial
+
+def higherExtDecider : Decider := ⟨verdictHigherExt, verdictHigherExt_sound⟩
+
 end RayoFOA

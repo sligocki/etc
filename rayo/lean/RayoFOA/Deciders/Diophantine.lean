@@ -1344,5 +1344,615 @@ theorem verdictDioph_sound (k : Nat) (φ : Formula 0) : (verdictDioph k φ).Hold
 
 def diophDecider (k : Nat) : Decider := ⟨verdictDioph k, verdictDioph_sound k⟩
 
-end RayoFOA
 
+/-! ## 1. Unit-product / `1 = t` decider -/
+
+/-- Variable indices forced to equal `1` whenever `t.eval env = 1` (from top-level `mul`). -/
+def termForcedOneVars {d : Nat} : Term d → List Nat
+  | .var i   => [i.val]
+  | .mul a b => termForcedOneVars a ++ termForcedOneVars b
+  | _        => []
+
+theorem termForcedOneVars_sound {d : Nat} (t : Term d) (env : Fin (d + 1) → Nat)
+    (h1 : t.eval env = 1) :
+    ∀ i : Fin (d + 1), i.val ∈ termForcedOneVars t → env i = 1 := by
+  induction t with
+  | zero => simp [termForcedOneVars]
+  | var j =>
+    intro i hi
+    simp only [termForcedOneVars, List.mem_singleton] at hi
+    have hij : i = j := Fin.ext hi
+    subst hij
+    simpa [Term.eval] using h1
+  | succ _ => simp [termForcedOneVars]
+  | add _ _ => simp [termForcedOneVars]
+  | mul a b iha ihb =>
+    intro i hi
+    simp only [Term.eval] at h1
+    have hab : a.eval env = 1 ∧ b.eval env = 1 := by
+      cases ha : a.eval env with
+      | zero => rw [ha] at h1; simp at h1
+      | succ a' =>
+        cases hb : b.eval env with
+        | zero => rw [hb] at h1; simp at h1
+        | succ b' =>
+          rw [ha, hb] at h1
+          cases a' with
+          | zero => cases b' with | zero => exact ⟨rfl, rfl⟩ | succ _ => simp at h1
+          | succ a'' =>
+            simp [Nat.mul_add, Nat.add_mul] at h1; omega
+    simp only [termForcedOneVars, List.mem_append] at hi
+    rcases hi with ha | hb
+    · exact iha hab.1 i ha
+    · exact ihb hab.2 i hb
+
+/-- Lower bound on `t.eval env` assuming `env i ≥ 1` for all `i.val ∈ ones`. -/
+def termMinWithOnes {d : Nat} (ones : List Nat) : Term d → Nat
+  | .zero    => 0
+  | .var i   => if ones.contains i.val then 1 else 0
+  | .succ u  => 1 + termMinWithOnes ones u
+  | .add a b => termMinWithOnes ones a + termMinWithOnes ones b
+  | .mul a b => termMinWithOnes ones a * termMinWithOnes ones b
+
+theorem termMinWithOnes_le {d : Nat} (ones : List Nat) (t : Term d) (env : Fin (d + 1) → Nat)
+    (hones : ∀ i : Fin (d + 1), i.val ∈ ones → 1 ≤ env i) :
+    termMinWithOnes ones t ≤ t.eval env := by
+  induction t with
+  | zero => simp [termMinWithOnes, Term.eval]
+  | var i =>
+    simp only [termMinWithOnes, Term.eval]
+    cases hc : ones.contains i.val with
+    | false => exact Nat.zero_le _
+    | true =>
+      have hmem : i.val ∈ ones := by simpa [List.contains_iff_mem] using hc
+      exact hones i hmem
+  | succ u ih =>
+    simp only [termMinWithOnes, Term.eval]; omega
+  | add a b iha ihb =>
+    simp only [termMinWithOnes, Term.eval]; omega
+  | mul a b iha ihb =>
+    simp only [termMinWithOnes, Term.eval]
+    exact Nat.mul_le_mul iha ihb
+
+/-- Check if `t = 1` is unsatisfiable over `ℕ` via forced-1 factors or `a + a * c` patterns. -/
+def termEqOneUnsat {d : Nat} (t : Term d) : Bool :=
+  let ones := termForcedOneVars t
+  if termMinWithOnes ones t ≥ 2 then true
+  else
+    match t with
+    | .add a (.mul x y) =>
+      (a == x && termMinWithOnes [] y ≥ 1) || (a == y && termMinWithOnes [] x ≥ 1)
+    | .add (.mul x y) a =>
+      (a == x && termMinWithOnes [] y ≥ 1) || (a == y && termMinWithOnes [] x ≥ 1)
+    | _ => false
+
+theorem termEqOneUnsat_sound {d : Nat} (t : Term d) (h : termEqOneUnsat t = true)
+    (env : Fin (d + 1) → Nat) : t.eval env ≠ 1 := by
+  intro heq
+  unfold termEqOneUnsat at h
+  by_cases hge : termMinWithOnes (termForcedOneVars t) t ≥ 2
+  · have hones : ∀ i : Fin (d + 1), i.val ∈ termForcedOneVars t → 1 ≤ env i := by
+      intro i hi; have := termForcedOneVars_sound t env heq i hi; omega
+    have hle := termMinWithOnes_le (termForcedOneVars t) t env hones
+    omega
+  · simp only [hge, ↓reduceIte] at h
+    have aux : ∀ x y : Nat, 1 ≤ y → x + x * y ≠ 1 := by
+      intro x y hy
+      cases x with
+      | zero => simp
+      | succ k =>
+        have : (k + 1) * y ≥ 1 := Nat.mul_pos (Nat.succ_pos k) (by omega)
+        omega
+    cases t with
+    | add l r =>
+      have checkMul : ∀ (p x y : Term d),
+          ((p == x && decide (termMinWithOnes [] y ≥ 1)) || (p == y && decide (termMinWithOnes [] x ≥ 1))) = true →
+          p.eval env + x.eval env * y.eval env = 1 → False := by
+        intro p x y hm heq'
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hm
+        rcases hm with ⟨rfl, hy⟩ | ⟨rfl, hx⟩
+        · have hle := termMinWithOnes_le [] y env (by intro _ hi; simp at hi)
+          exact aux (p.eval env) (y.eval env) (by omega) heq'
+        · have hle := termMinWithOnes_le [] x env (by intro _ hi; simp at hi)
+          rw [Nat.mul_comm] at heq'
+          exact aux (p.eval env) (x.eval env) (by omega) heq'
+      cases r with
+      | mul x y =>
+        simp only [Term.eval] at heq
+        exact checkMul l x y h heq
+      | zero | var _ | succ _ | add _ _ =>
+        cases l with
+        | mul x y =>
+          simp only [Term.eval] at heq
+          rw [Nat.add_comm] at heq
+          exact checkMul _ x y h heq
+        | _ => simp at h
+    | _ => simp at h
+
+/-- Extract the non-`1` side of an equality `1 = t` or `t = 1`. -/
+def extractEqOne {d : Nat} (a b : Term d) : Option (Term d) :=
+  if a == .succ .zero then some b
+  else if b == .succ .zero then some a
+  else none
+
+/-- Peel a chain of `∃` quantifiers to reach `.qf (.eq a b)` and check `1 = t`.
+    Returns `(isUnsat, forcesXEq1)`. -/
+def checkExEqOne : {d : Nat} → PNF d → Bool × Bool
+  | _, .ex body => checkExEqOne body
+  | d, .qf (.eq a b) =>
+    match extractEqOne a b with
+    | none => (false, false)
+    | some t =>
+      (termEqOneUnsat t, (termForcedOneVars t).contains d)
+  | _, _ => (false, false)
+
+theorem checkExEqOne_unsat {d : Nat} (p : PNF d) (h : (checkExEqOne p).1 = true)
+    (env : Fin (d + 1) → Nat) : ¬ p.eval env := by
+  induction p with
+  | ex body ih =>
+    rintro ⟨v, hv⟩
+    exact ih h (extendEnv v env) hv
+  | all _ => simp [checkExEqOne] at h
+  | qf q =>
+    cases q with
+    | eq a b =>
+      simp only [checkExEqOne] at h
+      unfold extractEqOne at h
+      by_cases ha : a = .succ .zero
+      · subst ha; simp only [beq_self_eq_true, ↓reduceIte] at h
+        intro heq; simp only [PNF.eval, QF.eval, Term.eval] at heq
+        exact termEqOneUnsat_sound b h env heq.symm
+      · have hba : (a == .succ .zero) = false := beq_false_of_ne ha
+        simp only [hba, Bool.false_eq_true, ↓reduceIte] at h
+        by_cases hb : b = .succ .zero
+        · subst hb; simp only [beq_self_eq_true, ↓reduceIte] at h
+          intro heq; simp only [PNF.eval, QF.eval, Term.eval] at heq
+          exact termEqOneUnsat_sound a h env heq
+        · have hbb : (b == .succ .zero) = false := beq_false_of_ne hb
+          simp [hbb] at h
+    | neq _ _ => simp [checkExEqOne] at h
+    | and _ _ => simp [checkExEqOne] at h
+    | or _ _ => simp [checkExEqOne] at h
+
+theorem checkExEqOne_x1 {d : Nat} (p : PNF d) (h : (checkExEqOne p).2 = true)
+    (env : Fin (d + 1) → Nat) (hp : p.eval env) : env ⟨d, Nat.lt_succ_self d⟩ = 1 := by
+  induction p with
+  | ex body ih =>
+    rcases hp with ⟨v, hv⟩
+    have := ih h (extendEnv v env) hv
+    simpa [extendEnv] using this
+  | all _ => simp [checkExEqOne] at h
+  | qf q =>
+    cases q with
+    | eq a b =>
+      simp only [checkExEqOne] at h
+      unfold extractEqOne at h
+      by_cases ha : a = .succ .zero
+      · subst ha; simp only [beq_self_eq_true, ↓reduceIte] at h
+        simp only [PNF.eval, QF.eval, Term.eval] at hp
+        have hmem : _ ∈ termForcedOneVars b := List.contains_iff_mem.mp h
+        exact termForcedOneVars_sound b env hp.symm ⟨_, Nat.lt_succ_self _⟩ hmem
+      · have hba : (a == .succ .zero) = false := beq_false_of_ne ha
+        simp only [hba, Bool.false_eq_true, ↓reduceIte] at h
+        by_cases hb : b = .succ .zero
+        · subst hb; simp only [beq_self_eq_true, ↓reduceIte] at h
+          simp only [PNF.eval, QF.eval, Term.eval] at hp
+          have hmem : _ ∈ termForcedOneVars a := List.contains_iff_mem.mp h
+          exact termForcedOneVars_sound a env hp ⟨_, Nat.lt_succ_self _⟩ hmem
+        · have hbb : (b == .succ .zero) = false := beq_false_of_ne hb
+          simp [hbb] at h
+    | neq _ _ => simp [checkExEqOne] at h
+    | and _ _ => simp [checkExEqOne] at h
+    | or _ _ => simp [checkExEqOne] at h
+
+
+/-! ## 5. `S(v) = rhs` decider (`decideSuccEq`) -/
+
+/-- Check if `t.eval env ≥ env v` for all `env`. -/
+def termGeVar {d : Nat} (v : Nat) : Term d → Bool
+  | .var i => i.val == v
+  | .succ u => termGeVar v u
+  | .add a b => termGeVar v a || termGeVar v b
+  | .mul a b => (termGeVar v a && termMinWithOnes [] b ≥ 1) || (termGeVar v b && termMinWithOnes [] a ≥ 1)
+  | .zero => false
+
+theorem termGeVar_sound {d : Nat} (v : Fin (d + 1)) (t : Term d) (h : termGeVar v.val t = true)
+    (env : Fin (d + 1) → Nat) : env v ≤ t.eval env := by
+  induction t with
+  | zero => simp [termGeVar] at h
+  | var i =>
+    simp only [termGeVar, beq_iff_eq] at h
+    have hi : i = v := Fin.ext h
+    rw [hi]; exact Nat.le_refl _
+  | succ u ih =>
+    simp only [termGeVar] at h
+    have := ih h; simp only [Term.eval]; omega
+  | add a b iha ihb =>
+    simp only [termGeVar, Bool.or_eq_true] at h
+    simp only [Term.eval]
+    rcases h with ha | hb
+    · have := iha ha; omega
+    · have := ihb hb; omega
+  | mul a b iha ihb =>
+    simp only [termGeVar, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Term.eval]
+    rcases h with ⟨ha, hb⟩ | ⟨hb, ha⟩
+    · have h1 := iha ha
+      have h2 := termMinWithOnes_le [] b env (by intro _ hi; simp at hi)
+      have h3 : a.eval env ≤ a.eval env * b.eval env := Nat.le_mul_of_pos_right _ (by omega)
+      omega
+    · have h1 := ihb hb
+      have h2 := termMinWithOnes_le [] a env (by intro _ hi; simp at hi)
+      have h3 : b.eval env ≤ a.eval env * b.eval env := Nat.le_mul_of_pos_left _ (by omega)
+      omega
+
+/-- Check if `t.eval env ≥ env v + 1` for all `env`. -/
+def termGeSuccVar {d : Nat} (v : Nat) : Term d → Bool
+  | .succ u => termGeVar v u
+  | .add a b => (termGeVar v a && termMinWithOnes [] b ≥ 1) ||
+                (termGeVar v b && termMinWithOnes [] a ≥ 1) ||
+                termGeSuccVar v a || termGeSuccVar v b
+  | .mul a b => (termGeSuccVar v a && termMinWithOnes [] b ≥ 1) ||
+                (termGeSuccVar v b && termMinWithOnes [] a ≥ 1)
+  | _ => false
+
+theorem termGeSuccVar_sound {d : Nat} (v : Fin (d + 1)) (t : Term d) (h : termGeSuccVar v.val t = true)
+    (env : Fin (d + 1) → Nat) : env v + 1 ≤ t.eval env := by
+  induction t with
+  | zero => simp [termGeSuccVar] at h
+  | var _ => simp [termGeSuccVar] at h
+  | succ u =>
+    simp only [termGeSuccVar] at h
+    have := termGeVar_sound v u h env; simp only [Term.eval]; omega
+  | add a b iha ihb =>
+    simp only [termGeSuccVar, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Term.eval]
+    rcases h with ((⟨ha, hb⟩ | ⟨hb, ha⟩) | ha) | hb
+    · have h1 := termGeVar_sound v a ha env
+      have h2 := termMinWithOnes_le [] b env (by intro _ hi; simp at hi); omega
+    · have h1 := termGeVar_sound v b hb env
+      have h2 := termMinWithOnes_le [] a env (by intro _ hi; simp at hi); omega
+    · have := iha ha; omega
+    · have := ihb hb; omega
+  | mul a b iha ihb =>
+    simp only [termGeSuccVar, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Term.eval]
+    rcases h with ⟨ha, hb⟩ | ⟨hb, ha⟩
+    · have h1 := iha ha
+      have h2 := termMinWithOnes_le [] b env (by intro _ hi; simp at hi)
+      have h3 : a.eval env ≤ a.eval env * b.eval env := Nat.le_mul_of_pos_right _ (by omega)
+      omega
+    · have h1 := ihb hb
+      have h2 := termMinWithOnes_le [] a env (by intro _ hi; simp at hi)
+      have h3 : b.eval env ≤ a.eval env * b.eval env := Nat.le_mul_of_pos_left _ (by omega)
+      omega
+
+/-- Check if `t.eval env ≥ env v + 2` assuming `env i ≥ 1` for `i ∈ ones`. -/
+def termGtSuccVarWithOnes {d : Nat} (v : Nat) (ones : List Nat) : Term d → Bool
+  | .succ u =>
+    match u with
+    | .add a b => (termGeVar v a && termMinWithOnes ones b ≥ 1) ||
+                  (termGeVar v b && termMinWithOnes ones a ≥ 1)
+    | .succ w => termGeVar v w
+    | _ => false
+  | _ => false
+
+theorem termGtSuccVarWithOnes_sound {d : Nat} (v : Fin (d + 1)) (ones : List Nat) (t : Term d)
+    (h : termGtSuccVarWithOnes v.val ones t = true) (env : Fin (d + 1) → Nat)
+    (hones : ∀ i : Fin (d + 1), i.val ∈ ones → 1 ≤ env i) :
+    env v + 2 ≤ t.eval env := by
+  cases t with
+  | succ u =>
+    cases u with
+    | add a b =>
+      simp only [termGtSuccVarWithOnes, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+      simp only [Term.eval]
+      rcases h with ⟨ha, hb⟩ | ⟨hb, ha⟩
+      · have h1 := termGeVar_sound v a ha env
+        have h2 := termMinWithOnes_le ones b env hones; omega
+      · have h1 := termGeVar_sound v b hb env
+        have h2 := termMinWithOnes_le ones a env hones; omega
+    | succ w =>
+      simp only [termGtSuccVarWithOnes] at h
+      have h1 := termGeVar_sound v w h env
+      simp only [Term.eval]; omega
+    | _ => simp [termGtSuccVarWithOnes] at h
+  | _ => simp [termGtSuccVarWithOnes] at h
+
+/-- Check `S(v) = rhs`: returns `(isUnsat, forcesXEq1)`. -/
+def checkSuccVarEq {d : Nat} (v : Fin (d + 1)) (rhs : Term d) : Bool × Bool :=
+  match rhs with
+  | .add a b =>
+    if a == .var v then (termEqOneUnsat b, (termForcedOneVars b).contains d)
+    else if b == .var v then (termEqOneUnsat a, (termForcedOneVars a).contains d)
+    else (false, false)
+  | .mul a b =>
+    -- (A) `S(v) = v * b` with `b ≥ 3` → unsat
+    if a == .var v && termMinWithOnes [] b ≥ 3 then (true, false)
+    else if b == .var v && termMinWithOnes [] a ≥ 3 then (true, false)
+    -- (B/C) `S(v) = a * b` with `b ≥ S(v)` → `a = 1` forced!
+    else if termGeSuccVar v.val b then
+      let ones := termForcedOneVars a
+      let unsat := termMinWithOnes ones a ≥ 2 || termGtSuccVarWithOnes v.val ones b
+      (unsat, ones.contains d)
+    else if termGeSuccVar v.val a then
+      let ones := termForcedOneVars b
+      let unsat := termMinWithOnes ones b ≥ 2 || termGtSuccVarWithOnes v.val ones a
+      (unsat, ones.contains d)
+    else (false, false)
+  | _ => (false, false)
+
+theorem checkSuccVarEq_unsat {d : Nat} (v : Fin (d + 1)) (rhs : Term d)
+    (h : (checkSuccVarEq v rhs).1 = true) (env : Fin (d + 1) → Nat) :
+    env v + 1 ≠ rhs.eval env := by
+  intro heq
+  unfold checkSuccVarEq at h
+  cases rhs with
+  | add a b =>
+    dsimp only at h
+    split at h
+    · rename_i ha; have : a = .var v := by simpa [beq_iff_eq] using ha
+      subst this; simp only [Term.eval] at heq
+      exact termEqOneUnsat_sound b h env (by omega)
+    · split at h
+      · rename_i hb; have : b = .var v := by simpa [beq_iff_eq] using hb
+        subst this; simp only [Term.eval] at heq
+        exact termEqOneUnsat_sound a h env (by omega)
+      · simp at h
+  | mul a b =>
+    dsimp only at h
+    have aux3 : ∀ x y : Nat, y ≥ 3 → x + 1 ≠ x * y := by
+      intro x y hy he
+      cases x with
+      | zero => simp at he
+      | succ k =>
+        have : (k + 1) * y ≥ (k + 1) * 3 := Nat.mul_le_mul_left (k + 1) hy
+        omega
+    have auxGe : ∀ (p q : Term d), termGeSuccVar v.val q = true →
+        (decide (termMinWithOnes (termForcedOneVars p) p ≥ 2) ||
+         termGtSuccVarWithOnes v.val (termForcedOneVars p) q) = true →
+        env v + 1 = p.eval env * q.eval env → False := by
+      intro p q hq hcond heq'
+      have hqle := termGeSuccVar_sound v q hq env
+      have hp1 : p.eval env = 1 := by
+        cases hp : p.eval env with
+        | zero => rw [hp] at heq'; simp at heq'
+        | succ p' =>
+          cases p' with
+          | zero => rfl
+          | succ p'' =>
+            have : (p'' + 1 + 1) * q.eval env ≥ 2 * (env v + 1) := Nat.mul_le_mul (by omega) hqle
+            rw [hp] at heq'; omega
+      have hones : ∀ i : Fin (d + 1), i.val ∈ termForcedOneVars p → 1 ≤ env i := by
+        intro i hi; have := termForcedOneVars_sound p env hp1 i hi; omega
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at hcond
+      rcases hcond with h2 | hgt
+      · have := termMinWithOnes_le (termForcedOneVars p) p env hones; omega
+      · have := termGtSuccVarWithOnes_sound v (termForcedOneVars p) q hgt env hones
+        rw [hp1, Nat.one_mul] at heq'; omega
+    split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+      rcases hc with ⟨rfl, hb⟩
+      have := termMinWithOnes_le [] b env (by intro _ hi; simp at hi)
+      simp only [Term.eval] at heq
+      exact aux3 (env v) (b.eval env) (by omega) heq
+    · split at h
+      · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+        rcases hc with ⟨rfl, ha⟩
+        have := termMinWithOnes_le [] a env (by intro _ hi; simp at hi)
+        simp only [Term.eval] at heq; rw [Nat.mul_comm] at heq
+        exact aux3 (env v) (a.eval env) (by omega) heq
+      · split at h
+        · rename_i hq; simp only [Term.eval] at heq
+          exact auxGe a b hq h heq
+        · split at h
+          · rename_i hq; simp only [Term.eval] at heq; rw [Nat.mul_comm] at heq
+            exact auxGe b a hq h heq
+          · simp at h
+  | _ => simp at h
+
+theorem checkSuccVarEq_x1 {d : Nat} (v : Fin (d + 1)) (rhs : Term d)
+    (h : (checkSuccVarEq v rhs).2 = true) (env : Fin (d + 1) → Nat)
+    (heq : env v + 1 = rhs.eval env) : env ⟨d, Nat.lt_succ_self d⟩ = 1 := by
+  unfold checkSuccVarEq at h
+  cases rhs with
+  | add a b =>
+    dsimp only at h
+    split at h
+    · rename_i ha; have : a = .var v := by simpa [beq_iff_eq] using ha
+      subst this; simp only [Term.eval] at heq
+      have hmem : d ∈ termForcedOneVars b := List.contains_iff_mem.mp h
+      exact termForcedOneVars_sound b env (by omega) ⟨d, Nat.lt_succ_self d⟩ hmem
+    · split at h
+      · rename_i hb; have : b = .var v := by simpa [beq_iff_eq] using hb
+        subst this; simp only [Term.eval] at heq
+        have hmem : d ∈ termForcedOneVars a := List.contains_iff_mem.mp h
+        exact termForcedOneVars_sound a env (by omega) ⟨d, Nat.lt_succ_self d⟩ hmem
+      · simp at h
+  | mul a b =>
+    dsimp only at h
+    have auxGe : ∀ (p q : Term d), termGeSuccVar v.val q = true →
+        (termForcedOneVars p).contains d = true →
+        env v + 1 = p.eval env * q.eval env → env ⟨d, Nat.lt_succ_self d⟩ = 1 := by
+      intro p q hq hmem heq'
+      have hqle := termGeSuccVar_sound v q hq env
+      have hp1 : p.eval env = 1 := by
+        cases hp : p.eval env with
+        | zero => rw [hp] at heq'; simp at heq'
+        | succ p' =>
+          cases p' with
+          | zero => rfl
+          | succ p'' =>
+            have : (p'' + 1 + 1) * q.eval env ≥ 2 * (env v + 1) := Nat.mul_le_mul (by omega) hqle
+            rw [hp] at heq'; omega
+      exact termForcedOneVars_sound p env hp1 ⟨d, Nat.lt_succ_self d⟩ (List.contains_iff_mem.mp hmem)
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · split at h
+        · rename_i hq; simp only [Term.eval] at heq
+          exact auxGe a b hq h heq
+        · split at h
+          · rename_i hq; simp only [Term.eval] at heq; rw [Nat.mul_comm] at heq
+            exact auxGe b a hq h heq
+          · simp at h
+  | _ => simp at h
+
+def checkExSuccEq : {d : Nat} → PNF d → Bool × Bool
+  | _, .ex body => checkExSuccEq body
+  | _, .qf (.eq (.succ (.var v)) rhs) => checkSuccVarEq v rhs
+  | _, .qf (.eq lhs (.succ (.var v))) => checkSuccVarEq v lhs
+  | _, _ => (false, false)
+
+theorem checkExSuccEq_unsat {d : Nat} (p : PNF d) (h : (checkExSuccEq p).1 = true)
+    (env : Fin (d + 1) → Nat) : ¬ p.eval env := by
+  induction p with
+  | ex body ih =>
+    rintro ⟨v, hv⟩; exact ih h (extendEnv v env) hv
+  | all _ => simp [checkExSuccEq] at h
+  | qf q =>
+    cases q with
+    | eq a b =>
+      cases a with
+      | succ a' =>
+        cases a' with
+        | var v =>
+          simp only [checkExSuccEq] at h
+          intro heq; simp only [PNF.eval, QF.eval, Term.eval] at heq
+          exact checkSuccVarEq_unsat v b h env heq
+        | _ =>
+          cases b with
+          | succ b' =>
+            cases b' with
+            | var v =>
+              simp only [checkExSuccEq] at h
+              intro heq; simp only [PNF.eval, QF.eval, Term.eval] at heq
+              exact checkSuccVarEq_unsat v _ h env heq.symm
+            | _ => simp [checkExSuccEq] at h
+          | _ => simp [checkExSuccEq] at h
+      | _ =>
+        cases b with
+        | succ b' =>
+          cases b' with
+          | var v =>
+            simp only [checkExSuccEq] at h
+            intro heq; simp only [PNF.eval, QF.eval, Term.eval] at heq
+            exact checkSuccVarEq_unsat v _ h env heq.symm
+          | _ => simp [checkExSuccEq] at h
+        | _ => simp [checkExSuccEq] at h
+    | _ => simp [checkExSuccEq] at h
+
+theorem checkExSuccEq_x1 {d : Nat} (p : PNF d) (h : (checkExSuccEq p).2 = true)
+    (env : Fin (d + 1) → Nat) (hp : p.eval env) : env ⟨d, Nat.lt_succ_self d⟩ = 1 := by
+  induction p with
+  | ex body ih =>
+    rcases hp with ⟨v, hv⟩
+    have := ih h (extendEnv v env) hv
+    simpa [extendEnv] using this
+  | all _ => simp [checkExSuccEq] at h
+  | qf q =>
+    cases q with
+    | eq a b =>
+      cases a with
+      | succ a' =>
+        cases a' with
+        | var v =>
+          simp only [checkExSuccEq] at h
+          simp only [PNF.eval, QF.eval, Term.eval] at hp
+          exact checkSuccVarEq_x1 v b h env hp
+        | _ =>
+          cases b with
+          | succ b' =>
+            cases b' with
+            | var v =>
+              simp only [checkExSuccEq] at h
+              simp only [PNF.eval, QF.eval, Term.eval] at hp
+              exact checkSuccVarEq_x1 v _ h env hp.symm
+            | _ => simp [checkExSuccEq] at h
+          | _ => simp [checkExSuccEq] at h
+      | _ =>
+        cases b with
+        | succ b' =>
+          cases b' with
+          | var v =>
+            simp only [checkExSuccEq] at h
+            simp only [PNF.eval, QF.eval, Term.eval] at hp
+            exact checkSuccVarEq_x1 v _ h env hp.symm
+          | _ => simp [checkExSuccEq] at h
+        | _ => simp [checkExSuccEq] at h
+    | _ => simp [checkExSuccEq] at h
+
+/-- Verdict decider for unit-product (`1 = t`) and `S(v) = rhs` formulas on `PNF 0`. -/
+def verdictUnitSucc (φ : Formula 0) : Verdict :=
+  match φ.toPNF with
+  | .qf _ => .unknown
+  | .ex p =>
+    let body := p.elimEq
+    let (u1, x1) := checkExEqOne body
+    let (u2, x2) := checkExSuccEq body
+    if u1 || u2 then .unsat
+    else if x1 || x2 then .allLe 1
+    else .unknown
+  | .all p =>
+    let body := p.neg.elimEq
+    if (checkExEqOne body).1 || (checkExSuccEq body).1 then .constSat
+    else .unknown
+
+theorem verdictUnitSucc_sound (φ : Formula 0) : (verdictUnitSucc φ).Holds φ := by
+  unfold verdictUnitSucc
+  cases hpnf : φ.toPNF with
+  | qf _ => trivial
+  | ex p =>
+    have heq : ∀ m, Sat φ m ↔ ∃ v, p.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      exact ⟨fun hm => let ⟨v, hv⟩ := h.mpr hm; ⟨v, (p.eval_elimEq _).mpr hv⟩,
+             fun ⟨v, hv⟩ => h.mp ⟨v, (p.eval_elimEq _).mp hv⟩⟩
+    dsimp only
+    split
+    · rename_i hu
+      simp only [Bool.or_eq_true] at hu
+      intro m hm
+      rcases (heq m).mp hm with ⟨v, hv⟩
+      rcases hu with h1 | h2
+      · exact checkExEqOne_unsat p.elimEq h1 (extendEnv v (fun _ => m)) hv
+      · exact checkExSuccEq_unsat p.elimEq h2 (extendEnv v (fun _ => m)) hv
+    split
+    · rename_i hx
+      simp only [Bool.or_eq_true] at hx
+      intro m hm
+      rcases (heq m).mp hm with ⟨v, hv⟩
+      rcases hx with h1 | h2
+      · have := checkExEqOne_x1 p.elimEq h1 (extendEnv v (fun _ => m)) hv
+        simp only [extendEnv] at this; omega
+      · have := checkExSuccEq_x1 p.elimEq h2 (extendEnv v (fun _ => m)) hv
+        simp only [extendEnv] at this; omega
+    · trivial
+  | all p =>
+    have heq : ∀ m, Sat φ m ↔ ¬ ∃ v, p.neg.elimEq.eval (extendEnv v (fun _ => m)) := fun m => by
+      have h := φ.eval_toPNF (fun _ => m)
+      rw [hpnf] at h; simp only [PNF.eval] at h
+      constructor
+      · intro hm ⟨v, hv⟩
+        exact (p.eval_neg _).mp ((p.neg.eval_elimEq _).mp hv) (h.mpr hm v)
+      · intro hnot
+        apply h.mp; intro v
+        match Classical.em (p.eval (extendEnv v (fun _ => m))) with
+        | Or.inl hv => exact hv
+        | Or.inr hnv => exact absurd ⟨v, (p.neg.eval_elimEq _).mpr ((p.eval_neg _).mpr hnv)⟩ hnot
+    dsimp only
+    split
+    · rename_i hu
+      simp only [Bool.or_eq_true] at hu
+      intro m
+      have hall : ∀ n, Sat φ n := fun n => (heq n).mpr (fun ⟨v, hv⟩ => by
+        rcases hu with h1 | h2
+        · exact checkExEqOne_unsat p.neg.elimEq h1 (extendEnv v (fun _ => n)) hv
+        · exact checkExSuccEq_unsat p.neg.elimEq h2 (extendEnv v (fun _ => n)) hv)
+      exact ⟨fun _ => hall 0, fun _ => hall m⟩
+    · trivial
+
+def unitSuccDecider : Decider := ⟨verdictUnitSucc, verdictUnitSucc_sound⟩
+
+end RayoFOA

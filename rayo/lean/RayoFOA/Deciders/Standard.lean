@@ -6,6 +6,7 @@ import RayoFOA.Deciders.PolyQF
 import RayoFOA.Deciders.PNF
 import RayoFOA.Deciders.UnivInst
 import RayoFOA.Deciders.PolyPos
+import RayoFOA.Deciders.Conj
 import RayoFOA.Deciders.Diophantine
 import RayoFOA.Deciders.Higher
 
@@ -30,8 +31,11 @@ def standardDeciders (exBound k : Nat) : List Decider :=
   , polyQFDecider
   , pnfDecider
   , univInstDecider
+  , conjDecider k
   , diophDecider k
+  , unitSuccDecider
   , higherDecider
+  , higherExtDecider
   , polyPosDecider
   , evalExactDecider 3 12 k
   ]

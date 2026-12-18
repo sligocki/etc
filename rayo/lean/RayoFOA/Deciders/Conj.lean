@@ -3,6 +3,7 @@ import RayoFOA.Deciders.PolyQF
 import RayoFOA.Deciders.UnivInst
 import RayoFOA.Deciders.UnusedEx
 import RayoFOA.Deciders.PolyPos
+import RayoFOA.Deciders.Verdict
 
 /-!
 # Decider 7: Conjunction, Negated-Conjunction & `∃(A ∧ B)` Decider (`Conj`)
@@ -162,5 +163,44 @@ theorem decideConj_sound (k : Nat) (φ : Formula 0) (h : decideConj k φ = true)
   | .eq _ _ | .ex (.eq _ _) | .ex (.not _) | .ex (.ex _)
   | .not (.eq _ _) | .not (.not _) | .not (.ex _) =>
     simp [decideConj] at h
+
+/-- Verdict decider for conjunctions: proves `∀ m, Sat φ m → m ≤ k` (`.allLe k`). -/
+def verdictConj (k : Nat) (φ : Formula 0) : Verdict :=
+  if decideConj k φ then .allLe k else .unknown
+
+theorem verdictConj_sound (k : Nat) (φ : Formula 0) : (verdictConj k φ).Holds φ := by
+  unfold verdictConj
+  split
+  · rename_i h
+    match φ with
+    | .and a b =>
+      simp only [decideConj, Bool.or_eq_true] at h
+      intro m ⟨ha, hb⟩
+      rcases h with ((h1 | h2) | h3) | h4
+      · exact absurd ha (decideUnsat_sound a h1 m)
+      · exact absurd hb (decideUnsat_sound b h2 m)
+      · exact decideQFAllLe_sound k a h3 m ha
+      · exact decideQFAllLe_sound k b h4 m hb
+    | .not (.and a b) =>
+      simp only [decideConj, Bool.and_eq_true] at h
+      intro m hnot
+      exfalso
+      have ha : Sat a m := Classical.byContradiction (decideUnsat_sound (.not a) h.1 m)
+      have hb : Sat b m := Classical.byContradiction (decideUnsat_sound (.not b) h.2 m)
+      exact hnot ⟨ha, hb⟩
+    | .ex (.and a b) =>
+      simp only [decideConj, Bool.or_eq_true] at h
+      intro m ⟨y, ha, hb⟩
+      rcases h with ((h1 | h2) | h3) | h4
+      · exact absurd ha (innerNotExUnsat_sound a h1 _)
+      · exact absurd hb (innerNotExUnsat_sound b h2 _)
+      · exact tryExEqSubst_sound k a b m y ha hb h3
+      · exact tryExEqSubst_sound k b a m y hb ha h4
+    | .eq _ _ | .ex (.eq _ _) | .ex (.not _) | .ex (.ex _)
+    | .not (.eq _ _) | .not (.not _) | .not (.ex _) =>
+      simp [decideConj] at h
+  · trivial
+
+def conjDecider (k : Nat) : Decider := ⟨verdictConj k, verdictConj_sound k⟩
 
 end RayoFOA

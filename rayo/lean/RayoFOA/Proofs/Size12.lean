@@ -15,14 +15,15 @@ import RayoFOA.Proofs.Size12Chunk4
 import RayoFOA.Proofs.Size12Chunk5
 import RayoFOA.Proofs.Size12Chunk6
 import RayoFOA.Proofs.Size12Chunk7
+import RayoFOA.Proofs.Mordell
 
 /-!
-# Proof that `Rayo_FOA(12) = 12` (modulo the Mordell curve `y² = x³ + 2`)
+# Proof that `Rayo_FOA(12) = 12`
 
 Champion formula: `x = SSS0 * SSSS0` (AST size 12, unique solution `k = 12`).
 Decomposes `enumPrunedFormulas 0 12` (61,971 → 48,258 after `PrunedEnum2Sound`)
-symbolically by top-level constructors across `Size12Chunk1..7`, leaving only
-the single Mordell curve hypothesis `∀ a b : Nat, a * a ≠ b * (b * b) + 2`.
+symbolically by top-level constructors across `Size12Chunk1..7`, discharging
+the Mordell curve `y² = x³ + 2` via `RayoFOA.Proofs.Mordell`.
 -/
 
 namespace RayoFOA
@@ -502,5 +503,9 @@ theorem rayoFOA_12_of_mordell (hMordell : ∀ a b : Nat, a * a ≠ b * (b * b) +
       | 4 => rw [s12_ands_4] at hho; cases hho
       | 5 => exact s12_ands_5_bound _ hho m hm
       | sa' + 6 => omega
+
+/-- Unconditional proof that `Rayo_FOA(12) = 12`. -/
+theorem rayoFOA_12 : IsRayoFOA 12 12 :=
+  rayoFOA_12_of_mordell (fun a b h => square_ne_cube_add_two ⟨a, b, h⟩)
 
 end RayoFOA

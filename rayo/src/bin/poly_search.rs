@@ -834,33 +834,60 @@ fn build_rhs2_terms(max_size: usize) -> Vec<Vec<Term>> {
     by_size
 }
 
-/// Check if `x * (y + c) + a = P(y)` has a provably unique prime-remainder
-/// solution where `rem_big = P(-c) - a` and `eval_p(y)` computes `P(y)`.
+/// Check if `x * (y + c) + a = P(y)` has a provably unique (Rayo) or exact-min
+/// (Mayo) prime-remainder solution where `rem_big = P(-c) - a` and `eval_p(y)` computes `P(y)`.
+///
+/// In Mayo mode, also accepts `|R| = m * q` with `1 <= m < c` and `q >= c` prime:
+/// every divisor of `|R|` that is `>= c` has the form `d' * q` for `d' | m`, so
+/// `min_{d' | m} x(d' * q)` is the exact minimum solution.
 fn check_unique_prime_rem(
     rem_i128: Option<i128>,
     rem_big_fn: impl FnOnce() -> BigInt,
-    eval_p: impl FnOnce(&BigUint) -> BigUint,
+    eval_p: impl Fn(&BigUint) -> BigUint,
     a: u64,
     c: u64,
+    mayo: bool,
 ) -> Option<BigUint> {
     if c < 2 {
         return None;
     }
+    let a_big = BigUint::from(a);
+    let c_big = BigUint::from(c);
+
+    let min_over_cofactor_u64 = |m: u64, q: u64| -> Option<BigUint> {
+        let mut best: Option<BigUint> = None;
+        for d_prime in 1..=m {
+            if m % d_prime == 0 {
+                let d = d_prime * q;
+                let y = BigUint::from(d - c);
+                let py = eval_p(&y);
+                if py >= a_big {
+                    let num = py - &a_big;
+                    let denom = BigUint::from(d);
+                    debug_assert!((&num % &denom).is_zero());
+                    let x = num / denom;
+                    if best.as_ref().map_or(true, |b| x < *b) {
+                        best = Some(x);
+                    }
+                }
+            }
+        }
+        best
+    };
+
     if let Some(r_i128) = rem_i128 {
         if r_i128 == 0 {
             return None;
         }
         let abs_u128 = r_i128.unsigned_abs();
         if let Ok(r_u64) = u64::try_from(abs_u128) {
-            if r_u64 >= c && is_prime_u64(r_u64) {
-                let y = BigUint::from(r_u64 - c);
-                let py = eval_p(&y);
-                let a_big = BigUint::from(a);
-                if py >= a_big {
-                    let num = py - a_big;
-                    let denom = BigUint::from(r_u64);
-                    debug_assert!((&num % &denom).is_zero());
-                    return Some(num / denom);
+            let max_m = if mayo { c - 1 } else { 1 };
+            for m in 1..=max_m {
+                if r_u64 % m == 0 {
+                    let q = r_u64 / m;
+                    if q >= c && is_prime_u64(q) {
+                        return min_over_cofactor_u64(m, q);
+                    }
                 }
             }
             return None;
@@ -872,15 +899,30 @@ fn check_unique_prime_rem(
         return None;
     }
     let abs_r = r.magnitude();
-    let c_big = BigUint::from(c);
-    if *abs_r >= c_big && is_prime_big(abs_r) {
-        let y = abs_r - &c_big;
-        let py = eval_p(&y);
-        let a_big = BigUint::from(a);
-        if py >= a_big {
-            let num = py - a_big;
-            debug_assert!((&num % abs_r).is_zero());
-            return Some(num / abs_r);
+    let max_m = if mayo { c - 1 } else { 1 };
+    for m in 1..=max_m {
+        let m_big = BigUint::from(m);
+        if (abs_r % &m_big).is_zero() {
+            let q = abs_r / &m_big;
+            if q >= c_big && is_prime_big(&q) {
+                let mut best: Option<BigUint> = None;
+                for d_prime in 1..=m {
+                    if m % d_prime == 0 {
+                        let d = &q * BigUint::from(d_prime);
+                        let y = &d - &c_big;
+                        let py = eval_p(&y);
+                        if py >= a_big {
+                            let num = py - &a_big;
+                            debug_assert!((&num % &d).is_zero());
+                            let x = num / d;
+                            if best.as_ref().map_or(true, |b| x < *b) {
+                                best = Some(x);
+                            }
+                        }
+                    }
+                }
+                return best;
+            }
         }
     }
     None
@@ -998,7 +1040,7 @@ fn is_prime_big(n: &BigUint) -> bool {
 /// If `∃y. x * (y + c) + a = P(y)` has a provably unique solution `x ∈ N`,
 /// return `Some(x)`. Uses a fast zero-allocation `i128`/`u64` path before
 /// touching `BigInt`/`BigUint`.
-fn check_unique_div(coeffs: &[u128], a: u64, c: u64) -> Option<BigUint> {
+fn check_unique_div(coeffs: &[u128], a: u64, c: u64, mayo: bool) -> Option<BigUint> {
     if coeffs_degree(coeffs) == 0 {
         return None;
     }
@@ -1011,14 +1053,31 @@ fn check_unique_div(coeffs: &[u128], a: u64, c: u64) -> Option<BigUint> {
             }
             let abs_r_u128 = r_i128.unsigned_abs();
             if let Ok(r_u64) = u64::try_from(abs_r_u128) {
-                if c >= 2 && r_u64 >= c && is_prime_u64(r_u64) {
-                    let y = BigUint::from(r_u64 - c);
-                    let py = eval_biguint(coeffs, &y);
-                    let a_big = BigUint::from(a);
-                    if py >= a_big {
-                        return Some((py - a_big) / BigUint::from(r_u64));
+                if c >= 2 {
+                    let max_m = if mayo { c - 1 } else { 1 };
+                    for m in 1..=max_m {
+                        if r_u64 % m == 0 {
+                            let q = r_u64 / m;
+                            if q >= c && is_prime_u64(q) {
+                                let a_big = BigUint::from(a);
+                                let mut best: Option<BigUint> = None;
+                                for d_prime in 1..=m {
+                                    if m % d_prime == 0 {
+                                        let d = d_prime * q;
+                                        let y = BigUint::from(d - c);
+                                        let py = eval_biguint(coeffs, &y);
+                                        if py >= a_big {
+                                            let x = (py - &a_big) / BigUint::from(d);
+                                            if best.as_ref().map_or(true, |b| x < *b) {
+                                                best = Some(x);
+                                            }
+                                        }
+                                    }
+                                }
+                                return best;
+                            }
+                        }
                     }
-                    return None;
                 }
                 let small_limit = if c == 1 { 10_000 } else { c.saturating_mul(c) };
                 if r_u64 <= small_limit {
@@ -1034,7 +1093,7 @@ fn check_unique_div(coeffs: &[u128], a: u64, c: u64) -> Option<BigUint> {
                                     if py >= a_big {
                                         let x = (py - &a_big) / BigUint::from(cand);
                                         sols.insert(x);
-                                        if sols.len() >= 2 {
+                                        if !mayo && sols.len() >= 2 {
                                             return None;
                                         }
                                     }
@@ -1043,7 +1102,9 @@ fn check_unique_div(coeffs: &[u128], a: u64, c: u64) -> Option<BigUint> {
                         }
                         d += 1;
                     }
-                    if sols.len() == 1 {
+                    if mayo {
+                        return sols.into_iter().next();
+                    } else if sols.len() == 1 {
                         return sols.into_iter().next();
                     }
                 }
@@ -1061,13 +1122,32 @@ fn check_unique_div(coeffs: &[u128], a: u64, c: u64) -> Option<BigUint> {
     let c_big = BigUint::from(c);
     let a_big = BigUint::from(a);
 
-    if c >= 2 && *abs_r >= c_big && is_prime_big(abs_r) {
-        let y = abs_r - &c_big;
-        let py = eval_biguint(coeffs, &y);
-        if py >= a_big {
-            let num = py - &a_big;
-            debug_assert!((&num % abs_r).is_zero());
-            return Some(num / abs_r);
+    if c >= 2 {
+        let max_m = if mayo { c - 1 } else { 1 };
+        for m in 1..=max_m {
+            let m_big = BigUint::from(m);
+            if (abs_r % &m_big).is_zero() {
+                let q = abs_r / &m_big;
+                if q >= c_big && is_prime_big(&q) {
+                    let mut best: Option<BigUint> = None;
+                    for d_prime in 1..=m {
+                        if m % d_prime == 0 {
+                            let d = &q * BigUint::from(d_prime);
+                            let y = &d - &c_big;
+                            let py = eval_biguint(coeffs, &y);
+                            if py >= a_big {
+                                let num = py - &a_big;
+                                debug_assert!((&num % &d).is_zero());
+                                let x = num / d;
+                                if best.as_ref().map_or(true, |b| x < *b) {
+                                    best = Some(x);
+                                }
+                            }
+                        }
+                    }
+                    return best;
+                }
+            }
         }
     }
 
@@ -1219,6 +1299,7 @@ fn print_usage() {
            --no-chains       Disable power-chain DP augmentation\n\
            --table-cap <S>   Max y-poly AST size kept in RAM (default: 18)\n\
            --pretty          Format formulas in compact math notation\n\
+           --mayo            Search for Mayo_FOA (min solution) instead of Rayo_FOA\n\
            --threads <N>     Number of worker threads (default: available cores)\n\
            -h, --help        Show this help message"
     );
@@ -1240,6 +1321,7 @@ fn main() {
     let mut use_chains = true;
     let mut table_cap: usize = DEFAULT_TABLE_CAP;
     let mut pretty = false;
+    let mut mayo = false;
     let mut threads: usize = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
@@ -1279,6 +1361,9 @@ fn main() {
             }
             "--pretty" => {
                 pretty = true;
+            }
+            "--mayo" => {
+                mayo = true;
             }
             "--threads" => {
                 i += 1;
@@ -1392,7 +1477,7 @@ fn main() {
                                 if a > 0 && starts_with_succ {
                                     return;
                                 }
-                                if let Some(x) = check_unique_div(coeffs, a as u64, c as u64) {
+                                if let Some(x) = check_unique_div(coeffs, a as u64, c as u64, mayo) {
                                     let is_better = match best_local {
                                         None => true,
                                         Some((cur_x, _)) => x > *cur_x,
@@ -1472,6 +1557,7 @@ fn main() {
                                 },
                                 a as u64,
                                 c as u64,
+                                mayo,
                             ) {
                                 let is_better = match &local_best {
                                     None => true,
@@ -1556,6 +1642,7 @@ fn main() {
                                     },
                                     a as u64,
                                     c as u64,
+                                    mayo,
                                 ) {
                                     let cand = Champion::from_direct(
                                         x,
@@ -1607,6 +1694,7 @@ fn main() {
                                         |y3| y3.pow(deg_total as u32) + BigUint::from(d as u64),
                                         a as u64,
                                         c as u64,
+                                        mayo,
                                     ) {
                                         let mut factors = Vec::with_capacity(total_factors);
                                         for _ in 0..e3 {
@@ -1697,7 +1785,8 @@ fn main() {
         }
     }
 
-    println!("\n| n | Rayo_FOA(n) ≥ | Champion Formula | Time |");
+    let label = if mayo { "Mayo_FOA(n) ≥" } else { "Rayo_FOA(n) ≥" };
+    println!("\n| n | {} | Champion Formula | Time |", label);
     println!("|---:|---:|---|---:|");
     for (n, k, f, t) in rows {
         println!("| {} | {} | `{}` | {:.3}s |", n, k, f, t);

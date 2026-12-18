@@ -1,7 +1,9 @@
-import RayoFOA.Deciders.Standard
+import RayoFOA.Deciders.UnivInst
+import RayoFOA.Deciders.PolyPos
+import RayoFOA.Deciders.Verdict
 
 /-!
-# Domination & Inner-Tautology `Verdict` Deciders + `standardDecidersV3`
+# Domination & Inner-Tautology `Verdict` Deciders
 
 Provides `Verdict`-producing deciders for:
 - `innerExTautDecider`: inner existential tautology refutation (`.unsat`)
@@ -9,9 +11,6 @@ Provides `Verdict`-producing deciders for:
 - `forallExDom2Decider`: `¬∃y1. ¬∃y2. a = b` small-`x` witnesses via linear `y2` (`.witness c`)
 - `exForallEqBoundDecider`: `∃y1. ¬∃y2. ¬(a = b)` upper bound via `y2 ∈ {0, 1}` (`.allLe k`)
 - `exNotExExDomDecider`: `∃y1. ¬∃y2 y3. a = b` small-`x` witnesses via `eqBivUnsat2` (`.witness cx`)
-
-Defines `standardDecidersV3` extending `standardDecidersV2` in its own module so
-`Small`, `Size9`, `Size10`, and `Size11` (pinned to `V2`) never need to recompile.
 -/
 
 namespace RayoFOA
@@ -405,38 +404,5 @@ theorem verdictExNotExExDom_sound (φ : Formula 0) : (verdictExNotExExDom φ).Ho
     trivial
 
 def exNotExExDomDecider : Decider := ⟨verdictExNotExExDom, verdictExNotExExDom_sound⟩
-
-/-! ## 7. `standardDecidersV3` -/
-
-/-- V3 standard pipeline: adds `innerExTautDecider`, `notExExDom2Decider`,
-    `forallExDom2Decider`, `exForallEqBoundDecider`, and `exNotExExDomDecider`
-    before `evalExactDecider`. -/
-def standardDecidersV3 (exBound k : Nat) : List Decider :=
-  [ freeVarDecider
-  , evalDecider 2 3
-  , polyQFDecider
-  , pnfDecider
-  , univInstDecider
-  , innerExTautDecider
-  , conjDecider k
-  , diophDecider k
-  , unitSuccDecider
-  , bivModDecider
-  , multiVarModDecider
-  , notExAddBoundDecider k
-  , exBivBoundDecider k
-  , higherDecider
-  , higherExtDecider
-  , forallExUnsatDecider
-  , forallExBoundDecider k
-  , exNotExDecider
-  , notExExDom2Decider
-  , forallExDom2Decider
-  , exForallEqBoundDecider k
-  , exNotExExDomDecider
-  , polyPosDecider
-  , evalDecider exBound k
-  , evalExactDecider 3 12 k
-  ]
 
 end RayoFOA

@@ -7,7 +7,7 @@ import RayoFOA.Deciders.Standard
 namespace RayoFOA
 
 def ds11 : List Decider :=
-  standardDecidersV2 10 9
+  standardDecidersV3 10 9
 
 def holdouts11 (l : List (Formula 0)) : List (Formula 0) :=
   holdoutsPipelineSafe ds11 .both 9 l

@@ -10,23 +10,24 @@ import RayoFOA.Deciders.Conj
 import RayoFOA.Deciders.Diophantine
 import RayoFOA.Deciders.MultiVarMod
 import RayoFOA.Deciders.Higher
+import RayoFOA.Deciders.Domination
 
 /-!
 # Versioned Standard `Decider` Pipelines
 
 Bundles the modular `Verdict`-producing deciders into versioned standard
-pipelines (`standardDecidersV1`, `standardDecidersV2`, ...), with
-`standardDeciders` aliased to the latest version.
+pipelines (`standardDecidersV1`, `standardDecidersV2`, `standardDecidersV3`),
+with `standardDeciders` aliased to the latest version.
 
-Proofs can pin a specific version (e.g. `standardDecidersV1`) so adding new
-deciders in `V2+` never breaks or invalidates existing proof `.olean`s, and
-older proofs can be upgraded to newer versions whenever desired to shrink
+Proofs can pin a specific version (e.g. `standardDecidersV3`) so adding new
+deciders in future versions never breaks or invalidates existing proof `.olean`s,
+and older proofs can be upgraded to newer versions whenever desired to shrink
 their manual holdout lists.
 -/
 
 namespace RayoFOA
 
-/-- V1 standard pipeline (used by `Small`, `Size9`, `Size10`). -/
+/-- V1 standard pipeline. -/
 def standardDecidersV1 (exBound k : Nat) : List Decider :=
   [ freeVarDecider
   , evalDecider exBound k
@@ -69,8 +70,39 @@ def standardDecidersV2 (exBound k : Nat) : List Decider :=
   , evalExactDecider 3 12 k
   ]
 
+/-- V3 standard pipeline: adds `innerExTautDecider`, `notExExDom2Decider`,
+    `forallExDom2Decider`, `exForallEqBoundDecider`, and `exNotExExDomDecider`
+    before `evalExactDecider`. -/
+def standardDecidersV3 (exBound k : Nat) : List Decider :=
+  [ freeVarDecider
+  , evalDecider 2 3
+  , polyQFDecider
+  , pnfDecider
+  , univInstDecider
+  , innerExTautDecider
+  , conjDecider k
+  , diophDecider k
+  , unitSuccDecider
+  , bivModDecider
+  , multiVarModDecider
+  , notExAddBoundDecider k
+  , exBivBoundDecider k
+  , higherDecider
+  , higherExtDecider
+  , forallExUnsatDecider
+  , forallExBoundDecider k
+  , exNotExDecider
+  , notExExDom2Decider
+  , forallExDom2Decider
+  , exForallEqBoundDecider k
+  , exNotExExDomDecider
+  , polyPosDecider
+  , evalDecider exBound k
+  , evalExactDecider 3 12 k
+  ]
+
 /-- Alias to the latest standard pipeline version. -/
 abbrev standardDeciders (exBound k : Nat) : List Decider :=
-  standardDecidersV2 exBound k
+  standardDecidersV3 exBound k
 
 end RayoFOA

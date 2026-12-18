@@ -14,7 +14,7 @@ import RayoFOA.Proofs.Size11.Chunk6
 
 Champion formula: `x = SSS0 * SSS0` (AST size 11, unique solution `k = 9`).
 Uses `isRayoAndMayoFOA_same` with `ds11` across 6 parallel chunks in
-`Proofs/Size11/Chunk1..6.lean` (52 holdouts total, 0 `sorry`, 0 `native_decide`).
+`Proofs/Size11/Chunk1..6.lean` (18 holdouts total, 0 `sorry`, 0 `native_decide`).
 -/
 
 namespace RayoFOA
@@ -49,14 +49,6 @@ private theorem even_sq_sub (n : Nat) : ∃ q, q + q + n = n * n := by
     rcases ih with ⟨q, hq⟩
     refine ⟨q + k, ?_⟩
     have : (k + 1) * (k + 1) = k * k + 2 * k + 1 := by
-      rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
-    omega
-
-private theorem mul_succ_even (n : Nat) : n * (n + 1) % 2 = 0 := by
-  induction n with
-  | zero => rfl
-  | succ k ih =>
-    have : (k + 1) * (k + 1 + 1) = k * (k + 1) + 2 * (k + 1) := by
       rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
     omega
 
@@ -108,13 +100,10 @@ theorem rayoAndMayoFOA_11 : IsRayoFOA 11 9 ∧ IsMayoFOA 11 9 := by
       · refine both_unsat11 (fun m hm => ?_)
         rcases even_sq_sub m with ⟨q, hq⟩
         exact hm ⟨q, by simp only [Formula.eval, Term.eval, extendEnv]; omega⟩
-    · -- Chunk 2 (19 holdouts)
+    · -- Chunk 2 (7 holdouts)
       rw [size11_chunk2_eq] at hc2
       simp only [size11_chunk2_holdouts, List.mem_cons, List.not_mem_nil, or_false] at hc2
-      rcases hc2 with
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-        rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-      · refine both_sat11 (w := 2) (by omega) (fun ⟨y1, hy1⟩ => hy1 ⟨y1, by simp [Formula.eval, Term.eval, extendEnv]⟩)
+      rcases hc2 with rfl | rfl | rfl | rfl | rfl | rfl | rfl
       · refine both_unsat11 (fun m hm => hm ⟨m + 3, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2; omega⟩)
       · refine both_unsat11 (fun m hm => hm ⟨m + m + 1, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2; omega⟩)
       · refine both_unsat11 (fun m hm => hm ⟨m * m + 1, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2; omega⟩)
@@ -135,46 +124,6 @@ theorem rayoAndMayoFOA_11 : IsRayoFOA 11 9 ∧ IsMayoFOA 11 9 := by
             have hsq : (k + 2) * (k + 2) = (k + 1) * (k + 1) + 2 * (k + 1) + 1 := by
               rw [show k + 2 = (k + 1) + 1 by omega, Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
             omega
-      · refine both_sat11 (w := 1) (by omega) (fun ⟨y1, y2, hy⟩ => ?_)
-        simp only [Formula.eval, Term.eval, extendEnv] at hy
-        have h1 : y2 * (y1 * (y2 + 1)) = y1 * (y2 * (y2 + 1)) := by rw [Nat.mul_left_comm]
-        have h2 : (y1 * (y2 * (y2 + 1))) % 2 = 0 := by rw [Nat.mul_mod, mul_succ_even, Nat.mul_zero]
-        rw [h1] at hy; omega
-      · refine both_sat11 (w := 1) (by omega) (fun ⟨y1, y2, hy⟩ => ?_)
-        simp only [Formula.eval, Term.eval, extendEnv] at hy
-        have h2 : (y2 * (y1 * (y1 + 1))) % 2 = 0 := by rw [Nat.mul_mod, mul_succ_even, Nat.mul_zero]
-        omega
-      · refine both_sat11 (w := 1) (by omega) (fun ⟨y1, y2, hy⟩ => ?_)
-        simp only [Formula.eval, Term.eval, extendEnv] at hy
-        have h1 : (y2 + 1) * (y2 * y1) = y1 * (y2 * (y2 + 1)) := by
-          rw [Nat.mul_comm y2 y1, Nat.mul_left_comm, Nat.mul_comm (y2 + 1) y2]
-        have h2 : (y1 * (y2 * (y2 + 1))) % 2 = 0 := by rw [Nat.mul_mod, mul_succ_even, Nat.mul_zero]
-        rw [h1] at hy; omega
-      · refine both_sat11 (w := 1) (by omega) (fun ⟨y1, y2, hy⟩ => ?_)
-        simp only [Formula.eval, Term.eval, extendEnv] at hy
-        have h1 : (y1 + 1) * (y2 * y1) = y2 * (y1 * (y1 + 1)) := by
-          rw [Nat.mul_left_comm, Nat.mul_comm (y1 + 1) y1]
-        have h2 : (y2 * (y1 * (y1 + 1))) % 2 = 0 := by rw [Nat.mul_mod, mul_succ_even, Nat.mul_zero]
-        rw [h1] at hy; omega
-      · refine both_sat11 (w := 2) (by omega) (fun ⟨y1, y2, hy⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy)
-      · refine both_sat11 (w := 3) (by omega) (fun ⟨y1, y2, hy⟩ => ?_)
-        simp only [Formula.eval, Term.eval, extendEnv] at hy
-        cases y2 with
-        | zero => simp at hy
-        | succ k =>
-          have : (k + 1) * (y1 + 3) ≥ (k + 1) * 3 := Nat.mul_le_mul_left (k + 1) (by omega)
-          omega
-      · refine both_sat11 (w := 2) (by omega) (fun ⟨y1, y2, hy⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy; omega)
-      · refine both_sat11 (w := 2) (by omega) (fun ⟨y1, y2, hy⟩ => ?_)
-        simp only [Formula.eval, Term.eval, extendEnv] at hy
-        match y1 with
-        | 0 | 1 => simp at hy
-        | y1' + 2 =>
-          have : (y1' + 2) * (y2 + 2) ≥ 2 * (y2 + 2) := Nat.mul_le_mul_right (y2 + 2) (by omega)
-          omega
-      · refine both_sat11 (w := 2) (by omega) (fun ⟨y1, y2, hy⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy; omega)
-      · refine both_sat11 (w := 2) (by omega) (fun ⟨y1, y2, hy⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy; omega)
-      · refine both_sat11 (w := 0) (by omega) (fun ⟨y1, y2, hy⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy; omega)
       · refine both_unsat11 (fun m hm => hm ⟨m * m + m, m + 1, ?_⟩)
         simp only [Formula.eval, Term.eval, extendEnv]
         rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
@@ -186,45 +135,11 @@ theorem rayoAndMayoFOA_11 : IsRayoFOA 11 9 ∧ IsMayoFOA 11 9 := by
         simp only [Formula.eval, Term.eval, extendEnv]
         rw [Nat.mul_add, Nat.mul_one]
     · rw [size11_chunk3_eq] at hc3; cases hc3
-    · -- Chunk 4 (9 holdouts)
+    · -- Chunk 4 (1 holdout)
       rw [size11_chunk4_eq] at hc4
       simp only [size11_chunk4_holdouts, List.mem_cons, List.not_mem_nil, or_false] at hc4
-      rcases hc4 with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-      · refine both_sat11 (w := 0) (by omega) ⟨4, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2⟩
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
-        have h0 : y1 = m + (0 + 0) := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
-        have h1 : y1 = m + (1 + 1) := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩
-        omega
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
-        have h0 : y1 = m + 0 * 0 := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
-        have h1 : y1 = m + 1 * 1 := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩
-        omega
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
-        have h0 : y1 = m + (0 + m) := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
-        have h1 : y1 = m + (1 + m) := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩
-        omega
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
-        have h0 : y1 + 1 = m * 1 := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
-        have h1 : y1 + 1 = m * 2 := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩
-        omega
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
-        have h0 : m + 1 = y1 * 1 := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
-        have h1 : m + 1 = y1 * 2 := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩
-        omega
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
-        have h0 : 0 = m ∧ 0 = y1 := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
-        have h1 : 0 = m ∧ 1 = y1 := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩
-        omega
-      · refine both_unsat11 (fun m ⟨y1, hy1⟩ => ?_)
-        have h0 : 0 = y1 ∧ y1 = m := Classical.byContradiction fun hne => hy1 ⟨0, hne⟩
-        have h1 : 1 = y1 ∧ y1 = m := Classical.byContradiction fun hne => hy1 ⟨1, hne⟩
-        omega
-      · refine both_sat11 (w := 1) (by omega) ⟨2, fun ⟨y2, y3, hy⟩ => ?_⟩
-        simp only [Formula.eval, Term.eval, extendEnv] at hy
-        cases y3 with
-        | zero => simp at hy
-        | succ k =>
-          have : (k + 1) * (y2 + 2) ≥ 1 * 2 := Nat.mul_le_mul (by omega) (by omega); omega
+      subst hc4
+      refine both_sat11 (w := 0) (by omega) ⟨4, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2⟩
     · rw [size11_chunk5_eq] at hc5; cases hc5
     · -- Chunk 6 (8 holdouts)
       rw [size11_chunk6_eq] at hc6

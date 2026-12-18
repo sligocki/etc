@@ -1,7 +1,6 @@
 import RayoFOA.Defs
 import RayoFOA.Deciders.PolyQF
 import RayoFOA.Deciders.UnivInst
-import RayoFOA.Deciders.UnusedEx
 import RayoFOA.Deciders.PolyPos
 import RayoFOA.Deciders.Verdict
 
@@ -16,6 +15,61 @@ import RayoFOA.Deciders.Verdict
 -/
 
 namespace RayoFOA
+
+/-- Lower a term `t : Term d` to `Term 0` if every variable in `t` is the
+    top-level free variable `Fin.last d` (no bound variables occur). -/
+def Term.toFreeOnly {d : Nat} : Term d → Option (Term 0)
+  | .zero    => some .zero
+  | .var i   => if i.val == d then some (.var 0) else none
+  | .succ s  => (s.toFreeOnly).map .succ
+  | .add a b =>
+    match a.toFreeOnly, b.toFreeOnly with
+    | some a', some b' => some (.add a' b')
+    | _, _             => none
+  | .mul a b =>
+    match a.toFreeOnly, b.toFreeOnly with
+    | some a', some b' => some (.mul a' b')
+    | _, _             => none
+
+theorem Term.eval_toFreeOnly {d : Nat} (t : Term d) (t' : Term 0)
+    (m : Nat) (env : Fin (d + 1) → Nat)
+    (hfree : env ⟨d, Nat.lt_succ_self d⟩ = m)
+    (h : t.toFreeOnly = some t') :
+    t'.eval (fun _ => m) = t.eval env := by
+  induction t generalizing t' with
+  | zero => simp [Term.toFreeOnly] at h; subst h; rfl
+  | var i =>
+    simp only [Term.toFreeOnly] at h
+    split at h
+    · rename_i hi
+      simp at hi h; subst h
+      have hfin : i = ⟨d, Nat.lt_succ_self d⟩ := Fin.ext hi
+      rw [hfin]; simp [Term.eval, hfree]
+    · simp at h
+  | succ s ih =>
+    simp only [Term.toFreeOnly, Option.map_eq_some_iff] at h
+    obtain ⟨s', hs', rfl⟩ := h
+    simp [Term.eval, ih s' hs']
+  | add a b iha ihb =>
+    simp only [Term.toFreeOnly] at h
+    cases ha : a.toFreeOnly with
+    | none => simp [ha] at h
+    | some a' =>
+      cases hb : b.toFreeOnly with
+      | none => simp [ha, hb] at h
+      | some b' =>
+        simp [ha, hb] at h; subst h
+        simp [Term.eval, iha a' ha, ihb b' hb]
+  | mul a b iha ihb =>
+    simp only [Term.toFreeOnly] at h
+    cases ha : a.toFreeOnly with
+    | none => simp [ha] at h
+    | some a' =>
+      cases hb : b.toFreeOnly with
+      | none => simp [ha, hb] at h
+      | some b' =>
+        simp [ha, hb] at h; subst h
+        simp [Term.eval, iha a' ha, ihb b' hb]
 
 /-- Unified unsatisfiability check (`∀ m, ¬ Sat φ m`). -/
 def decideUnsat (φ : Formula 0) : Bool :=

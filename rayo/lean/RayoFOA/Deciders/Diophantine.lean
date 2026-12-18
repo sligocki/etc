@@ -14,6 +14,30 @@ Compact, kernel-verified deciders for Σ₁/Π₁ Diophantine formulas in `EPNF`
 
 namespace RayoFOA
 
+/-- Swap `x` (`var 1`) and `y1` (`var 0`) in a `Term 1`. -/
+def Term.swapXY : Term 1 → Term 1
+  | .zero => .zero
+  | .var ⟨0, _⟩ => .var 1
+  | .var ⟨1, _⟩ => .var 0
+  | .succ t => .succ t.swapXY
+  | .add a b => .add a.swapXY b.swapXY
+  | .mul a b => .mul a.swapXY b.swapXY
+
+theorem Term.eval_swapXY (t : Term 1) (x y : Nat) :
+    t.swapXY.eval (extendEnv y (fun _ => x)) = t.eval (extendEnv x (fun _ => y)) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    rcases i with ⟨idx, hidx⟩
+    match idx, hidx with
+    | 0, _ => rfl
+    | 1, _ => rfl
+  | succ s ih => simp [Term.swapXY, Term.eval, ih]
+  | add a b iha ihb => simp [Term.swapXY, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [Term.swapXY, Term.eval, iha, ihb]
+
+
+
 /-! ## 1. Mod-2 Parity -/
 
 def Term.parity {d : Nat} : Term d → Option Bool
@@ -1097,106 +1121,6 @@ theorem ex2ShiftSatAbove0_sound (a b : Term 2) (h : ex2ShiftSatAbove0 a b = true
           eval_liftAt0_0] at hzero
       omega
 
-/-! ## 7. Combined Diophantine Decider on `EPNF` -/
-
-def decideDiophantine (k : Nat) (φ : Formula 0) : Bool :=
-  match φ.toEPNF with
-  | .ex false body =>
-    pnfExEqUnsat body ||
-    match body with
-    | .qf (.eq a b) =>
-      ex1LinDivUnsatAbove k a b ||
-      ex1SqSandwichUnsatAbove k a b ||
-      ex1HasSmallWitness k a b (min k 12)
-    | .qf (.neq a b) =>
-      (BivPoly.sub a.toBivPoly b.toBivPoly).all (fun p => p.all (· == 0))
-    | _ => false
-  | .ex true body =>
-    pnfExEqUnsat body ||
-    match body with
-    | .qf (.eq a b) =>
-      findEx1UnsatAt k a b (min k 12) ||
-      ex1EvenDiv2Sat a b ||
-      ex1ShiftSatAbove0 a b
-    | .ex (.qf (.eq a b)) =>
-      ex2ShiftSatAbove0 a b
-    | _ => false
-  | .qf _ => false
-
-theorem decideDiophantine_sound (k : Nat) (φ : Formula 0) (h : decideDiophantine k φ = true) :
-    ∀ m : Nat, UniqueSol φ m → m ≤ k := by
-  intro m ⟨hm, huniq⟩
-  have hm' : φ.toEPNF.eval m := (φ.eval_toEPNF m).mpr hm
-  unfold decideDiophantine at h
-  cases he : φ.toEPNF with
-  | qf _ => simp [he] at h
-  | ex neg body =>
-    simp only [he] at h
-    rw [he] at hm'
-    cases neg with
-    | false =>
-      simp only [Bool.or_eq_true] at h
-      rcases h with h1 | h2
-      · rcases hm' with ⟨v, hv⟩
-        exact absurd hv (pnfExEqUnsat_sound body h1 (extendEnv v (fun _ => m)))
-      · cases body with
-        | qf q =>
-          cases q with
-          | eq a b =>
-            simp only [Bool.or_eq_true] at h2
-            rcases h2 with (hlin | hsq) | hw
-            · by_cases hle : m ≤ k
-              · exact hle
-              · exact absurd hm' (ex1LinDivUnsatAbove_sound k a b hlin m (by omega))
-            · by_cases hle : m ≤ k
-              · exact hle
-              · exact absurd hm' (ex1SqSandwichUnsatAbove_sound k a b hsq m (by omega))
-            · obtain ⟨c, hcle, hcw⟩ := ex1HasSmallWitness_sound k a b (min k 12) hw
-              have sc : Sat φ c := (φ.eval_toEPNF c).mp (by rw [he]; exact hcw)
-              have ec := huniq c sc; omega
-          | neq a b =>
-            rcases hm' with ⟨y, hy⟩
-            have hz := biv_eval_all_zero _ h2 (m : Int) (y : Int)
-            rw [BivPoly.eval_sub, Term.eval_toBivPoly a m y, Term.eval_toBivPoly b m y] at hz
-            exact absurd (by omega) hy
-          | and _ _ | or _ _ => simp at h2
-        | ex _ | all _ => simp at h2
-    | true =>
-      simp only [Bool.or_eq_true] at h
-      rcases h with h1 | h2
-      · have s1 : Sat φ (k + 1) := (φ.eval_toEPNF (k + 1)).mp (by
-          rw [he]; rintro ⟨v, hv⟩; exact pnfExEqUnsat_sound body h1 (extendEnv v (fun _ => k + 1)) hv)
-        have s2 : Sat φ (k + 2) := (φ.eval_toEPNF (k + 2)).mp (by
-          rw [he]; rintro ⟨v, hv⟩; exact pnfExEqUnsat_sound body h1 (extendEnv v (fun _ => k + 2)) hv)
-        have e1 := huniq (k + 1) s1; have e2 := huniq (k + 2) s2; omega
-      · cases body with
-        | qf q =>
-          cases q with
-          | eq a b =>
-            simp only [Bool.or_eq_true] at h2
-            rcases h2 with (hf | hev) | hsh
-            · obtain ⟨c, hcle, hcu⟩ := findEx1UnsatAt_sound k a b (min k 12) hf
-              have sc : Sat φ c := (φ.eval_toEPNF c).mp (by rw [he]; exact hcu)
-              have ec := huniq c sc; omega
-            · exact absurd (ex1EvenDiv2Sat_sound a b hev m) hm'
-            · by_cases h0 : m = 0
-              · omega
-              · obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero h0
-                exact absurd (ex1ShiftSatAbove0_sound a b hsh n) hm'
-          | neq _ _ | and _ _ | or _ _ => simp at h2
-        | ex body2 =>
-          cases body2 with
-          | qf q =>
-            cases q with
-            | eq a b =>
-              by_cases h0 : m = 0
-              · omega
-              · obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero h0
-                exact absurd (ex2ShiftSatAbove0_sound a b h2 n) hm'
-            | neq _ _ | and _ _ | or _ _ => simp at h2
-          | ex _ | all _ => simp at h2
-        | all _ => simp at h2
-
 /-- Verdict decider for Σ₁/Π₁ Diophantine formulas operating directly on `PNF 0`. -/
 def verdictDioph (k : Nat) (φ : Formula 0) : Verdict :=
   match φ.toPNF with
@@ -1954,6 +1878,77 @@ theorem verdictUnitSucc_sound (φ : Formula 0) : (verdictUnitSucc φ).Holds φ :
     · trivial
 
 def unitSuccDecider : Decider := ⟨verdictUnitSucc, verdictUnitSucc_sound⟩
+
+/-- Modular arithmetic unsat check for `∃y1. a = b` modulo 3 or 4. -/
+private theorem Poly.eval_mod_eq (p : Poly) (m : Int) (x : Int) :
+    Poly.eval p x % m = Poly.eval p (x % m) % m := by
+  induction p with
+  | nil => rfl
+  | cons c cs ih =>
+    simp only [Poly.eval]
+    rw [Int.add_emod, Int.mul_emod, ih, ← Int.mul_emod, ← Int.add_emod]
+    simp [Int.add_emod, Int.mul_emod]
+
+private theorem BivPoly.eval_mod_eq (bp : BivPoly) (m : Int) (x y : Int) :
+    BivPoly.eval bp x y % m = BivPoly.eval bp (x % m) (y % m) % m := by
+  induction bp with
+  | nil => rfl
+  | cons p ps ih =>
+    simp only [BivPoly.eval]
+    rw [Int.add_emod, Poly.eval_mod_eq, Int.mul_emod, ih, ← Int.mul_emod, ← Int.add_emod]
+    simp [Int.add_emod, Int.mul_emod]
+
+private def bivMod3Unsat (bp : BivPoly) : Bool :=
+  (List.range 3).all fun rx =>
+    (List.range 3).all fun ry =>
+      BivPoly.eval bp (rx : Int) (ry : Int) % 3 != 0
+
+private def bivMod4Unsat (bp : BivPoly) : Bool :=
+  (List.range 4).all fun rx =>
+    (List.range 4).all fun ry =>
+      BivPoly.eval bp (rx : Int) (ry : Int) % 4 != 0
+
+private theorem bivMod3Unsat_sound (bp : BivPoly) (h : bivMod3Unsat bp = true) (x y : Nat) :
+    BivPoly.eval bp (x : Int) (y : Int) ≠ 0 := by
+  simp only [bivMod3Unsat, List.all_eq_true, List.mem_range, bne_iff_ne] at h
+  have hmod := BivPoly.eval_mod_eq bp 3 (x : Int) (y : Int)
+  have hx : ((x : Int) % 3) = ((x % 3 : Nat) : Int) := by omega
+  have hy : ((y : Int) % 3) = ((y % 3 : Nat) : Int) := by omega
+  have hne := h (x % 3) (Nat.mod_lt x (by omega)) (y % 3) (Nat.mod_lt y (by omega))
+  rw [hx, hy] at hmod
+  intro hz; rw [hz] at hmod; exact hne hmod.symm
+
+private theorem bivMod4Unsat_sound (bp : BivPoly) (h : bivMod4Unsat bp = true) (x y : Nat) :
+    BivPoly.eval bp (x : Int) (y : Int) ≠ 0 := by
+  simp only [bivMod4Unsat, List.all_eq_true, List.mem_range, bne_iff_ne] at h
+  have hmod := BivPoly.eval_mod_eq bp 4 (x : Int) (y : Int)
+  have hx : ((x : Int) % 4) = ((x % 4 : Nat) : Int) := by omega
+  have hy : ((y : Int) % 4) = ((y % 4 : Nat) : Int) := by omega
+  have hne := h (x % 4) (Nat.mod_lt x (by omega)) (y % 4) (Nat.mod_lt y (by omega))
+  rw [hx, hy] at hmod
+  intro hz; rw [hz] at hmod; exact hne hmod.symm
+
+def decideBivMod : Formula 0 → Bool
+  | .ex (.eq a b) =>
+    let d := BivPoly.sub a.toBivPoly b.toBivPoly
+    bivMod3Unsat d || bivMod4Unsat d
+  | _ => false
+
+theorem decideBivMod_sound (φ : Formula 0) (h : decideBivMod φ = true) :
+    ∀ m : Nat, ¬ Sat φ m := by
+  match φ with
+  | .ex (.eq a b) =>
+    simp only [decideBivMod, Bool.or_eq_true] at h
+    intro m ⟨y, hy⟩
+    simp only [Formula.eval] at hy
+    rcases h with h3 | h4
+    · have hne := bivMod3Unsat_sound _ h3 m y
+      rw [BivPoly.eval_sub, Term.eval_toBivPoly, Term.eval_toBivPoly, hy] at hne; omega
+    · have hne := bivMod4Unsat_sound _ h4 m y
+      rw [BivPoly.eval_sub, Term.eval_toBivPoly, Term.eval_toBivPoly, hy] at hne; omega
+  | .eq _ _ | .not _ | .and _ _ | .ex (.not _) | .ex (.and _ _) | .ex (.ex _) =>
+    simp [decideBivMod] at h
+
 
 /-- `decideBivMod` as a `Verdict` decider (`.unsat`). -/
 def verdictBivMod (φ : Formula 0) : Verdict :=

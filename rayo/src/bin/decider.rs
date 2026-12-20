@@ -261,6 +261,7 @@ fn main() {
     let mut infinite = 0u64;
     let mut no_free = 0u64;
     let mut smt_nu = 0u64;
+    let mut pruned_nu = 0u64;
     let mut witness_holdouts = 0u64;
     let mut remaining_holdouts: Vec<Formula> = Vec::new();
     let mut max_unique: Option<(BigUint, Formula)> = None;
@@ -296,6 +297,7 @@ fn main() {
                 NotUniqueReason::InfinitelyMany(_) => infinite += 1,
                 NotUniqueReason::NoFreeVar => no_free += 1,
                 NotUniqueReason::SmtNotUnique(_) => smt_nu += 1,
+                NotUniqueReason::PrunedXNumeral => pruned_nu += 1,
             },
             Decision::HoldoutWithWitness(_) => witness_holdouts += 1,
             Decision::Holdout => remaining_holdouts.push(f),
@@ -322,6 +324,9 @@ fn main() {
     }
     if smt_nu > 0 {
         println!("    - SMT not unique:  {:>8}", smt_nu);
+    }
+    if pruned_nu > 0 {
+        println!("    - Pruned x = S*0:  {:>8}", pruned_nu);
     }
     if witness_holdouts > 0 {
         println!("  Holdout w/ witness:  {:>8}", witness_holdouts);

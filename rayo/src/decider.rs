@@ -58,6 +58,10 @@ pub enum NotUniqueReason {
     InfinitelyMany(MayoEvidence),
     /// Proven not unique by external SMT/ATP solver, with optional verified witness.
     SmtNotUnique(Option<BigUint>),
+    /// Pruned: contains a positive `x = S^k 0` atom (not as the whole formula).
+    /// Such a formula either has `min ≤ k < size` or is equivalent to a smaller
+    /// formula, so it can never beat the trivial `x = S^(n-3) 0` baseline.
+    PrunedXNumeral,
 }
 
 impl Decision {
@@ -68,7 +72,9 @@ impl Decision {
             Decision::HoldoutWithWitness(k) => MayoEvidence::UpperBound(k.clone()),
             Decision::Holdout => MayoEvidence::Unknown,
             Decision::NotUnique(reason) => match reason {
-                NotUniqueReason::NoFreeVar | NotUniqueReason::Unsatisfiable => {
+                NotUniqueReason::NoFreeVar
+                | NotUniqueReason::Unsatisfiable
+                | NotUniqueReason::PrunedXNumeral => {
                     MayoEvidence::Eliminated
                 }
                 NotUniqueReason::MultipleSolutions(k1, k2, exact_min) => {
@@ -133,7 +139,7 @@ impl Default for DeciderConfig {
 }
 
 /// Ordered list of decider pipeline stages for `--profile`.
-pub const STAGE_NAMES: [&str; 13] = [
+pub const STAGE_NAMES: [&str; 14] = [
     "1-2. Simplify + closed/taut/contra",
     "3.   QF univariate poly (solve_qf)",
     "3.5a ∃y1 linear in x",
@@ -147,6 +153,7 @@ pub const STAGE_NAMES: [&str; 13] = [
     "6.   SageMath (batched)",
     "7.   Z3 SMT solver",
     "8.   Vampire theorem prover",
+    "3.6  Forced by 0 = x+b / 0 = x*b / S0 = x*b",
 ];
 
 struct StageAtomic {
@@ -165,7 +172,8 @@ impl StageAtomic {
     }
 }
 
-static STAGE_STATS: [StageAtomic; 13] = [
+static STAGE_STATS: [StageAtomic; 14] = [
+    StageAtomic::new(),
     StageAtomic::new(),
     StageAtomic::new(),
     StageAtomic::new(),
@@ -2081,6 +2089,183 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
 /// Decide whether `formula` (with free variable `x = Var(0)`) is satisfied by
 /// a unique `k ∈ N`.
 pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
+    // Positive `x = S^k 0` atoms are never useful except as the entire formula
+    // (the trivial baseline, decided exactly by the quantifier-free solver).
+    if !matches!(formula, Formula::Eq(_, _)) && has_positive_x_numeral(formula) {
+        return Decision::NotUnique(NotUniqueReason::PrunedXNumeral);
+    }
+    decide_inner(formula, config)
+}
+
+fn is_numeral_term(t: &Term) -> bool {
+    match t {
+        Term::Zero => true,
+        Term::Succ(inner) => is_numeral_term(inner),
+        _ => false,
+    }
+}
+
+fn is_x_numeral_atom(a: &Term, b: &Term) -> bool {
+    (*a == Term::Var(0) && is_numeral_term(b)) || (*b == Term::Var(0) && is_numeral_term(a))
+}
+
+/// True iff `f` contains an atom `x = S^k 0` in positive polarity (under an
+/// even number of `¬`; `∧` and `∃` preserve polarity).
+///
+/// With the atom `A` replaced by `⊥`/`⊤` we get `φ_F ⊆ φ ⊆ φ_T`, and `A` holds
+/// only at `x = k`. So either `k ∈ sat(φ)` (so `min ≤ k`, below the baseline
+/// `x = S^(n-3) 0` since the atom has size `k + 3`), or `sat(φ) = sat(φ_F)`,
+/// which is equivalent to a smaller formula.
+pub fn has_positive_x_numeral(f: &Formula) -> bool {
+    fn go(f: &Formula, positive: bool) -> bool {
+        match f {
+            Formula::Eq(a, b) => positive && is_x_numeral_atom(a, b),
+            Formula::Not(i) => go(i, !positive),
+            Formula::Exists(i) => go(i, positive),
+            Formula::And(a, b) => go(a, positive) || go(b, positive),
+        }
+    }
+    go(f, true)
+}
+
+type Assign = Vec<(u8, u8)>;
+
+fn merge_assign(a: &Assign, b: &Assign) -> Option<Assign> {
+    let mut out = a.clone();
+    for &(v, val) in b {
+        match out.iter().find(|(w, _)| *w == v) {
+            Some(&(_, old)) if old != val => return None,
+            Some(_) => {}
+            None => out.push((v, val)),
+        }
+    }
+    Some(out)
+}
+
+fn cross_assign(a: &[Assign], b: &[Assign]) -> Vec<Assign> {
+    let mut out = Vec::new();
+    for x in a {
+        for y in b {
+            if let Some(m) = merge_assign(x, y) {
+                out.push(m);
+            }
+        }
+    }
+    out
+}
+
+/// Alternatives (disjunction of variable-to-{0,1} assignments) under which `t = 0`.
+fn forced_zero(t: &Term) -> Vec<Assign> {
+    match t {
+        Term::Zero => vec![vec![]],
+        Term::Var(v) => vec![vec![(*v, 0)]],
+        Term::Succ(_) => vec![],
+        Term::Add(a, b) => cross_assign(&forced_zero(a), &forced_zero(b)),
+        Term::Mul(a, b) => {
+            let mut out = forced_zero(a);
+            out.extend(forced_zero(b));
+            out
+        }
+    }
+}
+
+/// Alternatives under which `t = S0`.
+fn forced_one(t: &Term) -> Vec<Assign> {
+    match t {
+        Term::Zero => vec![],
+        Term::Var(v) => vec![vec![(*v, 1)]],
+        Term::Succ(u) => forced_zero(u),
+        Term::Add(a, b) => {
+            let mut out = cross_assign(&forced_zero(a), &forced_one(b));
+            out.extend(cross_assign(&forced_one(a), &forced_zero(b)));
+            out
+        }
+        Term::Mul(a, b) => cross_assign(&forced_one(a), &forced_one(b)),
+    }
+}
+
+fn replace_vars_in_formula(f: &Formula, assign: &Assign) -> Formula {
+    fn term(t: &Term, assign: &Assign) -> Term {
+        let mut out = t.clone();
+        for &(v, val) in assign {
+            out = replace_var_in_term(&out, v, &Term::numeral(val as usize));
+        }
+        out
+    }
+    match f {
+        Formula::Eq(a, b) => Formula::eq(term(a, assign), term(b, assign)),
+        Formula::Not(i) => Formula::not(replace_vars_in_formula(i, assign)),
+        Formula::Exists(i) => Formula::exists(replace_vars_in_formula(i, assign)),
+        Formula::And(a, b) => Formula::and(
+            replace_vars_in_formula(a, assign),
+            replace_vars_in_formula(b, assign),
+        ),
+    }
+}
+
+/// Decide `∃…∃. (0 = A+B+… ∧ …)`, `∃…. (0 = A*B ∧ …)`, `∃…. (S0 = A*B*… ∧ …)`.
+///
+/// A conjunct `0 = t` or `S0 = t` (with `t` a `+`/`*` term) forces a disjunction
+/// of assignments of variables to `0`/`1` (e.g. `0 = x + b ⟹ x = 0 ∧ b = 0`,
+/// `0 = x * b ⟹ x = 0 ∨ b = 0`, `S0 = x * b ⟹ x = 1 ∧ b = 1`). We split on the
+/// alternatives, substitute (keeping the quantifiers, which is harmless), add
+/// `x = k` if `x` was forced, and recursively decide each branch. Only
+/// returns when at most one branch is satisfiable and it was decided exactly.
+fn decide_forced_by_zero_or_one(f: &Formula, config: &DeciderConfig) -> Option<Decision> {
+    let mut m = 0usize;
+    let mut body = f;
+    while let Formula::Exists(inner) = body {
+        m += 1;
+        body = inner;
+    }
+    let mut conjuncts = Vec::new();
+    flatten_and(body, &mut conjuncts);
+    let mut alts: Option<Vec<Assign>> = None;
+    for c in conjuncts {
+        if let Formula::Eq(l, r) = c {
+            let (k, t) = match (l, r) {
+                (Term::Zero, t) => (0, t),
+                (t, Term::Zero) => (0, t),
+                (Term::Succ(i), t) | (t, Term::Succ(i)) if **i == Term::Zero => (1, t),
+                _ => continue,
+            };
+            if !matches!(t, Term::Add(_, _) | Term::Mul(_, _)) {
+                continue;
+            }
+            let a = if k == 0 { forced_zero(t) } else { forced_one(t) };
+            if a.iter().any(|asg| asg.iter().any(|(v, _)| (*v as usize) > m)) {
+                return None;
+            }
+            alts = Some(a);
+            break;
+        }
+    }
+    let alts = alts?;
+    let mut live: Option<Decision> = None;
+    for asg in alts {
+        let new_body = replace_vars_in_formula(body, &asg);
+        let mut branch = new_body;
+        for _ in 0..m {
+            branch = Formula::exists(branch);
+        }
+        if let Some(&(_, k)) = asg.iter().find(|(v, _)| *v == 0) {
+            branch = Formula::and(Formula::eq(Term::numeral(k as usize), Term::Var(0)), branch);
+        }
+        match decide_inner(&branch, config) {
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable) => {}
+            d @ (Decision::Unique(_) | Decision::NotUnique(_)) => {
+                if live.is_some() {
+                    return None;
+                }
+                live = Some(d);
+            }
+            _ => return None,
+        }
+    }
+    Some(live.unwrap_or(Decision::NotUnique(NotUniqueReason::Unsatisfiable)))
+}
+
+fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
     let prof = config.profile;
     let tick = || if prof { Some(Instant::now()) } else { None };
 
@@ -2150,6 +2335,16 @@ pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
                 record_stage(3, t, false);
             }
         }
+    }
+
+    // Stage 3.6: `0 = x + b`, `0 = x * b`, `S0 = x * b` force `x` (or a bound variable)
+    {
+        let t = tick();
+        if let Some(dec) = decide_forced_by_zero_or_one(&simplified, config) {
+            record_stage(13, t, true);
+            return dec;
+        }
+        record_stage(13, t, false);
     }
 
     // Stage 4: Conjunction & universal-instantiation candidate filtering
@@ -3371,5 +3566,94 @@ mod tests {
             decide(&f_unsat, &cfg).mayo_evidence(),
             MayoEvidence::Eliminated
         );
+    }
+}
+
+#[cfg(test)]
+mod forced_tests {
+    use super::*;
+
+    fn x() -> Term {
+        Term::var(0)
+    }
+    fn y(i: u8) -> Term {
+        Term::var(i)
+    }
+    fn ex(n: usize, mut f: Formula) -> Formula {
+        for _ in 0..n {
+            f = Formula::exists(f);
+        }
+        f
+    }
+    fn s(t: Term) -> Term {
+        Term::succ(t)
+    }
+
+    #[test]
+    fn pruned_positive_x_numeral() {
+        let cfg = DeciderConfig::default();
+        // 0 = x ∧ ∃y1 ∃y2. 0 = Sy1 * Sy2
+        let f = Formula::and(
+            Formula::eq(Term::zero(), x()),
+            ex(2, Formula::eq(Term::zero(), Term::mul(s(y(1)), s(y(2))))),
+        );
+        assert_eq!(
+            decide(&f, &cfg),
+            Decision::NotUnique(NotUniqueReason::PrunedXNumeral)
+        );
+        // ∃y1. ¬∃y2. ¬(y1 = y2 ∧ x = S0)
+        let f = ex(
+            1,
+            Formula::not(Formula::exists(Formula::not(Formula::and(
+                Formula::eq(y(1), y(2)),
+                Formula::eq(x(), s(Term::zero())),
+            )))),
+        );
+        assert_eq!(
+            decide(&f, &cfg),
+            Decision::NotUnique(NotUniqueReason::PrunedXNumeral)
+        );
+        // Negative occurrence is not pruned; whole-formula atom decided exactly.
+        assert!(!has_positive_x_numeral(&Formula::not(Formula::eq(
+            x(),
+            Term::zero()
+        ))));
+        assert_eq!(
+            decide(&Formula::eq(x(), Term::numeral(3)), &cfg),
+            Decision::Unique(BigUint::from(3u32))
+        );
+    }
+
+    #[test]
+    fn forced_zero_and_one() {
+        let cfg = DeciderConfig::default();
+        let unsat = Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+        // ∃y1. (0 = x + y1 ∧ ¬(x = x * y1))
+        let f = ex(
+            1,
+            Formula::and(
+                Formula::eq(Term::zero(), Term::add(x(), y(1))),
+                Formula::not(Formula::eq(x(), Term::mul(x(), y(1)))),
+            ),
+        );
+        assert_eq!(decide(&f, &cfg), unsat);
+        // ∃y1. (0 = x * y1 ∧ Sx = y1 + y1)
+        let f = ex(
+            1,
+            Formula::and(
+                Formula::eq(Term::zero(), Term::mul(x(), y(1))),
+                Formula::eq(s(x()), Term::add(y(1), y(1))),
+            ),
+        );
+        assert_eq!(decide(&f, &cfg), unsat);
+        // ∃y1 ∃y2. S0 = x * Sy1 * SSy2
+        let f = ex(
+            2,
+            Formula::eq(
+                s(Term::zero()),
+                Term::mul(x(), Term::mul(s(y(1)), s(s(y(2))))),
+            ),
+        );
+        assert_eq!(decide(&f, &cfg), unsat);
     }
 }

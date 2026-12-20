@@ -40,6 +40,7 @@ struct Stats {
     not_unique_infinite: u64,
     not_unique_no_free_var: u64,
     not_unique_smt: u64,
+    not_unique_pruned: u64,
     /// Holdouts where no satisfying witness was found.
     holdouts_no_witness: u64,
     /// Holdouts where a single witness `k` was found, counted by `k`.
@@ -68,6 +69,7 @@ impl Stats {
             + self.not_unique_infinite
             + self.not_unique_no_free_var
             + self.not_unique_smt
+            + self.not_unique_pruned
     }
 
     fn record(
@@ -128,6 +130,7 @@ impl Stats {
                 NotUniqueReason::InfinitelyMany(_) => self.not_unique_infinite += 1,
                 NotUniqueReason::NoFreeVar => self.not_unique_no_free_var += 1,
                 NotUniqueReason::SmtNotUnique(_) => self.not_unique_smt += 1,
+                NotUniqueReason::PrunedXNumeral => self.not_unique_pruned += 1,
             },
             Decision::HoldoutWithWitness(k) => {
                 *self.witness_counts.entry(k.clone()).or_insert(0) += 1;
@@ -162,6 +165,7 @@ impl Stats {
         self.not_unique_infinite += other.not_unique_infinite;
         self.not_unique_no_free_var += other.not_unique_no_free_var;
         self.not_unique_smt += other.not_unique_smt;
+        self.not_unique_pruned += other.not_unique_pruned;
         self.holdouts_no_witness += other.holdouts_no_witness;
         for (k, count) in other.witness_counts {
             *self.witness_counts.entry(k).or_insert(0) += count;
@@ -862,6 +866,9 @@ fn main() {
             }
             if stats.not_unique_smt > 0 {
                 println!("    - SMT not unique:     {:>8}", stats.not_unique_smt);
+            }
+            if stats.not_unique_pruned > 0 {
+                println!("    - Pruned x = S*0:     {:>8}", stats.not_unique_pruned);
             }
         }
         println!(

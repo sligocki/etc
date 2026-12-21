@@ -9,7 +9,9 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -140,44 +142,103 @@ enum SingleRunOutcome {
     GaveUp,
 }
 
+/// Send `SIGKILL` to an entire Unix process group (`-pgid`) so that any
+/// `--mode casc` grandchildren forked by Vampire are terminated along with it.
+#[cfg(unix)]
+fn kill_process_group(pgid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if let Ok(p) = i32::try_from(pgid) {
+        if p > 0 {
+            // SAFETY: `pgid` was created via `process_group(0)` for this Vampire child,
+            // so signaling `-pgid` only affects this child and its forked workers.
+            unsafe {
+                kill(-p, SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_pgid: u32) {}
+
+/// RAII guard ensuring a spawned Vampire child and its entire process group are
+/// killed and reaped on every exit path (normal exit, timeout, I/O error, or panic).
+struct VampireProcessGuard {
+    child: Child,
+    pgid: u32,
+    reaped: bool,
+}
+
+impl VampireProcessGuard {
+    fn new(child: Child) -> Self {
+        let pgid = child.id();
+        Self {
+            child,
+            pgid,
+            reaped: false,
+        }
+    }
+
+    fn kill_and_reap(&mut self) {
+        kill_process_group(self.pgid);
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+    }
+}
+
+impl Drop for VampireProcessGuard {
+    fn drop(&mut self) {
+        self.kill_and_reap();
+    }
+}
+
 /// Run Vampire in `--mode casc --cores 1` on an SMT-LIB2 script.
 ///
-/// Uses a Rust-side wall-clock guard (`max(2 * timeout_ms, timeout_ms + 2000ms)`)
-/// so that rare `--mode casc` child hangs cannot stall a batch run.
+/// Uses a dedicated Unix process group (`process_group(0)`) and a Rust-side
+/// wall-clock guard (`max(2 * timeout_ms, timeout_ms + 2000ms)`) so that
+/// `--mode casc` forked grandchildren are always killed and reaped.
 fn run_vampire_unsat(vampire_path: &str, timeout_ms: u64, script: &str) -> SingleRunOutcome {
     let timeout_arg = format_vampire_timeout(timeout_ms);
-    let mut child = match Command::new(vampire_path)
-        .args([
-            "--input_syntax",
-            "smtlib2",
-            "--mode",
-            "casc",
-            "--cores",
-            "1",
-            "-p",
-            "off",
-            "-t",
-            &timeout_arg,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(c) => c,
+    let mut cmd = Command::new(vampire_path);
+    cmd.args([
+        "--input_syntax",
+        "smtlib2",
+        "--mode",
+        "casc",
+        "--cores",
+        "1",
+        "-p",
+        "off",
+        "-t",
+        &timeout_arg,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut guard = match cmd.spawn() {
+        Ok(c) => VampireProcessGuard::new(c),
         Err(_) => return SingleRunOutcome::GaveUp,
     };
 
-    if let Some(mut stdin) = child.stdin.take() {
+    if let Some(mut stdin) = guard.child.stdin.take() {
         if stdin.write_all(script.as_bytes()).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
+            guard.kill_and_reap();
             return SingleRunOutcome::GaveUp;
         }
     }
 
     // Drain stdout on a background thread to avoid pipe-buffer deadlocks.
-    let stdout_handle = child.stdout.take().map(|mut out| {
+    let stdout_handle = guard.child.stdout.take().map(|mut out| {
         thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = out.read_to_end(&mut buf);
@@ -189,33 +250,38 @@ fn run_vampire_unsat(vampire_path: &str, timeout_ms: u64, script: &str) -> Singl
     let start = Instant::now();
     let mut hit_external_timeout = false;
     loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
+        match guard.child.try_wait() {
+            Ok(Some(_)) => {
+                guard.reaped = true;
+                // Clean up any straggling `--mode casc` grandchildren in this process group.
+                kill_process_group(guard.pgid);
+                break;
+            }
             Ok(None) => {
                 if start.elapsed() >= wall_limit {
                     hit_external_timeout = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    guard.kill_and_reap();
                     break;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                guard.kill_and_reap();
                 break;
             }
         }
     }
 
-    if hit_external_timeout {
-        // Don't join stdout_handle: a forked casc grandchild may still hold the pipe open.
-        return SingleRunOutcome::ExternalTimeout;
-    }
-
+    // Now that the entire process group is dead, the stdout pipe write-end is closed
+    // and joining `stdout_handle` will not hang or leak threads.
     let stdout_bytes = stdout_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
+
+    if hit_external_timeout {
+        return SingleRunOutcome::ExternalTimeout;
+    }
+
     let stdout = String::from_utf8_lossy(&stdout_bytes);
 
     if let Some(strategy) = extract_winning_strategy(&stdout) {

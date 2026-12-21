@@ -23,6 +23,11 @@ pub enum Decision {
     Unique(BigUint),
     /// Proven NOT to have a unique solution.
     NotUnique(NotUniqueReason),
+    /// Provably dominated/subsumed for champion search (e.g., contains a positive
+    /// `x = S^k 0` atom as a proper subformula, or implies `x = k` with `k + 3 < size`),
+    /// so it can never beat the trivial `x = S^(n-3) 0` baseline or a strictly smaller
+    /// formula for either `Rayo_FOA` or `Mayo_FOA`.
+    Pruned,
     /// Found one verified solution `k`, but could not prove whether another
     /// solution exists. (Can never uniquely define any value other than `k`.)
     HoldoutWithWitness(BigUint),
@@ -58,10 +63,6 @@ pub enum NotUniqueReason {
     InfinitelyMany(MayoEvidence),
     /// Proven not unique by external SMT/ATP solver, with optional verified witness.
     SmtNotUnique(Option<BigUint>),
-    /// Pruned: contains a positive `x = S^k 0` atom (not as the whole formula).
-    /// Such a formula either has `min ≤ k < size` or is equivalent to a smaller
-    /// formula, so it can never beat the trivial `x = S^(n-3) 0` baseline.
-    PrunedXNumeral,
 }
 
 impl Decision {
@@ -69,12 +70,11 @@ impl Decision {
     pub fn mayo_evidence(&self) -> MayoEvidence {
         match self {
             Decision::Unique(k) => MayoEvidence::ExactMin(k.clone()),
+            Decision::Pruned => MayoEvidence::Eliminated,
             Decision::HoldoutWithWitness(k) => MayoEvidence::UpperBound(k.clone()),
             Decision::Holdout => MayoEvidence::Unknown,
             Decision::NotUnique(reason) => match reason {
-                NotUniqueReason::NoFreeVar
-                | NotUniqueReason::Unsatisfiable
-                | NotUniqueReason::PrunedXNumeral => {
+                NotUniqueReason::NoFreeVar | NotUniqueReason::Unsatisfiable => {
                     MayoEvidence::Eliminated
                 }
                 NotUniqueReason::MultipleSolutions(k1, k2, exact_min) => {
@@ -116,6 +116,9 @@ pub struct DeciderConfig {
     pub use_sage: bool,
     /// Path or command name for the SageMath binary.
     pub sage_path: String,
+    /// If true, prune formulas provably dominated/subsumed by a strictly smaller
+    /// formula or the trivial `x = S^(n-3) 0` baseline (returns `Decision::Pruned`).
+    pub prune_dominated: bool,
     /// If true, record per-stage call counts, solve counts, and CPU time.
     pub profile: bool,
 }
@@ -133,18 +136,37 @@ impl Default for DeciderConfig {
             vampire_timeout_ms: 500,
             use_sage: false,
             sage_path: "sage".to_string(),
+            prune_dominated: true,
             profile: false,
         }
     }
 }
 
+const STAGE_PRUNE: usize = 0;
+const STAGE_SIMPLIFY: usize = 1;
+const STAGE_QF: usize = 2;
+const STAGE_EX_LIN_X: usize = 3;
+const STAGE_EX_LIN_Y: usize = 4;
+const STAGE_MOD_2VAR: usize = 5;
+const STAGE_FORCED_CONST: usize = 6;
+const STAGE_CONJ_FILTER: usize = 7;
+const STAGE_WITNESS: usize = 8;
+const STAGE_EX_MOD_PARAM: usize = 9;
+const STAGE_ALT_PATTERNS: usize = 10;
+const STAGE_INSTANTIATION: usize = 11;
+const STAGE_SAGE: usize = 12;
+const STAGE_Z3: usize = 13;
+const STAGE_VAMPIRE: usize = 14;
+
 /// Ordered list of decider pipeline stages for `--profile`.
-pub const STAGE_NAMES: [&str; 14] = [
+pub const STAGE_NAMES: [&str; 15] = [
+    "0.   Prune dominated (pos x = S*0)",
     "1-2. Simplify + closed/taut/contra",
     "3.   QF univariate poly (solve_qf)",
     "3.5a ∃y1 linear in x",
     "3.5b ∃y1 linear in y1 (pos/neg)",
     "3.5c 2-var modular obstruction",
+    "3.6  Forced by small const (0..=4)",
     "4.   Conjunction / univ-inst filter",
     "5.   Witness search (0..=limit)",
     "5.5a Existential mod + parametric",
@@ -153,7 +175,6 @@ pub const STAGE_NAMES: [&str; 14] = [
     "6.   SageMath (batched)",
     "7.   Z3 SMT solver",
     "8.   Vampire theorem prover",
-    "3.6  Forced by 0 = x+b / 0 = x*b / S0 = x*b",
 ];
 
 struct StageAtomic {
@@ -172,7 +193,8 @@ impl StageAtomic {
     }
 }
 
-static STAGE_STATS: [StageAtomic; 14] = [
+static STAGE_STATS: [StageAtomic; 15] = [
+    StageAtomic::new(),
     StageAtomic::new(),
     StageAtomic::new(),
     StageAtomic::new(),
@@ -306,9 +328,9 @@ pub fn print_profile_table() {
 /// Record batched SageMath profiling statistics (Stage 6).
 pub fn record_sage_profile(calls: u64, decided: u64, elapsed: Duration) {
     let ns = elapsed.as_nanos().min(u64::MAX as u128) as u64;
-    STAGE_STATS[10].calls.fetch_add(calls, Ordering::Relaxed);
-    STAGE_STATS[10].decided.fetch_add(decided, Ordering::Relaxed);
-    STAGE_STATS[10].total_ns.fetch_add(ns, Ordering::Relaxed);
+    STAGE_STATS[STAGE_SAGE].calls.fetch_add(calls, Ordering::Relaxed);
+    STAGE_STATS[STAGE_SAGE].decided.fetch_add(decided, Ordering::Relaxed);
+    STAGE_STATS[STAGE_SAGE].total_ns.fetch_add(ns, Ordering::Relaxed);
 }
 
 #[inline]
@@ -394,6 +416,21 @@ impl SolutionSet {
             }
             (SolutionSet::Cofinite(a), SolutionSet::Cofinite(b)) => {
                 SolutionSet::Cofinite(a.union(&b).copied().collect())
+            }
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (SolutionSet::Finite(a), SolutionSet::Finite(b)) => {
+                SolutionSet::Finite(a.union(&b).copied().collect())
+            }
+            (SolutionSet::Finite(f), SolutionSet::Cofinite(c))
+            | (SolutionSet::Cofinite(c), SolutionSet::Finite(f)) => {
+                SolutionSet::Cofinite(c.difference(&f).copied().collect())
+            }
+            (SolutionSet::Cofinite(a), SolutionSet::Cofinite(b)) => {
+                SolutionSet::Cofinite(a.intersection(&b).copied().collect())
             }
         }
     }
@@ -864,7 +901,31 @@ fn rebuild_sum(k: usize, mut summands: Vec<Term>) -> Term {
     base
 }
 
-/// Cancel matching outer `Succ`s and common additive summands on both sides of `a = b`.
+fn collect_factors(t: Term, out: &mut Vec<Term>) {
+    match t {
+        Term::Mul(a, b) => {
+            collect_factors(*a, out);
+            collect_factors(*b, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn rebuild_prod(mut factors: Vec<Term>) -> Term {
+    if factors.is_empty() {
+        return Term::numeral(1);
+    }
+    factors.sort();
+    let mut it = factors.into_iter();
+    let mut acc = it.next().unwrap();
+    for f in it {
+        acc = Term::mul(acc, f);
+    }
+    acc
+}
+
+/// Cancel matching outer `Succ`s and common additive summands on both sides of `a = b`,
+/// and apply exact Peano equivalences for `0 = sum`, `0 = pos * prod`, and `S0 = prod`.
 fn simplify_eq(a: Term, b: Term) -> Formula {
     let (ka, base_a) = peel_succ_term(a);
     let (kb, base_b) = peel_succ_term(b);
@@ -898,13 +959,85 @@ fn simplify_eq(a: Term, b: Term) -> Formula {
         return contradiction();
     }
 
+    // Exact equivalence over N: `0 = t1 + t2 + ... + tr` <=> `0 = t1 ∧ ... ∧ 0 = tr`.
+    if rem_a.is_empty() && ka == 0 && kb == 0 && sb.len() >= 2 {
+        let mut parts = Vec::with_capacity(sb.len());
+        for t in sb {
+            let sub = simplify_eq(Term::Zero, t);
+            if is_contradiction(&sub) {
+                return contradiction();
+            }
+            if !is_tautology(&sub) {
+                parts.push(sub);
+            }
+        }
+        return rebuild_and(parts);
+    }
+    if sb.is_empty() && kb == 0 && ka == 0 && rem_a.len() >= 2 {
+        let mut parts = Vec::with_capacity(rem_a.len());
+        for t in rem_a {
+            let sub = simplify_eq(Term::Zero, t);
+            if is_contradiction(&sub) {
+                return contradiction();
+            }
+            if !is_tautology(&sub) {
+                parts.push(sub);
+            }
+        }
+        return rebuild_and(parts);
+    }
+
     let lhs = rebuild_sum(ka, rem_a);
     let rhs = rebuild_sum(kb, sb);
     if lhs == rhs {
-        tautology()
-    } else {
-        Formula::eq(lhs, rhs)
+        return tautology();
     }
+
+    // Exact equivalence over N: `0 = f1 * ... * fr`:
+    // drop provably positive factors (`term_is_pos`) and deduplicate remaining factors.
+    if let Some(prod) = match (&lhs, &rhs) {
+        (Term::Zero, Term::Mul(_, _)) => Some(rhs.clone()),
+        (Term::Mul(_, _), Term::Zero) => Some(lhs.clone()),
+        _ => None,
+    } {
+        let mut factors = Vec::new();
+        collect_factors(prod, &mut factors);
+        let mut non_pos: Vec<Term> = factors.into_iter().filter(|f| !term_is_pos(f)).collect();
+        if non_pos.is_empty() {
+            return contradiction();
+        }
+        non_pos.sort();
+        non_pos.dedup();
+        if non_pos.len() == 1 {
+            return simplify_eq(Term::Zero, non_pos.pop().unwrap());
+        }
+        return Formula::eq(Term::Zero, rebuild_prod(non_pos));
+    }
+
+    // Exact equivalence over N: `S0 = f1 * ... * fr` <=> `S0 = f1 ∧ ... ∧ S0 = fr`.
+    if let Some(prod) = match (&lhs, &rhs) {
+        (Term::Succ(i), Term::Mul(_, _)) if **i == Term::Zero => Some(rhs.clone()),
+        (Term::Mul(_, _), Term::Succ(i)) if **i == Term::Zero => Some(lhs.clone()),
+        _ => None,
+    } {
+        let mut factors = Vec::new();
+        collect_factors(prod, &mut factors);
+        factors.sort();
+        factors.dedup();
+        let mut parts = Vec::with_capacity(factors.len());
+        for f in factors {
+            let sub = simplify_eq(Term::numeral(1), f);
+            if is_contradiction(&sub) {
+                return contradiction();
+            }
+            if !is_tautology(&sub) {
+                parts.push(sub);
+            }
+        }
+        return rebuild_and(parts);
+    }
+
+    Formula::eq(lhs, rhs)
 }
 
 /// Returns true if `t` is strictly increasing in `var` (occurs at least once
@@ -2089,43 +2222,82 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
 /// Decide whether `formula` (with free variable `x = Var(0)`) is satisfied by
 /// a unique `k ∈ N`.
 pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
-    // Positive `x = S^k 0` atoms are never useful except as the entire formula
-    // (the trivial baseline, decided exactly by the quantifier-free solver).
-    if !matches!(formula, Formula::Eq(_, _)) && has_positive_x_numeral(formula) {
-        return Decision::NotUnique(NotUniqueReason::PrunedXNumeral);
+    let prof = config.profile;
+    let tick = || if prof { Some(Instant::now()) } else { None };
+
+    // Stage 0: Dominance/subsumption pruning for champion search.
+    // A positive `x = S^k 0` atom as a proper subformula is provably dominated
+    // by either the trivial `x = S^(n-3) 0` baseline or a strictly smaller formula.
+    if config.prune_dominated {
+        let t = tick();
+        if !matches!(formula, Formula::Eq(_, _)) && has_positive_x_numeral(formula) {
+            record_stage(STAGE_PRUNE, t, true);
+            return Decision::Pruned;
+        }
+        record_stage(STAGE_PRUNE, t, false);
     }
-    decide_inner(formula, config)
+
+    decide_inner(formula, config, 0, Some(formula.size()))
 }
 
-fn is_numeral_term(t: &Term) -> bool {
-    match t {
-        Term::Zero => true,
-        Term::Succ(inner) => is_numeral_term(inner),
-        _ => false,
+fn numeral_value(t: &Term) -> Option<usize> {
+    let mut k = 0usize;
+    let mut cur = t;
+    while let Term::Succ(inner) = cur {
+        k += 1;
+        cur = inner;
+    }
+    if *cur == Term::Zero {
+        Some(k)
+    } else {
+        None
     }
 }
 
-fn is_x_numeral_atom(a: &Term, b: &Term) -> bool {
-    (*a == Term::Var(0) && is_numeral_term(b)) || (*b == Term::Var(0) && is_numeral_term(a))
+fn x_numeral_value(a: &Term, b: &Term) -> Option<usize> {
+    if *a == Term::Var(0) {
+        numeral_value(b)
+    } else if *b == Term::Var(0) {
+        numeral_value(a)
+    } else {
+        None
+    }
 }
 
 /// True iff `f` contains an atom `x = S^k 0` in positive polarity (under an
 /// even number of `¬`; `∧` and `∃` preserve polarity).
 ///
 /// With the atom `A` replaced by `⊥`/`⊤` we get `φ_F ⊆ φ ⊆ φ_T`, and `A` holds
-/// only at `x = k`. So either `k ∈ sat(φ)` (so `min ≤ k`, below the baseline
-/// `x = S^(n-3) 0` since the atom has size `k + 3`), or `sat(φ) = sat(φ_F)`,
-/// which is equivalent to a smaller formula.
+/// only at `x = k`. So either `k ∈ sat(φ)` (so `min ≤ k < size - 3`, beaten by
+/// `x = S^(n-3) 0`), or `sat(φ) = sat(φ_F)`, which collapses its parent connective
+/// and is equivalent to a strictly smaller formula.
 pub fn has_positive_x_numeral(f: &Formula) -> bool {
     fn go(f: &Formula, positive: bool) -> bool {
         match f {
-            Formula::Eq(a, b) => positive && is_x_numeral_atom(a, b),
+            Formula::Eq(a, b) => positive && x_numeral_value(a, b).is_some(),
             Formula::Not(i) => go(i, !positive),
             Formula::Exists(i) => go(i, positive),
             Formula::And(a, b) => go(a, positive) || go(b, positive),
         }
     }
     go(f, true)
+}
+
+/// If `f` syntactically implies `x = k` (so `sat(f) ⊆ {k}`), return `Some(k)`.
+fn necessary_x_numeral(f: &Formula) -> Option<usize> {
+    match f {
+        Formula::Eq(a, b) => x_numeral_value(a, b),
+        Formula::And(a, b) => necessary_x_numeral(a).or_else(|| necessary_x_numeral(b)),
+        Formula::Exists(body) => necessary_x_numeral(body),
+        // `∀y. body` is `¬∃y. ¬body`, which implies `body[y := 0]`.
+        Formula::Not(inner) => match inner.as_ref() {
+            Formula::Exists(ebody) => match ebody.as_ref() {
+                Formula::Not(ubody) => necessary_x_numeral(ubody),
+                _ => None,
+            },
+            _ => None,
+        },
+    }
 }
 
 type Assign = Vec<(u8, u8)>;
@@ -2139,49 +2311,103 @@ fn merge_assign(a: &Assign, b: &Assign) -> Option<Assign> {
             None => out.push((v, val)),
         }
     }
+    out.sort_unstable();
     Some(out)
 }
 
-fn cross_assign(a: &[Assign], b: &[Assign]) -> Vec<Assign> {
+fn cross_assign_bounded(a: &[Assign], b: &[Assign], limit: usize) -> Option<Vec<Assign>> {
     let mut out = Vec::new();
     for x in a {
         for y in b {
             if let Some(m) = merge_assign(x, y) {
                 out.push(m);
+                if out.len() > limit {
+                    return None;
+                }
             }
         }
     }
-    out
+    Some(out)
 }
 
-/// Alternatives (disjunction of variable-to-{0,1} assignments) under which `t = 0`.
-fn forced_zero(t: &Term) -> Vec<Assign> {
-    match t {
-        Term::Zero => vec![vec![]],
-        Term::Var(v) => vec![vec![(*v, 0)]],
-        Term::Succ(_) => vec![],
-        Term::Add(a, b) => cross_assign(&forced_zero(a), &forced_zero(b)),
-        Term::Mul(a, b) => {
-            let mut out = forced_zero(a);
-            out.extend(forced_zero(b));
-            out
+/// Exact disjunction of variable-to-small-constant assignments under which `t = k`
+/// over `N`, capped at `limit` alternatives (returns `None` if it exceeds `limit`).
+fn forced_eq_const(t: &Term, k: u8, limit: usize) -> Option<Vec<Assign>> {
+    let mut out = match t {
+        Term::Zero => {
+            if k == 0 {
+                vec![vec![]]
+            } else {
+                vec![]
+            }
         }
-    }
-}
-
-/// Alternatives under which `t = S0`.
-fn forced_one(t: &Term) -> Vec<Assign> {
-    match t {
-        Term::Zero => vec![],
-        Term::Var(v) => vec![vec![(*v, 1)]],
-        Term::Succ(u) => forced_zero(u),
+        Term::Var(v) => vec![vec![(*v, k)]],
+        Term::Succ(u) => {
+            if k == 0 {
+                vec![]
+            } else {
+                forced_eq_const(u, k - 1, limit)?
+            }
+        }
         Term::Add(a, b) => {
-            let mut out = cross_assign(&forced_zero(a), &forced_one(b));
-            out.extend(cross_assign(&forced_one(a), &forced_zero(b)));
-            out
+            let mut acc = Vec::new();
+            for ka in 0..=k {
+                let kb = k - ka;
+                let la = forced_eq_const(a, ka, limit)?;
+                if la.is_empty() {
+                    continue;
+                }
+                let lb = forced_eq_const(b, kb, limit)?;
+                if lb.is_empty() {
+                    continue;
+                }
+                let prod = cross_assign_bounded(&la, &lb, limit)?;
+                acc.extend(prod);
+                if acc.len() > limit {
+                    return None;
+                }
+            }
+            acc
         }
-        Term::Mul(a, b) => cross_assign(&forced_one(a), &forced_one(b)),
+        Term::Mul(a, b) => {
+            if k == 0 {
+                let mut acc = forced_eq_const(a, 0, limit)?;
+                let b0 = forced_eq_const(b, 0, limit)?;
+                acc.extend(b0);
+                acc
+            } else {
+                let mut acc = Vec::new();
+                for d in 1..=k {
+                    if k % d != 0 {
+                        continue;
+                    }
+                    let la = forced_eq_const(a, d, limit)?;
+                    if la.is_empty() {
+                        continue;
+                    }
+                    let lb = forced_eq_const(b, k / d, limit)?;
+                    if lb.is_empty() {
+                        continue;
+                    }
+                    let prod = cross_assign_bounded(&la, &lb, limit)?;
+                    acc.extend(prod);
+                    if acc.len() > limit {
+                        return None;
+                    }
+                }
+                acc
+            }
+        }
+    };
+    for asg in &mut out {
+        asg.sort_unstable();
     }
+    out.sort();
+    out.dedup();
+    if out.len() > limit {
+        return None;
+    }
+    Some(out)
 }
 
 fn replace_vars_in_formula(f: &Formula, assign: &Assign) -> Formula {
@@ -2203,76 +2429,304 @@ fn replace_vars_in_formula(f: &Formula, assign: &Assign) -> Formula {
     }
 }
 
-/// Decide `∃…∃. (0 = A+B+… ∧ …)`, `∃…. (0 = A*B ∧ …)`, `∃…. (S0 = A*B*… ∧ …)`.
-///
-/// A conjunct `0 = t` or `S0 = t` (with `t` a `+`/`*` term) forces a disjunction
-/// of assignments of variables to `0`/`1` (e.g. `0 = x + b ⟹ x = 0 ∧ b = 0`,
-/// `0 = x * b ⟹ x = 0 ∨ b = 0`, `S0 = x * b ⟹ x = 1 ∧ b = 1`). We split on the
-/// alternatives, substitute (keeping the quantifiers, which is harmless), add
-/// `x = k` if `x` was forced, and recursively decide each branch. Only
-/// returns when at most one branch is satisfiable and it was decided exactly.
-fn decide_forced_by_zero_or_one(f: &Formula, config: &DeciderConfig) -> Option<Decision> {
+/// Find the conjunct of `body` equating a small constant `k ∈ 0..=4` to an
+/// `Add`/`Mul` term with the fewest assignment alternatives (all vars `<= m`).
+fn find_best_forced_const_split(body: &Formula, m: usize) -> Option<Vec<Assign>> {
+    const MAX_CONST: u8 = 4;
+    const MAX_ALTS: usize = 8;
+
+    let mut conjuncts = Vec::new();
+    flatten_and(body, &mut conjuncts);
+    let mut best: Option<Vec<Assign>> = None;
+
+    for c in conjuncts {
+        if let Formula::Eq(l, r) = c {
+            let (k, t) = if let Some(kv) = numeral_value(l) {
+                if kv <= MAX_CONST as usize {
+                    (kv as u8, r)
+                } else {
+                    continue;
+                }
+            } else if let Some(kv) = numeral_value(r) {
+                if kv <= MAX_CONST as usize {
+                    (kv as u8, l)
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            };
+            if !matches!(t, Term::Add(_, _) | Term::Mul(_, _)) {
+                continue;
+            }
+            let Some(alts) = forced_eq_const(t, k, MAX_ALTS) else {
+                continue;
+            };
+            if alts.iter().any(|asg| asg.iter().any(|(v, _)| (*v as usize) > m)) {
+                continue;
+            }
+            if best.as_ref().map_or(true, |b| alts.len() < b.len()) {
+                let is_empty = alts.is_empty();
+                best = Some(alts);
+                if is_empty {
+                    break;
+                }
+            }
+        }
+    }
+    best
+}
+
+fn instantiate_branch(body: &Formula, m: usize, asg: &Assign) -> Formula {
+    let mut branch = replace_vars_in_formula(body, asg);
+    for _ in 0..m {
+        branch = Formula::exists(branch);
+    }
+    if let Some(&(_, k)) = asg.iter().find(|(v, _)| *v == 0) {
+        branch = Formula::and(Formula::eq(Term::numeral(k as usize), Term::Var(0)), branch);
+    }
+    branch
+}
+
+/// Exact `SolutionSet` solver for `∃... (k = t ∧ ...)` via small-constant splitting,
+/// enabling exact complementation for negated formulas `¬(...)`.
+fn solve_forced_set(f: &Formula, depth: usize) -> Option<SolutionSet> {
+    let owned;
+    let s = if depth == 0 {
+        f
+    } else {
+        owned = simplify(f, 0);
+        &owned
+    };
+    if is_contradiction(s) {
+        return Some(SolutionSet::empty());
+    }
+    if is_tautology(s) {
+        return Some(SolutionSet::all());
+    }
+    if s.is_quantifier_free() {
+        return solve_qf(s, 0, &[]);
+    }
+    if let Formula::Not(inner) = s {
+        return Some(solve_forced_set(inner, depth)?.complement());
+    }
+    if let Formula::And(a, b) = s {
+        let sa = solve_forced_set(a, depth)?;
+        let sb = solve_forced_set(b, depth)?;
+        return Some(sa.intersect(sb));
+    }
+    if let Formula::Exists(body) = s {
+        if let Formula::Eq(lhs, rhs) = body.as_ref() {
+            if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
+                return Some(set);
+            }
+        }
+    }
+    if depth >= 3 {
+        return None;
+    }
+
+    let mut m = 0usize;
+    let mut body = s;
+    while let Formula::Exists(inner) = body {
+        m += 1;
+        body = inner;
+    }
+    let alts = find_best_forced_const_split(body, m)?;
+    let mut acc = SolutionSet::empty();
+    for asg in &alts {
+        let branch = instantiate_branch(body, m, asg);
+        let sub_set = solve_forced_set(&branch, depth + 1)?;
+        acc = acc.union(sub_set);
+    }
+    Some(acc)
+}
+
+/// Combine `MayoEvidence` values for a non-empty union of satisfiable branches.
+fn union_mayo_evidence(evs: &[MayoEvidence]) -> MayoEvidence {
+    let mut best_exact: Option<BigUint> = None;
+    let mut best_any: Option<BigUint> = None;
+    let mut all_exact = true;
+
+    for ev in evs {
+        match ev {
+            MayoEvidence::Eliminated => {
+                // For a satisfiable (InfinitelyMany) branch, Eliminated means 0 ∈ sat.
+                return MayoEvidence::Eliminated;
+            }
+            MayoEvidence::ExactMin(k) => {
+                if k.is_zero() {
+                    return MayoEvidence::ExactMin(BigUint::zero());
+                }
+                best_exact = Some(match best_exact {
+                    None => k.clone(),
+                    Some(b) => b.min(k.clone()),
+                });
+                best_any = Some(match best_any {
+                    None => k.clone(),
+                    Some(b) => b.min(k.clone()),
+                });
+            }
+            MayoEvidence::UpperBound(w) => {
+                all_exact = false;
+                if w.is_zero() {
+                    return MayoEvidence::ExactMin(BigUint::zero());
+                }
+                best_any = Some(match best_any {
+                    None => w.clone(),
+                    Some(b) => b.min(w.clone()),
+                });
+            }
+            MayoEvidence::Unknown => {
+                all_exact = false;
+            }
+        }
+    }
+
+    if all_exact {
+        MayoEvidence::ExactMin(best_exact.unwrap())
+    } else if let Some(w) = best_any {
+        MayoEvidence::UpperBound(w)
+    } else {
+        MayoEvidence::Unknown
+    }
+}
+
+/// Soundly combine decisions of branches whose union equals `sat(f)`.
+fn combine_union_decisions(decisions: Vec<Decision>) -> Option<Decision> {
+    let mut live: Vec<Decision> = decisions
+        .into_iter()
+        .filter(|d| !matches!(d, Decision::NotUnique(NotUniqueReason::Unsatisfiable)))
+        .collect();
+
+    if live.is_empty() {
+        return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+    }
+    if live.len() == 1 {
+        let d = live.pop().unwrap();
+        return match d {
+            Decision::Unique(_) | Decision::NotUnique(_) => Some(d),
+            _ => None,
+        };
+    }
+
+    let mut has_inf = false;
+    let mut all_exact_min = true;
+    let mut witnesses: BTreeSet<BigUint> = BTreeSet::new();
+    let mut mayo_evs: Vec<MayoEvidence> = Vec::with_capacity(live.len());
+
+    for d in &live {
+        match d {
+            Decision::Unique(k) => {
+                witnesses.insert(k.clone());
+                mayo_evs.push(MayoEvidence::ExactMin(k.clone()));
+            }
+            Decision::NotUnique(NotUniqueReason::MultipleSolutions(k1, k2, exact)) => {
+                witnesses.insert(BigUint::from(*k1));
+                witnesses.insert(BigUint::from(*k2));
+                if !exact {
+                    all_exact_min = false;
+                }
+                mayo_evs.push(d.mayo_evidence());
+            }
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(ev)) => {
+                has_inf = true;
+                mayo_evs.push(ev.clone());
+            }
+            // NoFreeVar, SmtNotUnique, Pruned, Holdout* could be empty or unknown
+            _ => return None,
+        }
+    }
+
+    if has_inf {
+        return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+            union_mayo_evidence(&mayo_evs),
+        )));
+    }
+
+    if witnesses.len() == 1 {
+        return Some(Decision::Unique(witnesses.into_iter().next().unwrap()));
+    }
+
+    let mut it = witnesses.into_iter();
+    let w1 = u128::try_from(it.next()?).ok()?;
+    let w2 = u128::try_from(it.next()?).ok()?;
+    Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+        w1,
+        w2,
+        all_exact_min,
+    )))
+}
+
+/// Decide `∃... (k = t ∧ ...)` and `¬(∃... (k = t ∧ ...))` for small constants
+/// `k ∈ 0..=4` and `+`/`*` terms `t` by case-splitting on the exact finite
+/// disjunction of variable assignments forcing `t = k`.
+fn decide_forced_by_small_const(
+    f: &Formula,
+    config: &DeciderConfig,
+    depth: usize,
+) -> Option<Decision> {
+    if depth >= 3 {
+        return None;
+    }
+
+    // Negated case: `¬(...)` via exact SolutionSet union/intersection + complement.
+    if let Formula::Not(inner) = f {
+        if let Some(set) = solve_forced_set(inner, depth) {
+            return Some(set.complement().into_decision());
+        }
+        return None;
+    }
+
     let mut m = 0usize;
     let mut body = f;
     while let Formula::Exists(inner) = body {
         m += 1;
         body = inner;
     }
-    let mut conjuncts = Vec::new();
-    flatten_and(body, &mut conjuncts);
-    let mut alts: Option<Vec<Assign>> = None;
-    for c in conjuncts {
-        if let Formula::Eq(l, r) = c {
-            let (k, t) = match (l, r) {
-                (Term::Zero, t) => (0, t),
-                (t, Term::Zero) => (0, t),
-                (Term::Succ(i), t) | (t, Term::Succ(i)) if **i == Term::Zero => (1, t),
-                _ => continue,
-            };
-            if !matches!(t, Term::Add(_, _) | Term::Mul(_, _)) {
-                continue;
-            }
-            let a = if k == 0 { forced_zero(t) } else { forced_one(t) };
-            if a.iter().any(|asg| asg.iter().any(|(v, _)| (*v as usize) > m)) {
-                return None;
-            }
-            alts = Some(a);
-            break;
-        }
+
+    let alts = find_best_forced_const_split(body, m)?;
+    if alts.is_empty() {
+        return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
     }
-    let alts = alts?;
-    let mut live: Option<Decision> = None;
-    for asg in alts {
-        let new_body = replace_vars_in_formula(body, &asg);
-        let mut branch = new_body;
-        for _ in 0..m {
-            branch = Formula::exists(branch);
+
+    // Never invoke external solvers, double-count profiling, or prune sub-branches.
+    let mut sub_config = config.clone();
+    sub_config.use_z3 = false;
+    sub_config.use_vampire = false;
+    sub_config.use_sage = false;
+    sub_config.profile = false;
+    sub_config.prune_dominated = false;
+
+    let mut branch_decisions = Vec::with_capacity(alts.len());
+    for asg in &alts {
+        let branch = instantiate_branch(body, m, asg);
+        let dec = decide_inner(&branch, &sub_config, depth + 1, None);
+        if matches!(
+            dec,
+            Decision::Holdout | Decision::HoldoutWithWitness(_) | Decision::Pruned
+        ) {
+            return None;
         }
-        if let Some(&(_, k)) = asg.iter().find(|(v, _)| *v == 0) {
-            branch = Formula::and(Formula::eq(Term::numeral(k as usize), Term::Var(0)), branch);
-        }
-        match decide_inner(&branch, config) {
-            Decision::NotUnique(NotUniqueReason::Unsatisfiable) => {}
-            d @ (Decision::Unique(_) | Decision::NotUnique(_)) => {
-                if live.is_some() {
-                    return None;
-                }
-                live = Some(d);
-            }
-            _ => return None,
-        }
+        branch_decisions.push(dec);
     }
-    Some(live.unwrap_or(Decision::NotUnique(NotUniqueReason::Unsatisfiable)))
+
+    combine_union_decisions(branch_decisions)
 }
 
-fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
+fn decide_inner(
+    formula: &Formula,
+    config: &DeciderConfig,
+    depth: usize,
+    orig_size: Option<usize>,
+) -> Decision {
     let prof = config.profile;
     let tick = || if prof { Some(Instant::now()) } else { None };
 
     // Stage 1-2: Free variable check + simplification
     let t = tick();
     if !formula.has_free_var() {
-        record_stage(0, t, true);
+        record_stage(STAGE_SIMPLIFY, t, true);
         return Decision::NotUnique(NotUniqueReason::NoFreeVar);
     }
     let simplified = simplify(formula, 0);
@@ -2284,19 +2738,19 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
         } else {
             Decision::NotUnique(NotUniqueReason::NoFreeVar)
         };
-        record_stage(0, t, true);
+        record_stage(STAGE_SIMPLIFY, t, true);
         return dec;
     }
-    record_stage(0, t, false);
+    record_stage(STAGE_SIMPLIFY, t, false);
 
     // Stage 3: Exact univariate polynomial solver for quantifier-free formulas
     if simplified.is_quantifier_free() {
         let t = tick();
         if let Some(set) = solve_qf(&simplified, 0, &[]) {
-            record_stage(1, t, true);
+            record_stage(STAGE_QF, t, true);
             return set.into_decision();
         }
-        record_stage(1, t, false);
+        record_stage(STAGE_QF, t, false);
     }
 
     // Stage 3.5: Exact solvers for `∃y1. P(x, y1) = Q(x, y1)` (and its negation)
@@ -2304,24 +2758,24 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
         if let Formula::Eq(lhs, rhs) = body.as_ref() {
             let t = tick();
             if let Some(decision) = solve_exists_linear_in_x(lhs, rhs) {
-                record_stage(2, t, true);
+                record_stage(STAGE_EX_LIN_X, t, true);
                 return decision;
             }
-            record_stage(2, t, false);
+            record_stage(STAGE_EX_LIN_X, t, false);
 
             let t = tick();
             if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
-                record_stage(3, t, true);
+                record_stage(STAGE_EX_LIN_Y, t, true);
                 return set.into_decision();
             }
-            record_stage(3, t, false);
+            record_stage(STAGE_EX_LIN_Y, t, false);
 
             let t = tick();
             if has_modular_obstruction_2var(lhs, rhs) {
-                record_stage(4, t, true);
+                record_stage(STAGE_MOD_2VAR, t, true);
                 return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
             }
-            record_stage(4, t, false);
+            record_stage(STAGE_MOD_2VAR, t, false);
         }
     }
     if let Formula::Not(inner) = &simplified {
@@ -2329,22 +2783,22 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
             if let Formula::Eq(lhs, rhs) = body.as_ref() {
                 let t = tick();
                 if let Some(set) = solve_exists_linear_in_y_set(lhs, rhs) {
-                    record_stage(3, t, true);
+                    record_stage(STAGE_EX_LIN_Y, t, true);
                     return set.complement().into_decision();
                 }
-                record_stage(3, t, false);
+                record_stage(STAGE_EX_LIN_Y, t, false);
             }
         }
     }
 
-    // Stage 3.6: `0 = x + b`, `0 = x * b`, `S0 = x * b` force `x` (or a bound variable)
+    // Stage 3.6: Small-constant forced assignment splitting (`k = a + b`, `k = a * b` for k ∈ 0..=4)
     {
         let t = tick();
-        if let Some(dec) = decide_forced_by_zero_or_one(&simplified, config) {
-            record_stage(13, t, true);
+        if let Some(dec) = decide_forced_by_small_const(&simplified, config, depth) {
+            record_stage(STAGE_FORCED_CONST, t, true);
             return dec;
         }
-        record_stage(13, t, false);
+        record_stage(STAGE_FORCED_CONST, t, false);
     }
 
     // Stage 4: Conjunction & universal-instantiation candidate filtering
@@ -2359,7 +2813,7 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
                 if let Some(s) = solve_qf(c, 0, &[]) {
                     candidate_set = candidate_set.intersect(s);
                     if candidate_set.is_empty() {
-                        record_stage(5, t, true);
+                        record_stage(STAGE_CONJ_FILTER, t, true);
                         return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
                     }
                     continue;
@@ -2369,7 +2823,7 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
                     let univ_set = universal_instantiation_candidates(body);
                     candidate_set = candidate_set.intersect(univ_set);
                     if candidate_set.is_empty() {
-                        record_stage(5, t, true);
+                        record_stage(STAGE_CONJ_FILTER, t, true);
                         return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
                     }
                 }
@@ -2392,7 +2846,7 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
                     TriBool::True => {
                         trues.push(k);
                         if trues.len() >= 2 {
-                            record_stage(5, t, true);
+                            record_stage(STAGE_CONJ_FILTER, t, true);
                             return Decision::NotUnique(NotUniqueReason::MultipleSolutions(
                                 trues[0], trues[1], !has_unknown,
                             ));
@@ -2406,7 +2860,7 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
             }
 
             if !has_unknown {
-                record_stage(5, t, true);
+                record_stage(STAGE_CONJ_FILTER, t, true);
                 return match trues.len() {
                     0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
                     1 => Decision::Unique(BigUint::from(trues[0])),
@@ -2415,7 +2869,19 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
             }
         }
     }
-    record_stage(5, t, false);
+    record_stage(STAGE_CONJ_FILTER, t, false);
+
+    // If simplification exposed a necessary `x = k` with `k + 3 < orig_size`,
+    // then `sat(formula) ⊆ {k}` and it cannot beat `x = S^(n-3) 0`.
+    if config.prune_dominated {
+        if let Some(n) = orig_size {
+            if let Some(k) = necessary_x_numeral(&simplified) {
+                if k + 3 < n {
+                    return Decision::Pruned;
+                }
+            }
+        }
+    }
 
     // Stage 5: Witness search for 2+ solutions
     let t = tick();
@@ -2428,7 +2894,7 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
                     if prof {
                         WITNESS_HIST[witness_hist_bucket(k)].fetch_add(1, Ordering::Relaxed);
                     }
-                    record_stage(6, t, true);
+                    record_stage(STAGE_WITNESS, t, true);
                     return Decision::NotUnique(NotUniqueReason::MultipleSolutions(
                         k1,
                         k,
@@ -2445,30 +2911,30 @@ fn decide_inner(formula: &Formula, config: &DeciderConfig) -> Decision {
             }
         }
     }
-    record_stage(6, t, false);
+    record_stage(STAGE_WITNESS, t, false);
 
     // Stage 5.5: Pure-Rust modular obstruction, parametric witness,
     // alternating-quantifier deciders, and general existential instantiation.
     let t = tick();
     if let Some(dec) = decide_existential_modular_and_parametric(&simplified) {
-        record_stage(7, t, true);
+        record_stage(STAGE_EX_MOD_PARAM, t, true);
         return dec;
     }
-    record_stage(7, t, false);
+    record_stage(STAGE_EX_MOD_PARAM, t, false);
 
     let t = tick();
     if let Some(dec) = decide_alternating_patterns(&simplified) {
-        record_stage(8, t, true);
+        record_stage(STAGE_ALT_PATTERNS, t, true);
         return dec;
     }
-    record_stage(8, t, false);
+    record_stage(STAGE_ALT_PATTERNS, t, false);
 
     let t = tick();
     if let Some(dec) = decide_by_instantiation(&simplified, config) {
-        record_stage(9, t, true);
+        record_stage(STAGE_INSTANTIATION, t, true);
         return dec;
     }
-    record_stage(9, t, false);
+    record_stage(STAGE_INSTANTIATION, t, false);
 
     // Stage 7-8: Optional Z3 / Vampire fallbacks
     decide_external_simplified(&simplified, first_witness.map(BigUint::from), config)
@@ -2499,19 +2965,23 @@ fn decide_external_simplified(
         let z3_res = z3_solver::decide_with_z3(simplified, &config.z3_path, config.z3_timeout_ms);
         match z3_res {
             Decision::Unique(k) => {
-                record_stage(11, t, true);
+                record_stage(STAGE_Z3, t, true);
                 return Decision::Unique(k);
             }
             Decision::NotUnique(r) => {
-                record_stage(11, t, true);
+                record_stage(STAGE_Z3, t, true);
                 return Decision::NotUnique(r);
             }
+            Decision::Pruned => {
+                record_stage(STAGE_Z3, t, true);
+                return Decision::Pruned;
+            }
             Decision::HoldoutWithWitness(k) => {
-                record_stage(11, t, false);
+                record_stage(STAGE_Z3, t, false);
                 witness = Some(k);
             }
             Decision::Holdout => {
-                record_stage(11, t, false);
+                record_stage(STAGE_Z3, t, false);
             }
         }
     }
@@ -2525,8 +2995,11 @@ fn decide_external_simplified(
             &config.vampire_path,
             config.vampire_timeout_ms,
         );
-        let decided = matches!(dec, Decision::Unique(_) | Decision::NotUnique(_));
-        record_stage(12, t, decided);
+        let decided = matches!(
+            dec,
+            Decision::Unique(_) | Decision::NotUnique(_) | Decision::Pruned
+        );
+        record_stage(STAGE_VAMPIRE, t, decided);
         return dec;
     }
 
@@ -3454,10 +3927,12 @@ mod tests {
 
     #[test]
     fn soundness_crosscheck_small_sizes() {
-        let cfg = DeciderConfig::default();
+        let mut cfg = DeciderConfig::default();
+        cfg.prune_dominated = false;
         for s in 3..=6 {
             for f in collect_formulas(s, EnumConfig::default()) {
                 match decide(&f, &cfg) {
+                    Decision::Pruned => panic!("unexpected Pruned with prune_dominated=false for {}", f),
                     Decision::Unique(k_big) => {
                         let k = u128::try_from(k_big).unwrap();
                         let mut env = vec![k];
@@ -3592,15 +4067,20 @@ mod forced_tests {
     #[test]
     fn pruned_positive_x_numeral() {
         let cfg = DeciderConfig::default();
+        let mut exact_cfg = DeciderConfig::default();
+        exact_cfg.prune_dominated = false;
+
         // 0 = x ∧ ∃y1 ∃y2. 0 = Sy1 * Sy2
         let f = Formula::and(
             Formula::eq(Term::zero(), x()),
             ex(2, Formula::eq(Term::zero(), Term::mul(s(y(1)), s(y(2))))),
         );
+        assert_eq!(decide(&f, &cfg), Decision::Pruned);
         assert_eq!(
-            decide(&f, &cfg),
-            Decision::NotUnique(NotUniqueReason::PrunedXNumeral)
+            decide(&f, &exact_cfg),
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
         );
+
         // ∃y1. ¬∃y2. ¬(y1 = y2 ∧ x = S0)
         let f = ex(
             1,
@@ -3609,10 +4089,16 @@ mod forced_tests {
                 Formula::eq(x(), s(Term::zero())),
             )))),
         );
-        assert_eq!(
-            decide(&f, &cfg),
-            Decision::NotUnique(NotUniqueReason::PrunedXNumeral)
+        assert_eq!(decide(&f, &cfg), Decision::Pruned);
+
+        // `∃y1. (x = S0 ∧ y1 = y1)` is pruned when prune_dominated=true, but Unique(1) when false.
+        let f_uniq = ex(
+            1,
+            Formula::and(Formula::eq(x(), s(Term::zero())), Formula::eq(y(1), y(1))),
         );
+        assert_eq!(decide(&f_uniq, &cfg), Decision::Pruned);
+        assert_eq!(decide(&f_uniq, &exact_cfg), Decision::Unique(BigUint::from(1u32)));
+
         // Negative occurrence is not pruned; whole-formula atom decided exactly.
         assert!(!has_positive_x_numeral(&Formula::not(Formula::eq(
             x(),
@@ -3625,10 +4111,11 @@ mod forced_tests {
     }
 
     #[test]
-    fn forced_zero_and_one() {
+    fn forced_zero_one_and_small_const() {
         let cfg = DeciderConfig::default();
         let unsat = Decision::NotUnique(NotUniqueReason::Unsatisfiable);
-        // ∃y1. (0 = x + y1 ∧ ¬(x = x * y1))
+
+        // ∃y1. (0 = x + y1 ∧ ¬(x = x * y1)) -> Unsat (via simplify_eq 0 = a + b)
         let f = ex(
             1,
             Formula::and(
@@ -3637,7 +4124,8 @@ mod forced_tests {
             ),
         );
         assert_eq!(decide(&f, &cfg), unsat);
-        // ∃y1. (0 = x * y1 ∧ Sx = y1 + y1)
+
+        // ∃y1. (0 = x * y1 ∧ Sx = y1 + y1) -> Unsat (via Stage 3.6 branch split)
         let f = ex(
             1,
             Formula::and(
@@ -3646,7 +4134,8 @@ mod forced_tests {
             ),
         );
         assert_eq!(decide(&f, &cfg), unsat);
-        // ∃y1 ∃y2. S0 = x * Sy1 * SSy2
+
+        // ∃y1 ∃y2. S0 = x * Sy1 * SSy2 -> Unsat (via simplify_eq S0 = prod)
         let f = ex(
             2,
             Formula::eq(
@@ -3655,5 +4144,73 @@ mod forced_tests {
             ),
         );
         assert_eq!(decide(&f, &cfg), unsat);
+
+        // ¬(∃y1 ∃y2 ∃y3. 0 = y1 + Sy2 * (x + y3)) -> ¬(0 = x) -> InfinitelyMany(ExactMin(1))
+        let f = Formula::not(ex(
+            3,
+            Formula::eq(
+                Term::zero(),
+                Term::add(y(1), Term::mul(s(y(2)), Term::add(x(), y(3)))),
+            ),
+        ));
+        assert_eq!(
+            decide(&f, &cfg),
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::ExactMin(
+                BigUint::from(1u32)
+            )))
+        );
+
+        // ¬(∃y1 ∃y2 ∃y3. S0 = (x + y1) * (y2 + y3)) -> ¬(x = 0 ∨ x = 1) -> InfinitelyMany(ExactMin(2))
+        let f = Formula::not(ex(
+            3,
+            Formula::eq(
+                s(Term::zero()),
+                Term::mul(Term::add(x(), y(1)), Term::add(y(2), y(3))),
+            ),
+        ));
+        assert_eq!(
+            decide(&f, &cfg),
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::ExactMin(
+                BigUint::from(2u32)
+            )))
+        );
+
+        // ¬(∃y1 ∃y2. SSS0 = y1 * S(x + y2)) -> ¬(x ∈ {0, 1, 2}) -> InfinitelyMany(ExactMin(3))
+        let f = Formula::not(ex(
+            2,
+            Formula::eq(
+                Term::numeral(3),
+                Term::mul(y(1), s(Term::add(x(), y(2)))),
+            ),
+        ));
+        assert_eq!(
+            decide(&f, &cfg),
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::ExactMin(
+                BigUint::from(3u32)
+            )))
+        );
+
+        // Multi-branch union: ∃y1. (0 = x * y1 ∧ (x = y1 + y1)) -> x = 0 (both branches agree!)
+        let f = ex(
+            1,
+            Formula::and(
+                Formula::eq(Term::zero(), Term::mul(x(), y(1))),
+                Formula::eq(x(), Term::add(y(1), y(1))),
+            ),
+        );
+        assert_eq!(decide(&f, &cfg), Decision::Unique(BigUint::zero()));
+
+        // Multi-branch union with 2 distinct solutions: ∃y1. (0 = x * y1 ∧ x + y1 = S0) -> {0, 1}
+        let f = ex(
+            1,
+            Formula::and(
+                Formula::eq(Term::zero(), Term::mul(x(), y(1))),
+                Formula::eq(Term::add(x(), y(1)), s(Term::zero())),
+            ),
+        );
+        assert_eq!(
+            decide(&f, &cfg),
+            Decision::NotUnique(NotUniqueReason::MultipleSolutions(0, 1, true))
+        );
     }
 }

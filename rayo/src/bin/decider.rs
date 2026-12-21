@@ -297,8 +297,8 @@ fn main() {
                 NotUniqueReason::InfinitelyMany(_) => infinite += 1,
                 NotUniqueReason::NoFreeVar => no_free += 1,
                 NotUniqueReason::SmtNotUnique(_) => smt_nu += 1,
-                NotUniqueReason::PrunedXNumeral => pruned_nu += 1,
             },
+            Decision::Pruned => pruned_nu += 1,
             Decision::HoldoutWithWitness(_) => witness_holdouts += 1,
             Decision::Holdout => remaining_holdouts.push(f),
         }

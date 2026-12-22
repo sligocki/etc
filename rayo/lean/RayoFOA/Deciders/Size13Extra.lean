@@ -1734,9 +1734,338 @@ theorem verdictHigherLinearElim_sound (φ : Formula 0) :
 def higherLinearElimDecider : Decider :=
   ⟨verdictHigherLinearElim, verdictHigherLinearElim_sound⟩
 
+/-! ## 6. `forallExNeqWitnessDecider`, `notExExModWitnessDecider`, `notExAndWitnessDecider`, `topAndRefuteDecider` -/
+
+/-- Substitute `x` (`Fin.last d`) with constant `c` in `Term d`, keeping `d` bound vars. -/
+private def substXConstTerm {d : Nat} (c : Nat) : Term (d + 1) → Term d
+  | .zero => .zero
+  | .var i =>
+    if h : i.val < d + 1 then .var ⟨i.val, h⟩
+    else (Term.numeral c).liftX d
+  | .succ t => .succ (substXConstTerm c t)
+  | .add a b => .add (substXConstTerm c a) (substXConstTerm c b)
+  | .mul a b => .mul (substXConstTerm c a) (substXConstTerm c b)
+
+private theorem eval_substXConstTerm {d : Nat} (c : Nat) (t : Term (d + 1)) (env : Fin (d + 1) → Nat) :
+    (substXConstTerm c t).eval env =
+    t.eval (fun i => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    simp only [substXConstTerm]
+    by_cases h : i.val < d + 1
+    · simp only [h, ↓reduceDIte, Term.eval]
+    · simp only [h, ↓reduceDIte, Term.eval_liftX, Term.eval_numeral, Term.eval]
+  | succ t ih => simp [substXConstTerm, Term.eval, ih]
+  | add a b iha ihb => simp [substXConstTerm, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substXConstTerm, Term.eval, iha, ihb]
+
+private def substXConstForm {d : Nat} (c : Nat) : Formula (d + 1) → Formula d
+  | .eq a b => .eq (substXConstTerm c a) (substXConstTerm c b)
+  | .not f => .not (substXConstForm c f)
+  | .and a b => .and (substXConstForm c a) (substXConstForm c b)
+  | .ex f => .ex (substXConstForm c f)
+
+private theorem eval_substXConstForm : {d : Nat} → (c : Nat) → (f : Formula (d + 1)) →
+    (env : Fin (d + 1) → Nat) →
+    ((substXConstForm c f).eval env ↔
+      f.eval (fun i => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c))
+  | _, c, .eq a b, env => by
+    simp only [substXConstForm, Formula.eval, eval_substXConstTerm]
+  | _, c, .not f, env => by
+    simp only [substXConstForm, Formula.eval]
+    exact not_congr (eval_substXConstForm c f env)
+  | _, c, .and a b, env => by
+    simp only [substXConstForm, Formula.eval]
+    exact and_congr (eval_substXConstForm c a env) (eval_substXConstForm c b env)
+  | d, c, .ex f, env => by
+    simp only [substXConstForm, Formula.eval]
+    refine exists_congr fun w => ?_
+    have ih := eval_substXConstForm c f (extendEnv w env)
+    have henv : (fun i : Fin (d + 3) => if h : i.val < d + 2 then extendEnv w env ⟨i.val, h⟩ else c) =
+        extendEnv w (fun i : Fin (d + 2) => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c) := by
+      funext ⟨j, hj⟩
+      cases j with
+      | zero => rfl
+      | succ j' =>
+        simp only [extendEnv]
+        by_cases hlt : j' < d + 1
+        · have h1 : j' + 1 < d + 2 := by omega
+          simp only [h1, hlt, ↓reduceDIte]
+        · have h1 : ¬ (j' + 1 < d + 2) := by omega
+          simp only [h1, hlt, ↓reduceDIte]
+    rw [henv] at ih
+    exact ih
+
+/-- Instantiate `y2` (`var 0`) to `cy2` and `x` (`var 2`) to `cx` in `Term 2`, yielding `Term 0` in `y1`. -/
+private def substXY2Const (cx cy2 : Nat) : Term 2 → Term 0
+  | .zero => .zero
+  | .var ⟨0, _⟩ => Term.numeral cy2
+  | .var ⟨1, _⟩ => .var 0
+  | .var ⟨2, _⟩ => Term.numeral cx
+  | .succ t => .succ (substXY2Const cx cy2 t)
+  | .add a b => .add (substXY2Const cx cy2 a) (substXY2Const cx cy2 b)
+  | .mul a b => .mul (substXY2Const cx cy2 a) (substXY2Const cx cy2 b)
+
+private theorem eval_substXY2Const (cx cy2 : Nat) (t : Term 2) (y1 : Nat) :
+    (substXY2Const cx cy2 t).eval (fun _ => y1) =
+    t.eval (extendEnv cy2 (extendEnv y1 (fun _ => cx))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => simp [substXY2Const, Term.eval_numeral, Term.eval, extendEnv]
+    | ⟨1, _⟩ => rfl
+    | ⟨2, _⟩ => simp [substXY2Const, Term.eval_numeral, Term.eval, extendEnv]
+  | succ t ih => simp [substXY2Const, Term.eval, ih]
+  | add a b iha ihb => simp [substXY2Const, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substXY2Const, Term.eval, iha, ihb]
+
+/-- Proves `∀ y1, ∃ y2, a(cx, y1, y2) ≠ b(cx, y1, y2)` by showing `y2 = 0` and `y2 = 1`
+    cannot simultaneously satisfy `a = b` for any `y1 : Nat`. -/
+private def forallExNeqHoldsAt (a b : Term 2) (cx : Nat) : Bool :=
+  let eq0 := Formula.eq (substXY2Const cx 0 a) (substXY2Const cx 0 b)
+  let eq1 := Formula.eq (substXY2Const cx 1 a) (substXY2Const cx 1 b)
+  let eq2 := Formula.eq (substXY2Const cx 2 a) (substXY2Const cx 2 b)
+  fastUnsat0 (.and eq0 eq1) || fastUnsat0 (.and eq0 eq2) || fastUnsat0 (.and eq1 eq2)
+
+private theorem forallExNeqHoldsAt_sound (a b : Term 2) (cx : Nat)
+    (h : forallExNeqHoldsAt a b cx = true) :
+    Sat (.not (.ex (.not (.ex (.not (.eq a b)))))) cx := by
+  intro ⟨y1, hno⟩
+  have h0 : a.eval (extendEnv 0 (extendEnv y1 (fun _ => cx))) =
+      b.eval (extendEnv 0 (extendEnv y1 (fun _ => cx))) :=
+    Classical.byContradiction fun hne => hno ⟨0, hne⟩
+  have h1 : a.eval (extendEnv 1 (extendEnv y1 (fun _ => cx))) =
+      b.eval (extendEnv 1 (extendEnv y1 (fun _ => cx))) :=
+    Classical.byContradiction fun hne => hno ⟨1, hne⟩
+  have h2 : a.eval (extendEnv 2 (extendEnv y1 (fun _ => cx))) =
+      b.eval (extendEnv 2 (extendEnv y1 (fun _ => cx))) :=
+    Classical.byContradiction fun hne => hno ⟨2, hne⟩
+  unfold forallExNeqHoldsAt at h
+  simp only [Bool.or_eq_true] at h
+  rcases h with (h01 | h02) | h12
+  · exact fastUnsat0_sound _ h01 y1 ⟨by simpa [Formula.eval, eval_substXY2Const] using h0,
+                                     by simpa [Formula.eval, eval_substXY2Const] using h1⟩
+  · exact fastUnsat0_sound _ h02 y1 ⟨by simpa [Formula.eval, eval_substXY2Const] using h0,
+                                     by simpa [Formula.eval, eval_substXY2Const] using h2⟩
+  · exact fastUnsat0_sound _ h12 y1 ⟨by simpa [Formula.eval, eval_substXY2Const] using h1,
+                                     by simpa [Formula.eval, eval_substXY2Const] using h2⟩
+
+def verdictForallExNeqWitness : Formula 0 → Verdict
+  | .not (.ex (.not (.ex (.not (.eq a b))))) =>
+    if forallExNeqHoldsAt a b 0 then .witness 0
+    else if forallExNeqHoldsAt a b 1 then .witness 1
+    else if forallExNeqHoldsAt a b 2 then .witness 2
+    else .unknown
+  | _ => .unknown
+
+theorem verdictForallExNeqWitness_sound (φ : Formula 0) :
+    (verdictForallExNeqWitness φ).Holds φ := by
+  match φ with
+  | .not (.ex (.not (.ex (.not (.eq a b))))) =>
+    simp only [verdictForallExNeqWitness]
+    split
+    · rename_i h0; exact forallExNeqHoldsAt_sound a b 0 h0
+    · split
+      · rename_i _ h1; exact forallExNeqHoldsAt_sound a b 1 h1
+      · split
+        · rename_i _ _ h2; exact forallExNeqHoldsAt_sound a b 2 h2
+        · trivial
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.and _ _)) | .not (.ex (.ex _))
+  | .not (.ex (.not (.eq _ _))) | .not (.ex (.not (.not _))) | .not (.ex (.not (.and _ _)))
+  | .not (.ex (.not (.ex (.eq _ _)))) | .not (.ex (.not (.ex (.and _ _)))) | .not (.ex (.not (.ex (.ex _))))
+  | .not (.ex (.not (.ex (.not (.not _))))) | .not (.ex (.not (.ex (.not (.and _ _))))) | .not (.ex (.not (.ex (.not (.ex _))))) =>
+    trivial
+
+def forallExNeqWitnessDecider : Decider :=
+  ⟨verdictForallExNeqWitness, verdictForallExNeqWitness_sound⟩
+
+/-- Modular-obstruction witness finder for `¬(∃y1 ∃y2. a = b)` at `x ∈ 0..8`,
+    plus overshoot witness for `∃y1. ¬(∃y2. a = b)`. -/
+private def findModWitness2 (a b : Term 2) : Nat → Option Nat
+  | 0 => if checkEqModUnsat (substXConstTerm 0 a) (substXConstTerm 0 b) then some 0 else none
+  | n + 1 =>
+    match findModWitness2 a b n with
+    | some c => some c
+    | none =>
+      if checkEqModUnsat (substXConstTerm (n + 1) a) (substXConstTerm (n + 1) b) then
+        some (n + 1)
+      else none
+
+private theorem modWitness2_at_sound (a b : Term 2) (c : Nat)
+    (h : checkEqModUnsat (substXConstTerm c a) (substXConstTerm c b) = true) :
+    Sat (.not (.ex (.ex (.eq a b)))) c := by
+  intro ⟨y1, y2, heq⟩
+  have hne := checkEqModUnsat_sound (substXConstTerm c a) (substXConstTerm c b) h
+    (extendEnv y2 (fun _ => y1))
+  rw [eval_substXConstTerm, eval_substXConstTerm] at hne
+  have henv : (fun i : Fin 3 => if h : i.val < 2 then extendEnv y2 (fun _ => y1) ⟨i.val, h⟩ else c) =
+      extendEnv y2 (extendEnv y1 (fun _ => c)) :=
+    fin3_eq _ _ rfl rfl rfl
+  rw [henv] at hne
+  exact hne heq
+
+private theorem findModWitness2_sound (a b : Term 2) (k c : Nat)
+    (h : findModWitness2 a b k = some c) :
+    Sat (.not (.ex (.ex (.eq a b)))) c := by
+  induction k with
+  | zero =>
+    simp only [findModWitness2] at h
+    by_cases hok : checkEqModUnsat (substXConstTerm 0 a) (substXConstTerm 0 b) = true
+    · simp only [hok, ite_true, Option.some.injEq] at h
+      subst h
+      exact modWitness2_at_sound a b 0 hok
+    · simp only [hok] at h; simp at h
+  | succ n ih =>
+    simp only [findModWitness2] at h
+    cases hp : findModWitness2 a b n with
+    | some c0 =>
+      rw [hp] at h; simp only [Option.some.injEq] at h; subst h
+      exact ih hp
+    | none =>
+      rw [hp] at h
+      by_cases hok : checkEqModUnsat (substXConstTerm (n + 1) a) (substXConstTerm (n + 1) b) = true
+      · simp only [hok, ite_true, Option.some.injEq] at h
+        subst h
+        exact modWitness2_at_sound a b (n + 1) hok
+      · simp only [hok] at h; simp at h
+
+def verdictNotExExModAndOvershoot : Formula 0 → Verdict
+  | .not (.ex (.ex (.eq a b))) =>
+    match findModWitness2 a b 8 with
+    | some c => .witness c
+    | none => .unknown
+  | .ex (.not (.ex (.eq a b))) =>
+    if (termIndepY1Y2 b && a.geTerm (.var ⟨1, by omega⟩)) ||
+       (termIndepY1Y2 a && b.geTerm (.var ⟨1, by omega⟩)) then
+      .witness 0
+    else .unknown
+  | _ => .unknown
+
+theorem verdictNotExExModAndOvershoot_sound (φ : Formula 0) :
+    (verdictNotExExModAndOvershoot φ).Holds φ := by
+  match φ with
+  | .not (.ex (.ex (.eq a b))) =>
+    simp only [verdictNotExExModAndOvershoot]
+    cases h : findModWitness2 a b 8 with
+    | none => trivial
+    | some c => exact findModWitness2_sound a b 8 c h
+  | .ex (.not (.ex (.eq a b))) =>
+    simp only [verdictNotExExModAndOvershoot]
+    split
+    · rename_i h
+      simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+      rcases h with ⟨hind, hge⟩ | ⟨hind, hge⟩
+      · let c := b.eval (extendEnv 0 (extendEnv 0 (fun _ => 0)))
+        refine ⟨c + 1, fun ⟨y2, hy2⟩ => ?_⟩
+        dsimp only [Formula.eval] at hy2
+        have h1 := Term.eval_geTerm a (.var ⟨1, by omega⟩) hge (extendEnv y2 (extendEnv (c + 1) (fun _ => 0)))
+        have h2 := eval_indep_of_termIndepY1Y2 b hind 0 (c + 1) y2 0 0
+        simp only [Term.eval, extendEnv] at h1
+        omega
+      · let c := a.eval (extendEnv 0 (extendEnv 0 (fun _ => 0)))
+        refine ⟨c + 1, fun ⟨y2, hy2⟩ => ?_⟩
+        dsimp only [Formula.eval] at hy2
+        have h1 := Term.eval_geTerm b (.var ⟨1, by omega⟩) hge (extendEnv y2 (extendEnv (c + 1) (fun _ => 0)))
+        have h2 := eval_indep_of_termIndepY1Y2 a hind 0 (c + 1) y2 0 0
+        simp only [Term.eval, extendEnv] at h1
+        omega
+    · trivial
+  | .eq _ _ | .and _ _
+  | .ex (.eq _ _) | .ex (.and _ _) | .ex (.ex _)
+  | .ex (.not (.eq _ _)) | .ex (.not (.not _)) | .ex (.not (.and _ _))
+  | .ex (.not (.ex (.not _))) | .ex (.not (.ex (.and _ _))) | .ex (.not (.ex (.ex _)))
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.not _)) | .not (.ex (.and _ _))
+  | .not (.ex (.ex (.not _))) | .not (.ex (.ex (.and _ _))) | .not (.ex (.ex (.ex _))) =>
+    trivial
+
+def notExExModAndOvershootDecider : Decider :=
+  ⟨verdictNotExExModAndOvershoot, verdictNotExExModAndOvershoot_sound⟩
+
+/-- Small-`x` (`c ∈ {0, 1}`) witness finder for `¬(∃y1. (f1 ∧ f2))` and `¬(∃y1 ∃y2. (f1 ∧ f2))`
+    by substituting `x = c` and refuting the inner conjunction via `fastUnsat0` / `tryCancelSubstPair`. -/
+private def checkNotExAndAt (c : Nat) (f1 f2 : Formula 1) : Bool :=
+  fastUnsat0 (.and (substXConstForm c f1) (substXConstForm c f2))
+
+private theorem checkNotExAndAt_sound (c : Nat) (f1 f2 : Formula 1)
+    (h : checkNotExAndAt c f1 f2 = true) :
+    Sat (.not (.ex (.and f1 f2))) c := by
+  intro ⟨y1, h1, h2⟩
+  have henv : (fun i : Fin 2 => if h : i.val < 1 then (fun _ : Fin 1 => y1) ⟨i.val, h⟩ else c) =
+      extendEnv y1 (fun _ => c) :=
+    fin2_eq _ _ rfl rfl
+  have hs1 : (substXConstForm c f1).eval (fun _ => y1) := by
+    rw [eval_substXConstForm, henv]; exact h1
+  have hs2 : (substXConstForm c f2).eval (fun _ => y1) := by
+    rw [eval_substXConstForm, henv]; exact h2
+  exact fastUnsat0_sound _ h y1 ⟨hs1, hs2⟩
+
+private def checkNotExExAndAt (c : Nat) (f1 f2 : Formula 2) : Bool :=
+  let g1 := substXConstForm c f1
+  let g2 := substXConstForm c f2
+  tryCancelSubstPair g1 g2 || tryCancelSubstPair g2 g1
+
+private theorem checkNotExExAndAt_sound (c : Nat) (f1 f2 : Formula 2)
+    (h : checkNotExExAndAt c f1 f2 = true) :
+    Sat (.not (.ex (.ex (.and f1 f2)))) c := by
+  intro ⟨y1, y2, h1, h2⟩
+  have henv : (fun i : Fin 3 => if h : i.val < 2 then extendEnv y2 (fun _ => y1) ⟨i.val, h⟩ else c) =
+      extendEnv y2 (extendEnv y1 (fun _ => c)) :=
+    fin3_eq _ _ rfl rfl rfl
+  have hs1 : (substXConstForm c f1).eval (extendEnv y2 (fun _ => y1)) := by
+    rw [eval_substXConstForm, henv]; exact h1
+  have hs2 : (substXConstForm c f2).eval (extendEnv y2 (fun _ => y1)) := by
+    rw [eval_substXConstForm, henv]; exact h2
+  unfold checkNotExExAndAt at h
+  simp only [Bool.or_eq_true] at h
+  rcases h with hl | hr
+  · exact tryCancelSubstPair_sound _ _ hl y1 y2 hs1 hs2
+  · exact tryCancelSubstPair_sound _ _ hr y1 y2 hs2 hs1
+
+def verdictNotExAndWitness : Formula 0 → Verdict
+  | .not (.ex (.and f1 f2)) =>
+    if checkNotExAndAt 0 f1 f2 then .witness 0
+    else if checkNotExAndAt 1 f1 f2 then .witness 1
+    else .unknown
+  | .not (.ex (.ex (.and f1 f2))) =>
+    if checkNotExExAndAt 0 f1 f2 then .witness 0
+    else if checkNotExExAndAt 1 f1 f2 then .witness 1
+    else .unknown
+  | _ => .unknown
+
+theorem verdictNotExAndWitness_sound (φ : Formula 0) :
+    (verdictNotExAndWitness φ).Holds φ := by
+  match φ with
+  | .not (.ex (.and f1 f2)) =>
+    simp only [verdictNotExAndWitness]
+    split
+    · rename_i h0; exact checkNotExAndAt_sound 0 f1 f2 h0
+    · split
+      · rename_i _ h1; exact checkNotExAndAt_sound 1 f1 f2 h1
+      · trivial
+  | .not (.ex (.ex (.and f1 f2))) =>
+    simp only [verdictNotExAndWitness]
+    split
+    · rename_i h0; exact checkNotExExAndAt_sound 0 f1 f2 h0
+    · split
+      · rename_i _ h1; exact checkNotExExAndAt_sound 1 f1 f2 h1
+      · trivial
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.not _))
+  | .not (.ex (.ex (.eq _ _))) | .not (.ex (.ex (.not _))) | .not (.ex (.ex (.ex _))) =>
+    trivial
+
+def notExAndWitnessDecider : Decider :=
+  ⟨verdictNotExAndWitness, verdictNotExAndWitness_sound⟩
+
 /-! ## V5 Standard Pipeline -/
 
-/-- V5 standard pipeline: extends V4 with the five size-13 deciders above. -/
+/-- V5 standard pipeline: extends V4 with the size-13 deciders above. -/
 def standardDecidersV5 (exBound k : Nat) : List Decider :=
   standardDecidersV4 exBound k ++
   [ exLinY1WitnessDecider k
@@ -1744,6 +2073,9 @@ def standardDecidersV5 (exBound k : Nat) : List Decider :=
   , conjCancelSubstDecider
   , forallExOvershootAndModDecider
   , higherLinearElimDecider
+  , forallExNeqWitnessDecider
+  , notExExModAndOvershootDecider
+  , notExAndWitnessDecider
   ]
 
 end RayoFOA

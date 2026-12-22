@@ -905,44 +905,55 @@ private theorem eval_substXWithY1Term (r : Term 0) (t : Term 1) (y : Nat) :
   | add a b iha ihb => simp [substXWithY1Term, Term.eval, iha, ihb]
   | mul a b iha ihb => simp [substXWithY1Term, Term.eval, iha, ihb]
 
-private def substXWithY1Form (r : Term 0) : Formula 1 → Option (Formula 0)
-  | .eq a b => some (.eq (substXWithY1Term r a) (substXWithY1Term r b))
-  | .not f => (substXWithY1Form r f).map .not
-  | .and a b =>
-    match substXWithY1Form r a, substXWithY1Form r b with
+private def substXWithY1FormAux (r : Term 0) : Nat → Formula 1 → Option (Formula 0)
+  | 0, _ => none
+  | _ + 1, .eq a b => some (.eq (substXWithY1Term r a) (substXWithY1Term r b))
+  | fuel + 1, .not f => (substXWithY1FormAux r fuel f).map .not
+  | fuel + 1, .and a b =>
+    match substXWithY1FormAux r fuel a, substXWithY1FormAux r fuel b with
     | some a', some b' => some (.and a' b')
     | _, _ => none
-  | .ex _ => none
+  | _ + 1, .ex _ => none
 
-private theorem eval_substXWithY1Form (r : Term 0) (f : Formula 1) (f' : Formula 0)
-    (h : substXWithY1Form r f = some f') (y : Nat) :
-    f'.eval (fun _ => y) ↔ f.eval (extendEnv y (fun _ => r.eval (fun _ => y))) := by
-  match f with
-  | .eq a b =>
-    simp only [substXWithY1Form, Option.some.injEq] at h
+private def substXWithY1Form (r : Term 0) (f : Formula 1) : Option (Formula 0) :=
+  substXWithY1FormAux r 16 f
+
+private theorem eval_substXWithY1FormAux (r : Term 0) :
+    ∀ (fuel : Nat) (f : Formula 1) (f' : Formula 0),
+    substXWithY1FormAux r fuel f = some f' →
+    ∀ (y : Nat), f'.eval (fun _ => y) ↔ f.eval (extendEnv y (fun _ => r.eval (fun _ => y)))
+  | 0, _, _, h, _ => by simp [substXWithY1FormAux] at h
+  | fuel + 1, .eq a b, f', h, y => by
+    simp only [substXWithY1FormAux, Option.some.injEq] at h
     subst h
     simp [Formula.eval, eval_substXWithY1Term]
-  | .not g =>
-    simp only [substXWithY1Form] at h
-    cases hg : substXWithY1Form r g with
+  | fuel + 1, .not g, f', h, y => by
+    simp only [substXWithY1FormAux] at h
+    cases hg : substXWithY1FormAux r fuel g with
     | none => rw [hg] at h; simp at h
     | some g' =>
       rw [hg] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
       simp only [Formula.eval]
-      exact not_congr (eval_substXWithY1Form r g g' hg y)
-  | .and a b =>
-    simp only [substXWithY1Form] at h
-    cases ha : substXWithY1Form r a with
+      exact not_congr (eval_substXWithY1FormAux r fuel g g' hg y)
+  | fuel + 1, .and a b, f', h, y => by
+    simp only [substXWithY1FormAux] at h
+    cases ha : substXWithY1FormAux r fuel a with
     | none => rw [ha] at h; simp at h
     | some a' =>
       rw [ha] at h
-      cases hb : substXWithY1Form r b with
+      cases hb : substXWithY1FormAux r fuel b with
       | none => rw [hb] at h; simp at h
       | some b' =>
         rw [hb] at h; simp only [Option.some.injEq] at h; subst h
         simp only [Formula.eval]
-        exact and_congr (eval_substXWithY1Form r a a' ha y) (eval_substXWithY1Form r b b' hb y)
-  | .ex _ => simp [substXWithY1Form] at h
+        exact and_congr (eval_substXWithY1FormAux r fuel a a' ha y)
+                        (eval_substXWithY1FormAux r fuel b b' hb y)
+  | _ + 1, .ex _, _, h, _ => by simp [substXWithY1FormAux] at h
+
+private theorem eval_substXWithY1Form (r : Term 0) (f : Formula 1) (f' : Formula 0)
+    (h : substXWithY1Form r f = some f') (y : Nat) :
+    f'.eval (fun _ => y) ↔ f.eval (extendEnv y (fun _ => r.eval (fun _ => y))) :=
+  eval_substXWithY1FormAux r 16 f f' h y
 
 private def fastUnsat0 (φ : Formula 0) : Bool :=
   (verdictPolyQF φ == .unsat) || (verdictPolyPos φ == .unsat) ||
@@ -1760,42 +1771,78 @@ private theorem eval_substXConstTerm {d : Nat} (c : Nat) (t : Term (d + 1)) (env
   | add a b iha ihb => simp [substXConstTerm, Term.eval, iha, ihb]
   | mul a b iha ihb => simp [substXConstTerm, Term.eval, iha, ihb]
 
-private def substXConstForm {d : Nat} (c : Nat) : Formula (d + 1) → Formula d
-  | .eq a b => .eq (substXConstTerm c a) (substXConstTerm c b)
-  | .not f => .not (substXConstForm c f)
-  | .and a b => .and (substXConstForm c a) (substXConstForm c b)
-  | .ex f => .ex (substXConstForm c f)
+private def substXConstFormAux (c : Nat) : Nat → {d : Nat} → Formula (d + 1) → Option (Formula d)
+  | 0, _, _ => none
+  | _ + 1, _, .eq a b => some (.eq (substXConstTerm c a) (substXConstTerm c b))
+  | fuel + 1, _, .not f => (substXConstFormAux c fuel f).map .not
+  | fuel + 1, _, .and a b =>
+    match substXConstFormAux c fuel a, substXConstFormAux c fuel b with
+    | some a', some b' => some (.and a' b')
+    | _, _ => none
+  | fuel + 1, _, .ex f => (substXConstFormAux c fuel f).map .ex
 
-private theorem eval_substXConstForm : {d : Nat} → (c : Nat) → (f : Formula (d + 1)) →
-    (env : Fin (d + 1) → Nat) →
-    ((substXConstForm c f).eval env ↔
-      f.eval (fun i => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c))
-  | _, c, .eq a b, env => by
-    simp only [substXConstForm, Formula.eval, eval_substXConstTerm]
-  | _, c, .not f, env => by
-    simp only [substXConstForm, Formula.eval]
-    exact not_congr (eval_substXConstForm c f env)
-  | _, c, .and a b, env => by
-    simp only [substXConstForm, Formula.eval]
-    exact and_congr (eval_substXConstForm c a env) (eval_substXConstForm c b env)
-  | d, c, .ex f, env => by
-    simp only [substXConstForm, Formula.eval]
-    refine exists_congr fun w => ?_
-    have ih := eval_substXConstForm c f (extendEnv w env)
-    have henv : (fun i : Fin (d + 3) => if h : i.val < d + 2 then extendEnv w env ⟨i.val, h⟩ else c) =
-        extendEnv w (fun i : Fin (d + 2) => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c) := by
-      funext ⟨j, hj⟩
-      cases j with
-      | zero => rfl
-      | succ j' =>
-        simp only [extendEnv]
-        by_cases hlt : j' < d + 1
-        · have h1 : j' + 1 < d + 2 := by omega
-          simp only [h1, hlt, ↓reduceDIte]
-        · have h1 : ¬ (j' + 1 < d + 2) := by omega
-          simp only [h1, hlt, ↓reduceDIte]
-    rw [henv] at ih
-    exact ih
+private def substXConstForm {d : Nat} (c : Nat) (f : Formula (d + 1)) : Option (Formula d) :=
+  substXConstFormAux c 16 f
+
+private theorem eval_substXConstFormAux (c : Nat) :
+    ∀ (fuel : Nat) {d : Nat} (f : Formula (d + 1)) (f' : Formula d),
+    substXConstFormAux c fuel f = some f' →
+    ∀ (env : Fin (d + 1) → Nat),
+    (f'.eval env ↔ f.eval (fun i => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c))
+  | 0, _, _, _, h, _ => by simp [substXConstFormAux] at h
+  | _ + 1, _, .eq a b, f', h, env => by
+    simp only [substXConstFormAux, Option.some.injEq] at h
+    subst h
+    simp only [Formula.eval, eval_substXConstTerm]
+  | fuel + 1, _, .not f, f', h, env => by
+    simp only [substXConstFormAux] at h
+    cases hf : substXConstFormAux c fuel f with
+    | none => rw [hf] at h; simp at h
+    | some g =>
+      rw [hf] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
+      simp only [Formula.eval]
+      exact not_congr (eval_substXConstFormAux c fuel f g hf env)
+  | fuel + 1, _, .and a b, f', h, env => by
+    simp only [substXConstFormAux] at h
+    cases ha : substXConstFormAux c fuel a with
+    | none => rw [ha] at h; simp at h
+    | some a' =>
+      rw [ha] at h
+      cases hb : substXConstFormAux c fuel b with
+      | none => rw [hb] at h; simp at h
+      | some b' =>
+        rw [hb] at h; simp only [Option.some.injEq] at h; subst h
+        simp only [Formula.eval]
+        exact and_congr (eval_substXConstFormAux c fuel a a' ha env)
+                        (eval_substXConstFormAux c fuel b b' hb env)
+  | fuel + 1, d, .ex f, f', h, env => by
+    simp only [substXConstFormAux] at h
+    cases hf : substXConstFormAux c fuel f with
+    | none => rw [hf] at h; simp at h
+    | some g =>
+      rw [hf] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
+      simp only [Formula.eval]
+      refine exists_congr fun w => ?_
+      have ih := eval_substXConstFormAux c fuel f g hf (extendEnv w env)
+      have henv : (fun i : Fin (d + 3) => if h : i.val < d + 2 then extendEnv w env ⟨i.val, h⟩ else c) =
+          extendEnv w (fun i : Fin (d + 2) => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c) := by
+        funext ⟨j, hj⟩
+        cases j with
+        | zero => rfl
+        | succ j' =>
+          simp only [extendEnv]
+          by_cases hlt : j' < d + 1
+          · have h1 : j' + 1 < d + 2 := by omega
+            simp only [h1, hlt, ↓reduceDIte]
+          · have h1 : ¬ (j' + 1 < d + 2) := by omega
+            simp only [h1, hlt, ↓reduceDIte]
+      rw [henv] at ih
+      exact ih
+
+private theorem eval_substXConstForm {d : Nat} (c : Nat) (f : Formula (d + 1)) (f' : Formula d)
+    (h : substXConstForm c f = some f') (env : Fin (d + 1) → Nat) :
+    (f'.eval env ↔ f.eval (fun i => if h : i.val < d + 1 then env ⟨i.val, h⟩ else c)) :=
+  eval_substXConstFormAux c 16 f f' h env
 
 /-- Instantiate `y2` (`var 0`) to `cy2` and `x` (`var 2`) to `cx` in `Term 2`, yielding `Term 0` in `y1`. -/
 private def substXY2Const (cx cy2 : Nat) : Term 2 → Term 0
@@ -1989,42 +2036,61 @@ def notExExModAndOvershootDecider : Decider :=
 /-- Small-`x` (`c ∈ {0, 1}`) witness finder for `¬(∃y1. (f1 ∧ f2))` and `¬(∃y1 ∃y2. (f1 ∧ f2))`
     by substituting `x = c` and refuting the inner conjunction via `fastUnsat0` / `tryCancelSubstPair`. -/
 private def checkNotExAndAt (c : Nat) (f1 f2 : Formula 1) : Bool :=
-  fastUnsat0 (.and (substXConstForm c f1) (substXConstForm c f2))
+  match substXConstForm c f1, substXConstForm c f2 with
+  | some g1, some g2 => fastUnsat0 (.and g1 g2)
+  | _, _ => false
 
 private theorem checkNotExAndAt_sound (c : Nat) (f1 f2 : Formula 1)
     (h : checkNotExAndAt c f1 f2 = true) :
     Sat (.not (.ex (.and f1 f2))) c := by
   intro ⟨y1, h1, h2⟩
-  have henv : (fun i : Fin 2 => if h : i.val < 1 then (fun _ : Fin 1 => y1) ⟨i.val, h⟩ else c) =
-      extendEnv y1 (fun _ => c) :=
-    fin2_eq _ _ rfl rfl
-  have hs1 : (substXConstForm c f1).eval (fun _ => y1) := by
-    rw [eval_substXConstForm, henv]; exact h1
-  have hs2 : (substXConstForm c f2).eval (fun _ => y1) := by
-    rw [eval_substXConstForm, henv]; exact h2
-  exact fastUnsat0_sound _ h y1 ⟨hs1, hs2⟩
+  unfold checkNotExAndAt at h
+  cases hg1 : substXConstForm c f1 with
+  | none => rw [hg1] at h; simp at h
+  | some g1 =>
+    rw [hg1] at h
+    cases hg2 : substXConstForm c f2 with
+    | none => rw [hg2] at h; simp at h
+    | some g2 =>
+      rw [hg2] at h
+      have henv : (fun i : Fin 2 => if h : i.val < 1 then (fun _ : Fin 1 => y1) ⟨i.val, h⟩ else c) =
+          extendEnv y1 (fun _ => c) :=
+        fin2_eq _ _ rfl rfl
+      have hs1 : g1.eval (fun _ => y1) := by
+        rw [eval_substXConstForm c f1 g1 hg1, henv]; exact h1
+      have hs2 : g2.eval (fun _ => y1) := by
+        rw [eval_substXConstForm c f2 g2 hg2, henv]; exact h2
+      exact fastUnsat0_sound _ h y1 ⟨hs1, hs2⟩
 
 private def checkNotExExAndAt (c : Nat) (f1 f2 : Formula 2) : Bool :=
-  let g1 := substXConstForm c f1
-  let g2 := substXConstForm c f2
-  tryCancelSubstPair g1 g2 || tryCancelSubstPair g2 g1
+  match substXConstForm c f1, substXConstForm c f2 with
+  | some g1, some g2 => tryCancelSubstPair g1 g2 || tryCancelSubstPair g2 g1
+  | _, _ => false
 
 private theorem checkNotExExAndAt_sound (c : Nat) (f1 f2 : Formula 2)
     (h : checkNotExExAndAt c f1 f2 = true) :
     Sat (.not (.ex (.ex (.and f1 f2)))) c := by
   intro ⟨y1, y2, h1, h2⟩
-  have henv : (fun i : Fin 3 => if h : i.val < 2 then extendEnv y2 (fun _ => y1) ⟨i.val, h⟩ else c) =
-      extendEnv y2 (extendEnv y1 (fun _ => c)) :=
-    fin3_eq _ _ rfl rfl rfl
-  have hs1 : (substXConstForm c f1).eval (extendEnv y2 (fun _ => y1)) := by
-    rw [eval_substXConstForm, henv]; exact h1
-  have hs2 : (substXConstForm c f2).eval (extendEnv y2 (fun _ => y1)) := by
-    rw [eval_substXConstForm, henv]; exact h2
   unfold checkNotExExAndAt at h
-  simp only [Bool.or_eq_true] at h
-  rcases h with hl | hr
-  · exact tryCancelSubstPair_sound _ _ hl y1 y2 hs1 hs2
-  · exact tryCancelSubstPair_sound _ _ hr y1 y2 hs2 hs1
+  cases hg1 : substXConstForm c f1 with
+  | none => rw [hg1] at h; simp at h
+  | some g1 =>
+    rw [hg1] at h
+    cases hg2 : substXConstForm c f2 with
+    | none => rw [hg2] at h; simp at h
+    | some g2 =>
+      rw [hg2] at h
+      have henv : (fun i : Fin 3 => if h : i.val < 2 then extendEnv y2 (fun _ => y1) ⟨i.val, h⟩ else c) =
+          extendEnv y2 (extendEnv y1 (fun _ => c)) :=
+        fin3_eq _ _ rfl rfl rfl
+      have hs1 : g1.eval (extendEnv y2 (fun _ => y1)) := by
+        rw [eval_substXConstForm c f1 g1 hg1, henv]; exact h1
+      have hs2 : g2.eval (extendEnv y2 (fun _ => y1)) := by
+        rw [eval_substXConstForm c f2 g2 hg2, henv]; exact h2
+      simp only [Bool.or_eq_true] at h
+      rcases h with hl | hr
+      · exact tryCancelSubstPair_sound _ _ hl y1 y2 hs1 hs2
+      · exact tryCancelSubstPair_sound _ _ hr y1 y2 hs2 hs1
 
 def verdictNotExAndWitness : Formula 0 → Verdict
   | .not (.ex (.and f1 f2)) =>

@@ -1,0 +1,1166 @@
+import RayoFOA.Deciders.SubstAndDom
+
+/-!
+# V5 Deciders for Size 13 (`Size13Extra`)
+
+Four targeted, kernel-checked `Verdict` deciders designed from the size-13 V4
+holdout distribution:
+1. `exLinY1WitnessDecider k`: exact linear-in-`y1` witness finder for `∃y1. a = b`
+   over `x ∈ 0..k` (handles arbitrarily large `y1 > exBound`).
+2. `notExParamExtDecider`: extended universal parametric witnesses for
+   `¬∃y1. a = b`, `¬∃y1 y2. a = b`, and `¬∃y1 y2 y3. a = b`, including arbitrary-degree
+   linear elimination in any `y_i`, piecewise `x = 0 / x ≥ 1` splitting, and
+   `x = 2k / 2k + 1` parity splitting.
+3. `conjCancelSubstDecider`: `BivPoly`-normalized cancellation (`x = y1 + x`,
+   `S(x) = y1 + x`, `0 = y1 + y1`, `SS(y1) = SS(x)`) and `x := t(y1)` / `y1 := t(x)`
+   substitution for `∃y1. (f1 ∧ f2)`.
+4. `forallExOvershootAndModDecider`: overshoot (`y1 = rhs(x) + 1`) and modular-gap
+   refutation (`m ∈ {3, 4, 5, 8, 9}`) for `∀y1. ∃y2. a = b` (`¬∃y1. ¬∃y2. a = b`).
+-/
+
+namespace RayoFOA
+
+/-! ## Shared helpers -/
+
+private def term0ToPoly : Term 0 → Poly
+  | .zero => []
+  | .var _ => [0, 1]
+  | .succ t => Poly.add [1] (term0ToPoly t)
+  | .add a b => Poly.add (term0ToPoly a) (term0ToPoly b)
+  | .mul a b => Poly.mul (term0ToPoly a) (term0ToPoly b)
+
+private theorem eval_term0ToPoly (t : Term 0) (n : Nat) :
+    Poly.eval (term0ToPoly t) n = (t.eval (fun _ => n) : Int) := by
+  induction t with
+  | zero => simp [term0ToPoly, Poly.eval, Term.eval]
+  | var _ => simp [term0ToPoly, Poly.eval, Term.eval]
+  | succ t ih => simp [term0ToPoly, Poly.eval_add, Poly.eval, Term.eval, ih]; omega
+  | add a b iha ihb => simp [term0ToPoly, Poly.eval_add, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [term0ToPoly, Poly.eval_mul, Term.eval, iha, ihb]
+
+/-- True if `Poly.eval p (n : Int) ≥ 0` for all `n : Nat` (sound via `c1 + c2 ≥ 0`
+    and non-negative remaining coefficients). -/
+private def polyIsNonnegNat (p : Poly) : Bool :=
+  match p with
+  | [] => true
+  | c0 :: rest =>
+    decide (c0 ≥ 0) &&
+    match rest with
+    | [] => true
+    | [c1] => decide (c1 ≥ 0)
+    | c1 :: c2 :: tail =>
+      (decide (c1 ≥ 0) && decide (c2 ≥ 0) && tail.all (fun c => decide (c ≥ 0))) ||
+      (decide (c1 < 0) && decide (c1 + c2 ≥ 0) && tail.all (fun c => decide (c ≥ 0)))
+
+private theorem poly_eval_nonneg_of_all_ge_zero (cs : List Int)
+    (h : cs.all (fun c => decide (c ≥ 0)) = true) (n : Nat) : 0 ≤ Poly.eval cs n := by
+  induction cs with
+  | nil => simp [Poly.eval]
+  | cons c rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [Poly.eval]
+    have hr := ih h.2
+    have hmul : 0 ≤ (n : Int) * Poly.eval rest n := Int.mul_nonneg (Int.natCast_nonneg n) hr
+    omega
+
+private theorem eval_nonneg_of_polyIsNonnegNat (p : Poly) (h : polyIsNonnegNat p = true) (n : Nat) :
+    0 ≤ Poly.eval p n := by
+  cases p with
+  | nil => simp [Poly.eval]
+  | cons c0 rest =>
+    simp only [polyIsNonnegNat, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨hc0, hrest⟩ := h
+    cases rest with
+    | nil => simp [Poly.eval]; omega
+    | cons c1 rest2 =>
+      cases rest2 with
+      | nil =>
+        simp only [decide_eq_true_eq] at hrest
+        simp only [Poly.eval]
+        have h1 : 0 ≤ (n : Int) * (c1 + (n : Int) * 0) :=
+          Int.mul_nonneg (Int.natCast_nonneg n) (by omega)
+        exact Int.add_nonneg hc0 h1
+      | cons c2 tail =>
+        simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hrest
+        simp only [Poly.eval]
+        rcases hrest with ⟨⟨hc1, hc2⟩, htail⟩ | ⟨⟨hc1, hc12⟩, htail⟩
+        · have ht := poly_eval_nonneg_of_all_ge_zero tail htail n
+          have h1 : 0 ≤ (n : Int) * Poly.eval tail n := Int.mul_nonneg (Int.natCast_nonneg n) ht
+          have h2 : 0 ≤ (n : Int) * (c2 + (n : Int) * Poly.eval tail n) :=
+            Int.mul_nonneg (Int.natCast_nonneg n) (by omega)
+          have h3 : 0 ≤ (n : Int) * (c1 + (n : Int) * (c2 + (n : Int) * Poly.eval tail n)) :=
+            Int.mul_nonneg (Int.natCast_nonneg n) (by omega)
+          exact Int.add_nonneg hc0 h3
+        · have ht := poly_eval_nonneg_of_all_ge_zero tail htail n
+          have h1 : 0 ≤ (n : Int) * Poly.eval tail n := Int.mul_nonneg (Int.natCast_nonneg n) ht
+          cases n with
+          | zero => simp; omega
+          | succ m =>
+            have hge1 : (1 : Int) ≤ ((m + 1 : Nat) : Int) := by omega
+            have hc2 : 0 ≤ c2 := by omega
+            have hmul : 1 * c2 ≤ ((m + 1 : Nat) : Int) * c2 :=
+              Int.mul_le_mul_of_nonneg_right hge1 hc2
+            have hmul2 : 0 ≤ ((m + 1 : Nat) : Int) * (((m + 1 : Nat) : Int) * Poly.eval tail (m + 1)) :=
+              Int.mul_nonneg (Int.natCast_nonneg _) h1
+            have hinner : 0 ≤ c1 + ((m + 1 : Nat) : Int) * (c2 + ((m + 1 : Nat) : Int) * Poly.eval tail (m + 1)) := by
+              rw [Int.mul_add]; omega
+            have hout : 0 ≤ ((m + 1 : Nat) : Int) * (c1 + ((m + 1 : Nat) : Int) * (c2 + ((m + 1 : Nat) : Int) * Poly.eval tail (m + 1))) :=
+              Int.mul_nonneg (Int.natCast_nonneg _) hinner
+            have hgoal : 0 ≤ c0 + ((m + 1 : Nat) : Int) * (c1 + ((m + 1 : Nat) : Int) * (c2 + ((m + 1 : Nat) : Int) * Poly.eval tail (m + 1))) :=
+              Int.add_nonneg hc0 hout
+            exact hgoal
+
+private def polyIsZero (p : Poly) : Bool :=
+  p.all (· == 0)
+
+private theorem eval_eq_zero_of_polyIsZero (p : Poly) (h : polyIsZero p = true) (x : Int) :
+    Poly.eval p x = 0 := by
+  induction p with
+  | nil => rfl
+  | cons c rest ih =>
+    simp only [polyIsZero, List.all_cons, Bool.and_eq_true, beq_iff_eq] at h
+    simp [Poly.eval, h.1, ih h.2]
+
+private def polyIsConst (p : Poly) (c : Int) : Bool :=
+  match p with
+  | [] => c == 0
+  | c0 :: rest => c0 == c && polyIsZero rest
+
+private theorem eval_eq_const_of_polyIsConst (p : Poly) (c : Int)
+    (h : polyIsConst p c = true) (x : Int) : Poly.eval p x = c := by
+  cases p with
+  | nil =>
+    simp only [polyIsConst, beq_iff_eq] at h
+    simp [Poly.eval, h]
+  | cons c0 rest =>
+    simp only [polyIsConst, Bool.and_eq_true, beq_iff_eq] at h
+    simp [Poly.eval, h.1, eval_eq_zero_of_polyIsZero rest h.2 x]
+
+private def bivIsZero (ps : BivPoly) : Bool :=
+  ps.all polyIsZero
+
+private theorem eval_eq_zero_of_bivIsZero (ps : BivPoly) (h : bivIsZero ps = true) (x y : Int) :
+    BivPoly.eval ps x y = 0 := by
+  induction ps with
+  | nil => rfl
+  | cons p rest ih =>
+    simp only [bivIsZero, List.all_cons, Bool.and_eq_true] at h
+    simp [BivPoly.eval, eval_eq_zero_of_polyIsZero p h.1 x, ih h.2]
+
+private theorem fin2_eq (f g : Fin 2 → Nat) (h0 : f ⟨0, by omega⟩ = g ⟨0, by omega⟩)
+    (h1 : f ⟨1, by omega⟩ = g ⟨1, by omega⟩) : f = g := by
+  funext ⟨i, hi⟩
+  match i with
+  | 0 => exact h0
+  | 1 => exact h1
+
+private theorem fin3_eq (f g : Fin 3 → Nat) (h0 : f ⟨0, by omega⟩ = g ⟨0, by omega⟩)
+    (h1 : f ⟨1, by omega⟩ = g ⟨1, by omega⟩) (h2 : f ⟨2, by omega⟩ = g ⟨2, by omega⟩) : f = g := by
+  funext ⟨i, hi⟩
+  match i with
+  | 0 => exact h0
+  | 1 => exact h1
+  | 2 => exact h2
+
+private theorem fin4_eq (f g : Fin 4 → Nat) (h0 : f ⟨0, by omega⟩ = g ⟨0, by omega⟩)
+    (h1 : f ⟨1, by omega⟩ = g ⟨1, by omega⟩) (h2 : f ⟨2, by omega⟩ = g ⟨2, by omega⟩)
+    (h3 : f ⟨3, by omega⟩ = g ⟨3, by omega⟩) : f = g := by
+  funext ⟨i, hi⟩
+  match i with
+  | 0 => exact h0
+  | 1 => exact h1
+  | 2 => exact h2
+  | 3 => exact h3
+
+/-! ## 1. `exLinY1WitnessDecider k`: Exact linear-in-`y1` witness finder for `∃y1. a = b` -/
+
+private def findLinY1Witness (a b : Term 1) (x : Nat) : Option Nat :=
+  let d := BivPoly.sub a.toBivPoly b.toBivPoly
+  match d with
+  | p0 :: p1 :: rest =>
+    if bivIsZero rest then
+      let v0 := Poly.eval p0 x
+      let v1 := Poly.eval p1 x
+      if v1 != 0 && (-v0) % v1 == 0 then
+        let q := (-v0) / v1
+        if q ≥ 0 then
+          let y := q.toNat
+          if a.eval (extendEnv y (fun _ => x)) == b.eval (extendEnv y (fun _ => x)) then
+            some y
+          else none
+        else none
+      else none
+    else none
+  | _ => none
+
+private theorem findLinY1Witness_sound (a b : Term 1) (x y : Nat)
+    (h : findLinY1Witness a b x = some y) :
+    a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  unfold findLinY1Witness at h
+  dsimp only at h
+  cases hd : BivPoly.sub a.toBivPoly b.toBivPoly with
+  | nil => rw [hd] at h; simp at h
+  | cons p0 tail =>
+    rw [hd] at h
+    cases tail with
+    | nil => simp at h
+    | cons p1 rest =>
+      dsimp only at h
+      split at h
+      · split at h
+        · split at h
+          · split at h
+            · rename_i heq
+              simp only [Option.some.injEq] at h
+              rw [← h]
+              exact beq_iff_eq.mp heq
+            · simp at h
+          · simp at h
+        · simp at h
+      · simp at h
+
+private def findExLinWitnessUpTo (a b : Term 1) : Nat → Option Nat
+  | 0 => if (findLinY1Witness a b 0).isSome then some 0 else none
+  | n + 1 =>
+    match findExLinWitnessUpTo a b n with
+    | some x => some x
+    | none => if (findLinY1Witness a b (n + 1)).isSome then some (n + 1) else none
+
+private theorem findExLinWitnessUpTo_sound (a b : Term 1) (k x : Nat)
+    (h : findExLinWitnessUpTo a b k = some x) :
+    Sat (.ex (.eq a b)) x := by
+  induction k with
+  | zero =>
+    simp only [findExLinWitnessUpTo] at h
+    split at h
+    · rename_i hsome
+      simp only [Option.some.injEq] at h
+      subst h
+      cases hval : findLinY1Witness a b 0 with
+      | none => rw [hval] at hsome; simp at hsome
+      | some y => exact ⟨y, findLinY1Witness_sound a b 0 y hval⟩
+    · simp at h
+  | succ n ih =>
+    simp only [findExLinWitnessUpTo] at h
+    cases hprev : findExLinWitnessUpTo a b n with
+    | some x0 =>
+      rw [hprev] at h
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ih hprev
+    | none =>
+      rw [hprev] at h
+      cases hval : findLinY1Witness a b (n + 1) with
+      | none => rw [hval] at h; simp at h
+      | some y =>
+        rw [hval] at h
+        simp only [Option.isSome_some, ite_true, Option.some.injEq] at h
+        subst h
+        exact ⟨y, findLinY1Witness_sound a b (n + 1) y hval⟩
+
+def verdictExLinY1Witness (k : Nat) : Formula 0 → Verdict
+  | .ex (.eq a b) =>
+    match findExLinWitnessUpTo a b k with
+    | some x => .witness x
+    | none => .unknown
+  | _ => .unknown
+
+theorem verdictExLinY1Witness_sound (k : Nat) (φ : Formula 0) :
+    (verdictExLinY1Witness k φ).Holds φ := by
+  match φ with
+  | .ex (.eq a b) =>
+    simp only [verdictExLinY1Witness]
+    cases h : findExLinWitnessUpTo a b k with
+    | none => trivial
+    | some x => exact findExLinWitnessUpTo_sound a b k x h
+  | .eq _ _ => trivial
+  | .not _ => trivial
+  | .and _ _ => trivial
+  | .ex (.not _) => trivial
+  | .ex (.and _ _) => trivial
+  | .ex (.ex _) => trivial
+
+def exLinY1WitnessDecider (k : Nat) : Decider :=
+  ⟨verdictExLinY1Witness k, verdictExLinY1Witness_sound k⟩
+
+/-! ## 2. `notExParamExtDecider`: Extended parametric witnesses for `¬∃`, `¬∃∃`, `¬∃∃∃` -/
+
+/-- True if `a(x, y) - b(x, y) = p0(x) + (±1) * y` where `∓p0(x) ≥ 0` for all `x : Nat`. -/
+private def bivLinearAlwaysSat (a b : Term 1) : Bool :=
+  let d := BivPoly.sub a.toBivPoly b.toBivPoly
+  match d with
+  | [] => true
+  | [p0] => polyIsZero p0
+  | p0 :: p1 :: rest =>
+    bivIsZero rest &&
+    ((polyIsConst p1 1 && polyIsNonnegNat (Poly.neg p0)) ||
+     (polyIsConst p1 (-1) && polyIsNonnegNat p0))
+
+private theorem bivLinearAlwaysSat_sound (a b : Term 1) (h : bivLinearAlwaysSat a b = true) (x : Nat) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  unfold bivLinearAlwaysSat at h
+  dsimp only at h
+  have hsub : ∀ y : Nat,
+      BivPoly.eval (BivPoly.sub a.toBivPoly b.toBivPoly) x y =
+      (a.eval (extendEnv y (fun _ => x)) : Int) - (b.eval (extendEnv y (fun _ => x)) : Int) := by
+    intro y
+    rw [BivPoly.eval_sub, Term.eval_toBivPoly, Term.eval_toBivPoly]
+  cases hd : BivPoly.sub a.toBivPoly b.toBivPoly with
+  | nil =>
+    refine ⟨0, ?_⟩
+    have hthis := hsub 0; rw [hd] at hthis; simp only [BivPoly.eval] at hthis; omega
+  | cons p0 tail =>
+    rw [hd] at h
+    cases tail with
+    | nil =>
+      refine ⟨0, ?_⟩
+      have hthis := hsub 0; rw [hd] at hthis
+      simp only [BivPoly.eval, eval_eq_zero_of_polyIsZero p0 h x] at hthis
+      omega
+    | cons p1 rest =>
+      simp only [Bool.and_eq_true, Bool.or_eq_true] at h
+      obtain ⟨hrest, hcases⟩ := h
+      rcases hcases with ⟨hp1, hnn⟩ | ⟨hp1, hnn⟩
+      · have hval : 0 ≤ Poly.eval (Poly.neg p0) x := eval_nonneg_of_polyIsNonnegNat _ hnn x
+        rw [Poly.eval_neg] at hval
+        refine ⟨(-Poly.eval p0 x).toNat, ?_⟩
+        have hthis := hsub (-Poly.eval p0 x).toNat
+        rw [hd] at hthis
+        simp only [BivPoly.eval, eval_eq_const_of_polyIsConst p1 1 hp1 x,
+          eval_eq_zero_of_bivIsZero rest hrest] at hthis
+        have hto : ((-Poly.eval p0 x).toNat : Int) = -Poly.eval p0 x := Int.toNat_of_nonneg hval
+        rw [hto] at hthis
+        omega
+      · have hval : 0 ≤ Poly.eval p0 x := eval_nonneg_of_polyIsNonnegNat _ hnn x
+        refine ⟨(Poly.eval p0 x).toNat, ?_⟩
+        have hthis := hsub (Poly.eval p0 x).toNat
+        rw [hd] at hthis
+        simp only [BivPoly.eval, eval_eq_const_of_polyIsConst p1 (-1) hp1 x,
+          eval_eq_zero_of_bivIsZero rest hrest] at hthis
+        have hto : ((Poly.eval p0 x).toNat : Int) = Poly.eval p0 x := Int.toNat_of_nonneg hval
+        rw [hto] at hthis
+        omega
+
+private def checkR0 (a b : Term 1) (r : Term 0) : Bool :=
+  polyIsZero (Poly.sub (term0ToPoly (substBoundAtTerm 0 (Nat.zero_le 0) r a))
+                       (term0ToPoly (substBoundAtTerm 0 (Nat.zero_le 0) r b)))
+
+private theorem checkR0_sound (a b : Term 1) (r : Term 0)
+    (h : checkR0 a b r = true) (x : Nat) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  refine ⟨r.eval (fun _ => x), ?_⟩
+  have h0 := eval_eq_zero_of_polyIsZero _ h x
+  rw [Poly.eval_sub, eval_term0ToPoly, eval_term0ToPoly] at h0
+  have ha := eval_substBoundAtTerm (d := 0) 0 (Nat.zero_le 0) r a (fun _ => x)
+  have hb := eval_substBoundAtTerm (d := 0) 0 (Nat.zero_le 0) r b (fun _ => x)
+  have hins : insertEnvAt 0 (Nat.zero_le 0) (r.eval (fun _ => x)) (fun _ => x) =
+      extendEnv (r.eval (fun _ => x)) (fun _ => x) :=
+    fin2_eq _ _ rfl rfl
+  rw [hins] at ha hb
+  rw [ha, hb] at h0
+  omega
+
+private theorem poly_eval_mod2_eq (p : Poly) (n : Nat) :
+    Poly.eval p (n : Int) % 2 = Poly.eval p ((n % 2 : Nat) : Int) % 2 := by
+  induction p with
+  | nil => simp [Poly.eval]
+  | cons c rest ih =>
+    simp only [Poly.eval]
+    have hmod : ((n : Int) % 2) = (((n % 2 : Nat) : Int) % 2) := by omega
+    have h1 := Int.mul_emod (n : Int) (Poly.eval rest n) 2
+    have h2 := Int.mul_emod ((n % 2 : Nat) : Int) (Poly.eval rest (n % 2)) 2
+    rw [hmod, ih] at h1
+    have hmul : ((n : Int) * Poly.eval rest n) % 2 =
+        (((n % 2 : Nat) : Int) * Poly.eval rest (n % 2)) % 2 := h1.trans h2.symm
+    have ha1 := Int.add_emod c ((n : Int) * Poly.eval rest n) 2
+    have ha2 := Int.add_emod c (((n % 2 : Nat) : Int) * Poly.eval rest (n % 2)) 2
+    rw [hmul] at ha1
+    exact ha1.trans ha2.symm
+
+private theorem bivDiv2_sound (a b : Term 1) (p0 p1 : Poly) (rest : BivPoly)
+    (hd : BivPoly.sub a.toBivPoly b.toBivPoly = p0 :: p1 :: rest)
+    (hrest : bivIsZero rest = true) (hp1 : polyIsConst p1 (-2) = true)
+    (hnn : polyIsNonnegNat p0 = true)
+    (he0 : Poly.eval p0 0 % 2 = 0) (he1 : Poly.eval p0 1 % 2 = 0) (x : Nat) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  have hval : 0 ≤ Poly.eval p0 x := eval_nonneg_of_polyIsNonnegNat p0 hnn x
+  have heven : Poly.eval p0 x % 2 = 0 := by
+    rw [poly_eval_mod2_eq p0 x]
+    have hlt : x % 2 = 0 ∨ x % 2 = 1 := by omega
+    rcases hlt with h0 | h1
+    · rw [h0]; exact he0
+    · rw [h1]; exact he1
+  refine ⟨(Poly.eval p0 x / 2).toNat, ?_⟩
+  have hsub : BivPoly.eval (BivPoly.sub a.toBivPoly b.toBivPoly) x ((Poly.eval p0 x / 2).toNat) =
+      (a.eval (extendEnv (Poly.eval p0 x / 2).toNat (fun _ => x)) : Int) -
+      (b.eval (extendEnv (Poly.eval p0 x / 2).toNat (fun _ => x)) : Int) := by
+    rw [BivPoly.eval_sub, Term.eval_toBivPoly, Term.eval_toBivPoly]
+  rw [hd] at hsub
+  simp only [BivPoly.eval, eval_eq_const_of_polyIsConst p1 (-2) hp1 x,
+    eval_eq_zero_of_bivIsZero rest hrest] at hsub
+  have hq : 0 ≤ Poly.eval p0 x / 2 := Int.ediv_nonneg hval (by omega)
+  have hto : ((Poly.eval p0 x / 2).toNat : Int) = Poly.eval p0 x / 2 := Int.toNat_of_nonneg hq
+  rw [hto] at hsub
+  omega
+
+private def bivAlwaysSatExt (a b : Term 1) : Bool :=
+  bivLinearAlwaysSat a b ||
+  checkR0 a b .zero || checkR0 a b (.succ .zero) ||
+  checkR0 a b (.var 0) || checkR0 a b (.succ (.var 0)) ||
+  checkR0 a b (.mul (.var 0) (.var 0)) ||
+  (match BivPoly.sub a.toBivPoly b.toBivPoly with
+   | p0 :: p1 :: rest =>
+     bivIsZero rest && polyIsConst p1 (-2) && polyIsNonnegNat p0 &&
+     (Poly.eval p0 0 % 2 == 0) && (Poly.eval p0 1 % 2 == 0)
+   | _ => false) ||
+  (match BivPoly.sub b.toBivPoly a.toBivPoly with
+   | p0 :: p1 :: rest =>
+     bivIsZero rest && polyIsConst p1 (-2) && polyIsNonnegNat p0 &&
+     (Poly.eval p0 0 % 2 == 0) && (Poly.eval p0 1 % 2 == 0)
+   | _ => false)
+
+private theorem bivAlwaysSatExt_sound (a b : Term 1) (h : bivAlwaysSatExt a b = true) (x : Nat) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  unfold bivAlwaysSatExt at h
+  simp only [Bool.or_eq_true] at h
+  rcases h with ((((((hlin | hr0) | hr1) | hrx) | hrsx) | hrx2) | hd1) | hd2
+  · exact bivLinearAlwaysSat_sound a b hlin x
+  · exact checkR0_sound a b .zero hr0 x
+  · exact checkR0_sound a b (.succ .zero) hr1 x
+  · exact checkR0_sound a b (.var 0) hrx x
+  · exact checkR0_sound a b (.succ (.var 0)) hrsx x
+  · exact checkR0_sound a b (.mul (.var 0) (.var 0)) hrx2 x
+  · cases hsub : BivPoly.sub a.toBivPoly b.toBivPoly with
+    | nil => rw [hsub] at hd1; simp at hd1
+    | cons p0 tail =>
+      rw [hsub] at hd1
+      cases tail with
+      | nil => simp at hd1
+      | cons p1 rest =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hd1
+        exact bivDiv2_sound a b p0 p1 rest hsub hd1.1.1.1.1 hd1.1.1.1.2 hd1.1.1.2 hd1.1.2 hd1.2 x
+  · cases hsub : BivPoly.sub b.toBivPoly a.toBivPoly with
+    | nil => rw [hsub] at hd2; simp at hd2
+    | cons p0 tail =>
+      rw [hsub] at hd2
+      cases tail with
+      | nil => simp at hd2
+      | cons p1 rest =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at hd2
+        obtain ⟨y, hy⟩ := bivDiv2_sound b a p0 p1 rest hsub hd2.1.1.1.1 hd2.1.1.1.2 hd2.1.1.2 hd2.1.2 hd2.2 x
+        exact ⟨y, hy.symm⟩
+
+/-- Replace free variable `x` (`Fin.last d`) with a closed-in-`x` term `rx : Term 0`. -/
+private def substXWithTerm0 {d : Nat} (rx : Term 0) : Term d → Term d
+  | .zero => .zero
+  | .var i => if i.val == d then rx.liftX d else .var i
+  | .succ t => .succ (substXWithTerm0 rx t)
+  | .add a b => .add (substXWithTerm0 rx a) (substXWithTerm0 rx b)
+  | .mul a b => .mul (substXWithTerm0 rx a) (substXWithTerm0 rx b)
+
+private theorem eval_substXWithTerm0 {d : Nat} (rx : Term 0) (t : Term d) (env : Fin (d + 1) → Nat) :
+    (substXWithTerm0 rx t).eval env =
+    t.eval (fun i => if i.val = d then rx.eval (fun _ => env ⟨d, Nat.lt_succ_self d⟩) else env i) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    simp only [substXWithTerm0]
+    by_cases h : i.val = d
+    · simp only [beq_iff_eq, h, ite_true, Term.eval_liftX, Term.eval]
+    · simp only [beq_iff_eq, h, ite_false, Term.eval]
+  | succ t ih => simp [substXWithTerm0, Term.eval, ih]
+  | add a b iha ihb => simp [substXWithTerm0, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substXWithTerm0, Term.eval, iha, ihb]
+
+private def choiceTerms0 : List (Term 0) :=
+  [ .zero
+  , .succ .zero
+  , .succ (.succ .zero)
+  , .var 0
+  , .succ (.var 0)
+  ]
+
+private def choiceTerms0Small : List (Term 0) :=
+  [ .zero
+  , .succ .zero
+  , .succ (.succ .zero)
+  , .var 0
+  ]
+
+private def ex2AlwaysSat (a b : Term 2) : Bool :=
+  choiceTerms0.any (fun r =>
+    bivAlwaysSatExt (substBoundAtTerm 0 (by omega) r a) (substBoundAtTerm 0 (by omega) r b) ||
+    bivAlwaysSatExt (substBoundAtTerm 1 (by omega) r a) (substBoundAtTerm 1 (by omega) r b))
+
+private theorem ex2AlwaysSat_sound (a b : Term 2) (h : ex2AlwaysSat a b = true) (x : Nat) :
+    ∃ y1 y2 : Nat,
+      a.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) =
+      b.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) := by
+  unfold ex2AlwaysSat at h
+  simp only [List.any_eq_true, Bool.or_eq_true] at h
+  obtain ⟨r, _, hr | hr⟩ := h
+  · obtain ⟨y1, hy1⟩ := bivAlwaysSatExt_sound _ _ hr x
+    let env1 : Fin 2 → Nat := extendEnv y1 (fun _ => x)
+    have ha := eval_substBoundAtTerm (d := 1) 0 (by omega) r a env1
+    have hb := eval_substBoundAtTerm (d := 1) 0 (by omega) r b env1
+    have hrl : r.eval (fun _ => env1 ⟨1, by omega⟩) = r.eval (fun _ => x) := rfl
+    have hins : insertEnvAt (d := 1) 0 (by omega) (r.eval (fun _ => x)) env1 =
+        extendEnv (r.eval (fun _ => x)) env1 :=
+      fin3_eq _ _ rfl rfl rfl
+    rw [hrl, hins] at ha hb
+    exact ⟨y1, r.eval (fun _ => x), by rw [← ha, ← hb]; exact hy1⟩
+  · obtain ⟨y2, hy2⟩ := bivAlwaysSatExt_sound _ _ hr x
+    let env1 : Fin 2 → Nat := extendEnv y2 (fun _ => x)
+    have ha := eval_substBoundAtTerm (d := 1) 1 (by omega) r a env1
+    have hb := eval_substBoundAtTerm (d := 1) 1 (by omega) r b env1
+    have hrl : r.eval (fun _ => env1 ⟨1, by omega⟩) = r.eval (fun _ => x) := rfl
+    have hins : insertEnvAt (d := 1) 1 (by omega) (r.eval (fun _ => x)) env1 =
+        extendEnv y2 (extendEnv (r.eval (fun _ => x)) (fun _ => x)) :=
+      fin3_eq _ _ rfl rfl rfl
+    rw [hrl, hins] at ha hb
+    exact ⟨r.eval (fun _ => x), y2, by rw [← ha, ← hb]; exact hy2⟩
+
+private def ex3AlwaysSat (a b : Term 3) : Bool :=
+  choiceTerms0Small.any fun r =>
+    ex2AlwaysSat (substBoundAtTerm 0 (by omega) r a) (substBoundAtTerm 0 (by omega) r b) ||
+    ex2AlwaysSat (substBoundAtTerm 1 (by omega) r a) (substBoundAtTerm 1 (by omega) r b) ||
+    ex2AlwaysSat (substBoundAtTerm 2 (by omega) r a) (substBoundAtTerm 2 (by omega) r b)
+
+private theorem ex3AlwaysSat_sound (a b : Term 3) (h : ex3AlwaysSat a b = true) (x : Nat) :
+    ∃ y1 y2 y3 : Nat,
+      a.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) =
+      b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) := by
+  unfold ex3AlwaysSat at h
+  simp only [List.any_eq_true, Bool.or_eq_true] at h
+  obtain ⟨r, _, (hr | hr) | hr⟩ := h
+  · obtain ⟨y1, y2, hy⟩ := ex2AlwaysSat_sound _ _ hr x
+    let env : Fin 3 → Nat := extendEnv y2 (extendEnv y1 (fun _ => x))
+    have ha := eval_substBoundAtTerm (d := 2) 0 (by omega) r a env
+    have hb := eval_substBoundAtTerm (d := 2) 0 (by omega) r b env
+    have hrl : r.eval (fun _ => env ⟨2, by omega⟩) = r.eval (fun _ => x) := rfl
+    have hins : insertEnvAt (d := 2) 0 (by omega) (r.eval (fun _ => x)) env =
+        extendEnv (r.eval (fun _ => x)) env :=
+      fin4_eq _ _ rfl rfl rfl rfl
+    rw [hrl, hins] at ha hb
+    exact ⟨y1, y2, r.eval (fun _ => x), by rw [← ha, ← hb]; exact hy⟩
+  · obtain ⟨y1, y3, hy⟩ := ex2AlwaysSat_sound _ _ hr x
+    let env : Fin 3 → Nat := extendEnv y3 (extendEnv y1 (fun _ => x))
+    have ha := eval_substBoundAtTerm (d := 2) 1 (by omega) r a env
+    have hb := eval_substBoundAtTerm (d := 2) 1 (by omega) r b env
+    have hrl : r.eval (fun _ => env ⟨2, by omega⟩) = r.eval (fun _ => x) := rfl
+    have hins : insertEnvAt (d := 2) 1 (by omega) (r.eval (fun _ => x)) env =
+        extendEnv y3 (extendEnv (r.eval (fun _ => x)) (extendEnv y1 (fun _ => x))) :=
+      fin4_eq _ _ rfl rfl rfl rfl
+    rw [hrl, hins] at ha hb
+    exact ⟨y1, r.eval (fun _ => x), y3, by rw [← ha, ← hb]; exact hy⟩
+  · obtain ⟨y2, y3, hy⟩ := ex2AlwaysSat_sound _ _ hr x
+    let env : Fin 3 → Nat := extendEnv y3 (extendEnv y2 (fun _ => x))
+    have ha := eval_substBoundAtTerm (d := 2) 2 (by omega) r a env
+    have hb := eval_substBoundAtTerm (d := 2) 2 (by omega) r b env
+    have hrl : r.eval (fun _ => env ⟨2, by omega⟩) = r.eval (fun _ => x) := rfl
+    have hins : insertEnvAt (d := 2) 2 (by omega) (r.eval (fun _ => x)) env =
+        extendEnv y3 (extendEnv y2 (extendEnv (r.eval (fun _ => x)) (fun _ => x))) :=
+      fin4_eq _ _ rfl rfl rfl rfl
+    rw [hrl, hins] at ha hb
+    exact ⟨r.eval (fun _ => x), y2, y3, by rw [← ha, ← hb]; exact hy⟩
+
+private def hasSmallSol1 (a b : Term 1) (x : Nat) : Bool :=
+  (List.range 6).any fun y => a.eval (extendEnv y (fun _ => x)) == b.eval (extendEnv y (fun _ => x))
+
+private theorem hasSmallSol1_sound (a b : Term 1) (x : Nat) (h : hasSmallSol1 a b x = true) :
+    ∃ y : Nat, a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x)) := by
+  simp only [hasSmallSol1, List.any_eq_true, beq_iff_eq] at h
+  obtain ⟨y, _, hy⟩ := h
+  exact ⟨y, hy⟩
+
+private def hasSmallSol2 (a b : Term 2) (x : Nat) : Bool :=
+  (List.range 5).any fun y1 =>
+    (List.range 5).any fun y2 =>
+      a.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) ==
+      b.eval (extendEnv y2 (extendEnv y1 (fun _ => x)))
+
+private theorem hasSmallSol2_sound (a b : Term 2) (x : Nat) (h : hasSmallSol2 a b x = true) :
+    ∃ y1 y2 : Nat,
+      a.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) =
+      b.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) := by
+  simp only [hasSmallSol2, List.any_eq_true, beq_iff_eq] at h
+  obtain ⟨y1, _, y2, _, hy⟩ := h
+  exact ⟨y1, y2, hy⟩
+
+private def hasSmallSol3 (a b : Term 3) (x : Nat) : Bool :=
+  (List.range 4).any fun y1 =>
+    (List.range 4).any fun y2 =>
+      (List.range 4).any fun y3 =>
+        a.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) ==
+        b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x))))
+
+private theorem hasSmallSol3_sound (a b : Term 3) (x : Nat) (h : hasSmallSol3 a b x = true) :
+    ∃ y1 y2 y3 : Nat,
+      a.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) =
+      b.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => x)))) := by
+  simp only [hasSmallSol3, List.any_eq_true, beq_iff_eq] at h
+  obtain ⟨y1, _, y2, _, y3, _, hy⟩ := h
+  exact ⟨y1, y2, y3, hy⟩
+
+private def termSuccX : Term 0 := .succ (.var 0)
+private def termTwoX : Term 0 := .add (.var 0) (.var 0)
+private def termTwoXPlus1 : Term 0 := .succ (.add (.var 0) (.var 0))
+
+/-- Extended parametric witness refuter for `¬∃y1. a = b`, `¬∃y1 y2. a = b`, and
+    `¬∃y1 y2 y3. a = b`, with `x = 0 / x ≥ 1` and `x = 2k / 2k + 1` splitting. -/
+def verdictNotExParamExt : Formula 0 → Verdict
+  | .not (.ex (.eq a b)) =>
+    if bivAlwaysSatExt a b ||
+       (hasSmallSol1 a b 0 && bivAlwaysSatExt (substXWithTerm0 termSuccX a) (substXWithTerm0 termSuccX b)) ||
+       (bivAlwaysSatExt (substXWithTerm0 termTwoX a) (substXWithTerm0 termTwoX b) &&
+        bivAlwaysSatExt (substXWithTerm0 termTwoXPlus1 a) (substXWithTerm0 termTwoXPlus1 b)) then
+      .unsat
+    else .unknown
+  | .not (.ex (.ex (.eq a b))) =>
+    if ex2AlwaysSat a b ||
+       (hasSmallSol2 a b 0 && ex2AlwaysSat (substXWithTerm0 termSuccX a) (substXWithTerm0 termSuccX b)) ||
+       (ex2AlwaysSat (substXWithTerm0 termTwoX a) (substXWithTerm0 termTwoX b) &&
+        ex2AlwaysSat (substXWithTerm0 termTwoXPlus1 a) (substXWithTerm0 termTwoXPlus1 b)) then
+      .unsat
+    else .unknown
+  | .not (.ex (.ex (.ex (.eq a b)))) =>
+    if ex3AlwaysSat a b ||
+       (hasSmallSol3 a b 0 && ex3AlwaysSat (substXWithTerm0 termSuccX a) (substXWithTerm0 termSuccX b)) then
+      .unsat
+    else .unknown
+  | _ => .unknown
+
+theorem verdictNotExParamExt_sound (φ : Formula 0) :
+    (verdictNotExParamExt φ).Holds φ := by
+  match φ with
+  | .not (.ex (.eq a b)) =>
+    simp only [verdictNotExParamExt]
+    split
+    · rename_i h
+      simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+      intro m hm
+      rcases h with (hdir | ⟨h0, h1⟩) | ⟨hev, hod⟩
+      · exact hm (bivAlwaysSatExt_sound a b hdir m)
+      · cases m with
+        | zero => exact hm (hasSmallSol1_sound a b 0 h0)
+        | succ m' =>
+          obtain ⟨y, hy⟩ := bivAlwaysSatExt_sound _ _ h1 m'
+          let env0 : Fin 2 → Nat := extendEnv y (fun _ => m')
+          have ha := eval_substXWithTerm0 termSuccX a env0
+          have hb := eval_substXWithTerm0 termSuccX b env0
+          rw [ha, hb] at hy
+          have henv : (fun i : Fin 2 => if i.val = 1 then termSuccX.eval (fun _ => env0 ⟨1, by omega⟩) else env0 i) =
+              extendEnv y (fun _ => m' + 1) :=
+            fin2_eq _ _ rfl rfl
+          rw [henv] at hy
+          exact hm ⟨y, hy⟩
+      · by_cases hpar : m % 2 = 0
+        · obtain ⟨y, hy⟩ := bivAlwaysSatExt_sound _ _ hev (m / 2)
+          let env0 : Fin 2 → Nat := extendEnv y (fun _ => m / 2)
+          have ha := eval_substXWithTerm0 termTwoX a env0
+          have hb := eval_substXWithTerm0 termTwoX b env0
+          rw [ha, hb] at hy
+          have henv : (fun i : Fin 2 => if i.val = 1 then termTwoX.eval (fun _ => env0 ⟨1, by omega⟩) else env0 i) =
+              extendEnv y (fun _ => m) :=
+            fin2_eq _ _ rfl (by simp [termTwoX, Term.eval, env0, extendEnv]; omega)
+          rw [henv] at hy
+          exact hm ⟨y, hy⟩
+        · obtain ⟨y, hy⟩ := bivAlwaysSatExt_sound _ _ hod (m / 2)
+          let env0 : Fin 2 → Nat := extendEnv y (fun _ => m / 2)
+          have ha := eval_substXWithTerm0 termTwoXPlus1 a env0
+          have hb := eval_substXWithTerm0 termTwoXPlus1 b env0
+          rw [ha, hb] at hy
+          have henv : (fun i : Fin 2 => if i.val = 1 then termTwoXPlus1.eval (fun _ => env0 ⟨1, by omega⟩) else env0 i) =
+              extendEnv y (fun _ => m) :=
+            fin2_eq _ _ rfl (by simp [termTwoXPlus1, Term.eval, env0, extendEnv]; omega)
+          rw [henv] at hy
+          exact hm ⟨y, hy⟩
+    · trivial
+  | .not (.ex (.ex (.eq a b))) =>
+    simp only [verdictNotExParamExt]
+    split
+    · rename_i h
+      simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+      intro m hm
+      rcases h with (hdir | ⟨h0, h1⟩) | ⟨hev, hod⟩
+      · exact hm (ex2AlwaysSat_sound a b hdir m)
+      · cases m with
+        | zero => exact hm (hasSmallSol2_sound a b 0 h0)
+        | succ m' =>
+          obtain ⟨y1, y2, hy⟩ := ex2AlwaysSat_sound _ _ h1 m'
+          let env0 : Fin 3 → Nat := extendEnv y2 (extendEnv y1 (fun _ => m'))
+          have ha := eval_substXWithTerm0 termSuccX a env0
+          have hb := eval_substXWithTerm0 termSuccX b env0
+          rw [ha, hb] at hy
+          have henv : (fun i : Fin 3 => if i.val = 2 then termSuccX.eval (fun _ => env0 ⟨2, by omega⟩) else env0 i) =
+              extendEnv y2 (extendEnv y1 (fun _ => m' + 1)) :=
+            fin3_eq _ _ rfl rfl rfl
+          rw [henv] at hy
+          exact hm ⟨y1, y2, hy⟩
+      · by_cases hpar : m % 2 = 0
+        · obtain ⟨y1, y2, hy⟩ := ex2AlwaysSat_sound _ _ hev (m / 2)
+          let env0 : Fin 3 → Nat := extendEnv y2 (extendEnv y1 (fun _ => m / 2))
+          have ha := eval_substXWithTerm0 termTwoX a env0
+          have hb := eval_substXWithTerm0 termTwoX b env0
+          rw [ha, hb] at hy
+          have henv : (fun i : Fin 3 => if i.val = 2 then termTwoX.eval (fun _ => env0 ⟨2, by omega⟩) else env0 i) =
+              extendEnv y2 (extendEnv y1 (fun _ => m)) :=
+            fin3_eq _ _ rfl rfl (by simp [termTwoX, Term.eval, env0, extendEnv]; omega)
+          rw [henv] at hy
+          exact hm ⟨y1, y2, hy⟩
+        · obtain ⟨y1, y2, hy⟩ := ex2AlwaysSat_sound _ _ hod (m / 2)
+          let env0 : Fin 3 → Nat := extendEnv y2 (extendEnv y1 (fun _ => m / 2))
+          have ha := eval_substXWithTerm0 termTwoXPlus1 a env0
+          have hb := eval_substXWithTerm0 termTwoXPlus1 b env0
+          rw [ha, hb] at hy
+          have henv : (fun i : Fin 3 => if i.val = 2 then termTwoXPlus1.eval (fun _ => env0 ⟨2, by omega⟩) else env0 i) =
+              extendEnv y2 (extendEnv y1 (fun _ => m)) :=
+            fin3_eq _ _ rfl rfl (by simp [termTwoXPlus1, Term.eval, env0, extendEnv]; omega)
+          rw [henv] at hy
+          exact hm ⟨y1, y2, hy⟩
+    · trivial
+  | .not (.ex (.ex (.ex (.eq a b)))) =>
+    simp only [verdictNotExParamExt]
+    split
+    · rename_i h
+      simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+      intro m hm
+      rcases h with hdir | ⟨h0, h1⟩
+      · exact hm (ex3AlwaysSat_sound a b hdir m)
+      · cases m with
+        | zero => exact hm (hasSmallSol3_sound a b 0 h0)
+        | succ m' =>
+          obtain ⟨y1, y2, y3, hy⟩ := ex3AlwaysSat_sound _ _ h1 m'
+          let env0 : Fin 4 → Nat := extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => m')))
+          have ha := eval_substXWithTerm0 termSuccX a env0
+          have hb := eval_substXWithTerm0 termSuccX b env0
+          rw [ha, hb] at hy
+          have henv : (fun i : Fin 4 => if i.val = 3 then termSuccX.eval (fun _ => env0 ⟨3, by omega⟩) else env0 i) =
+              extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => m' + 1))) :=
+            fin4_eq _ _ rfl rfl rfl rfl
+          rw [henv] at hy
+          exact hm ⟨y1, y2, y3, hy⟩
+    · trivial
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.not _)) | .not (.ex (.and _ _))
+  | .not (.ex (.ex (.not _))) | .not (.ex (.ex (.and _ _)))
+  | .not (.ex (.ex (.ex (.not _)))) | .not (.ex (.ex (.ex (.and _ _))))
+  | .not (.ex (.ex (.ex (.ex _)))) => trivial
+
+def notExParamExtDecider : Decider :=
+  ⟨verdictNotExParamExt, verdictNotExParamExt_sound⟩
+
+/-! ## 3. `conjCancelSubstDecider`: `BivPoly` cancellation & `x := t(y1)` / `y1 := t(x)` in `∃y1. (f1 ∧ f2)` -/
+
+private def polyToTerm0 : Poly → Option (Term 0)
+  | [] => some .zero
+  | c :: rest =>
+    if c < 0 then none
+    else match polyToTerm0 rest with
+      | none => none
+      | some r =>
+        let base := Term.numeral c.toNat
+        if rest.isEmpty then some base
+        else some (.add base (.mul (.var 0) r))
+
+private theorem polyToTerm0_eval (p : Poly) (t : Term 0) (h : polyToTerm0 p = some t) (n : Nat) :
+    (t.eval (fun _ => n) : Int) = Poly.eval p n := by
+  induction p generalizing t with
+  | nil =>
+    simp only [polyToTerm0, Option.some.injEq] at h
+    subst h; simp [Term.eval, Poly.eval]
+  | cons c rest ih =>
+    simp only [polyToTerm0] at h
+    split at h
+    · simp at h
+    · rename_i hc
+      cases hr : polyToTerm0 rest with
+      | none => rw [hr] at h; simp at h
+      | some r =>
+        rw [hr] at h
+        have ihr := ih r hr
+        cases rest with
+        | nil =>
+          simp only [List.isEmpty_nil, ite_true, Option.some.injEq] at h
+          rw [← h]
+          simp only [Term.eval_numeral, Poly.eval]
+          have hto : (c.toNat : Int) = c := Int.toNat_of_nonneg (by omega)
+          omega
+        | cons c' rest' =>
+          simp only [List.isEmpty_cons, Bool.false_eq_true, ite_false, Option.some.injEq] at h
+          rw [← h]
+          simp only [Term.eval, Term.eval_numeral, Poly.eval] at ihr ⊢
+          have hto : (c.toNat : Int) = c := Int.toNat_of_nonneg (by omega)
+          rw [Int.natCast_add, Int.natCast_mul, hto, ihr]
+
+private def polyIsSingleNonZero : Poly → Bool
+  | [c] => c != 0
+  | _ => false
+
+private def extractCancelY1 (a b : Term 1) : Option (Term 0) :=
+  let d := BivPoly.sub a.toBivPoly b.toBivPoly
+  match d with
+  | p0 :: p1 :: rest =>
+    if bivIsZero rest then
+      if polyIsZero p0 && polyIsSingleNonZero p1 then
+        some .zero
+      else if polyIsConst p1 1 then
+        polyToTerm0 (Poly.neg p0)
+      else if polyIsConst p1 (-1) then
+        polyToTerm0 p0
+      else none
+    else none
+  | _ => none
+
+private theorem extractCancelY1_sound (a b : Term 1) (r : Term 0)
+    (h : extractCancelY1 a b = some r) (x y : Nat)
+    (heq : a.eval (extendEnv y (fun _ => x)) = b.eval (extendEnv y (fun _ => x))) :
+    y = r.eval (fun _ => x) := by
+  have hsub : BivPoly.eval (BivPoly.sub a.toBivPoly b.toBivPoly) x y = 0 := by
+    rw [BivPoly.eval_sub, Term.eval_toBivPoly, Term.eval_toBivPoly]; omega
+  unfold extractCancelY1 at h
+  dsimp only at h
+  cases hd : BivPoly.sub a.toBivPoly b.toBivPoly with
+  | nil => rw [hd] at h; simp at h
+  | cons p0 tail =>
+    rw [hd] at h hsub
+    cases tail with
+    | nil => simp at h
+    | cons p1 rest =>
+      dsimp only at h
+      split at h
+      · rename_i hrest
+        simp only [BivPoly.eval, eval_eq_zero_of_bivIsZero rest hrest] at hsub
+        by_cases hzero : (polyIsZero p0 && polyIsSingleNonZero p1) = true
+        · simp only [hzero, ite_true] at h
+          injection h with hr
+          rw [← hr]
+          simp only [Bool.and_eq_true] at hzero
+          rw [eval_eq_zero_of_polyIsZero p0 hzero.1 x] at hsub
+          cases p1 with
+          | nil => simp [polyIsSingleNonZero] at hzero
+          | cons c rest1 =>
+            cases rest1 with
+            | nil =>
+              have hc : c ≠ 0 := by simpa [polyIsSingleNonZero] using hzero.2
+              simp only [Poly.eval, Int.mul_zero, Int.add_zero, Int.zero_add] at hsub
+              rcases Int.mul_eq_zero.mp hsub with hy | hc0
+              · simp [Term.eval]; omega
+              · exact absurd hc0 hc
+            | cons _ _ => simp [polyIsSingleNonZero] at hzero
+        · simp only [hzero] at h
+          by_cases hp1 : polyIsConst p1 1 = true
+          · simp only [hp1, ite_true] at h
+            rw [eval_eq_const_of_polyIsConst p1 1 hp1 x] at hsub
+            have hr := polyToTerm0_eval (Poly.neg p0) r h x
+            rw [Poly.eval_neg] at hr
+            omega
+          · simp only [hp1] at h
+            by_cases hp1m : polyIsConst p1 (-1) = true
+            · simp only [hp1m, ite_true] at h
+              rw [eval_eq_const_of_polyIsConst p1 (-1) hp1m x] at hsub
+              have hr := polyToTerm0_eval p0 r h x
+              omega
+            · simp only [hp1m] at h; simp at h
+      · simp at h
+
+private def swapXY : Term 1 → Term 1
+  | .zero => .zero
+  | .var ⟨0, _⟩ => .var ⟨1, by omega⟩
+  | .var ⟨1, _⟩ => .var ⟨0, by omega⟩
+  | .succ t => .succ (swapXY t)
+  | .add a b => .add (swapXY a) (swapXY b)
+  | .mul a b => .mul (swapXY a) (swapXY b)
+
+private theorem eval_swapXY (t : Term 1) (x y : Nat) :
+    (swapXY t).eval (extendEnv x (fun _ => y)) = t.eval (extendEnv y (fun _ => x)) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => rfl
+    | ⟨1, _⟩ => rfl
+  | succ t ih => simp [swapXY, Term.eval, ih]
+  | add a b iha ihb => simp [swapXY, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [swapXY, Term.eval, iha, ihb]
+
+private def substXWithY1Term (r : Term 0) : Term 1 → Term 0
+  | .zero => .zero
+  | .var ⟨0, _⟩ => .var 0
+  | .var ⟨1, _⟩ => r
+  | .succ t => .succ (substXWithY1Term r t)
+  | .add a b => .add (substXWithY1Term r a) (substXWithY1Term r b)
+  | .mul a b => .mul (substXWithY1Term r a) (substXWithY1Term r b)
+
+private theorem eval_substXWithY1Term (r : Term 0) (t : Term 1) (y : Nat) :
+    (substXWithY1Term r t).eval (fun _ => y) = t.eval (extendEnv y (fun _ => r.eval (fun _ => y))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => rfl
+    | ⟨1, _⟩ => rfl
+  | succ t ih => simp [substXWithY1Term, Term.eval, ih]
+  | add a b iha ihb => simp [substXWithY1Term, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substXWithY1Term, Term.eval, iha, ihb]
+
+private def substXWithY1Form (r : Term 0) : Formula 1 → Option (Formula 0)
+  | .eq a b => some (.eq (substXWithY1Term r a) (substXWithY1Term r b))
+  | .not f => (substXWithY1Form r f).map .not
+  | .and a b =>
+    match substXWithY1Form r a, substXWithY1Form r b with
+    | some a', some b' => some (.and a' b')
+    | _, _ => none
+  | .ex _ => none
+
+private theorem eval_substXWithY1Form (r : Term 0) (f : Formula 1) (f' : Formula 0)
+    (h : substXWithY1Form r f = some f') (y : Nat) :
+    f'.eval (fun _ => y) ↔ f.eval (extendEnv y (fun _ => r.eval (fun _ => y))) := by
+  match f with
+  | .eq a b =>
+    simp only [substXWithY1Form, Option.some.injEq] at h
+    subst h
+    simp [Formula.eval, eval_substXWithY1Term]
+  | .not g =>
+    simp only [substXWithY1Form] at h
+    cases hg : substXWithY1Form r g with
+    | none => rw [hg] at h; simp at h
+    | some g' =>
+      rw [hg] at h; simp only [Option.map_some, Option.some.injEq] at h; subst h
+      simp only [Formula.eval]
+      exact not_congr (eval_substXWithY1Form r g g' hg y)
+  | .and a b =>
+    simp only [substXWithY1Form] at h
+    cases ha : substXWithY1Form r a with
+    | none => rw [ha] at h; simp at h
+    | some a' =>
+      rw [ha] at h
+      cases hb : substXWithY1Form r b with
+      | none => rw [hb] at h; simp at h
+      | some b' =>
+        rw [hb] at h; simp only [Option.some.injEq] at h; subst h
+        simp only [Formula.eval]
+        exact and_congr (eval_substXWithY1Form r a a' ha y) (eval_substXWithY1Form r b b' hb y)
+  | .ex _ => simp [substXWithY1Form] at h
+
+private def fastUnsat0 (φ : Formula 0) : Bool :=
+  (verdictPolyQF φ == .unsat) || (verdictPolyPos φ == .unsat) ||
+  (verdictPNF φ == .unsat) || (verdictMultiVarMod φ == .unsat)
+
+private theorem fastUnsat0_sound (φ : Formula 0) (h : fastUnsat0 φ = true) :
+    ∀ m, ¬ Sat φ m := by
+  simp only [fastUnsat0, Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with ((h1 | h2) | h3) | h4
+  · have hs := verdictPolyQF_sound φ; rw [h1] at hs; exact hs
+  · have hs := verdictPolyPos_sound φ; rw [h2] at hs; exact hs
+  · have hs := verdictPNF_sound φ; rw [h3] at hs; exact hs
+  · have hs := verdictMultiVarMod_sound φ; rw [h4] at hs; exact hs
+
+private def tryCancelSubstPair (eqf other : Formula 1) : Bool :=
+  match eqf with
+  | .eq a b =>
+    (match extractCancelY1 a b with
+     | some r => fastUnsat0 (other.substBoundAt 0 (Nat.zero_le 0) r)
+     | none => false) ||
+    (match extractCancelY1 (swapXY a) (swapXY b) with
+     | some r =>
+       match substXWithY1Form r other with
+       | some sub => fastUnsat0 sub
+       | none => false
+     | none => false)
+  | _ => false
+
+private theorem tryCancelSubstPair_sound (eqf other : Formula 1)
+    (h : tryCancelSubstPair eqf other = true) (x y : Nat)
+    (heq : eqf.eval (extendEnv y (fun _ => x)))
+    (hoth : other.eval (extendEnv y (fun _ => x))) : False := by
+  cases eqf with
+  | eq a b =>
+    simp only [tryCancelSubstPair, Bool.or_eq_true] at h
+    rcases h with h1 | h2
+    · cases hr : extractCancelY1 a b with
+      | none => rw [hr] at h1; simp at h1
+      | some r =>
+        rw [hr] at h1
+        have hy : y = r.eval (fun _ => x) := extractCancelY1_sound a b r hr x y heq
+        have hsub : Sat (other.substBoundAt 0 (Nat.zero_le 0) r) x := by
+          have hev := Formula.eval_substBoundAt (d := 0) 0 (Nat.zero_le 0) r other (fun _ => x)
+          have hins : insertEnvAt (d := 0) 0 (Nat.zero_le 0) (r.eval (fun _ => x)) (fun _ => x) =
+              extendEnv y (fun _ => x) :=
+            fin2_eq _ _ (by simp [insertEnvAt, extendEnv, hy]) rfl
+          rw [hins] at hev
+          exact hev.mpr hoth
+        exact fastUnsat0_sound _ h1 x hsub
+    · cases hr : extractCancelY1 (swapXY a) (swapXY b) with
+      | none => rw [hr] at h2; simp at h2
+      | some r =>
+        rw [hr] at h2
+        dsimp only at h2
+        cases hsubf : substXWithY1Form r other with
+        | none => rw [hsubf] at h2; simp at h2
+        | some sub =>
+          rw [hsubf] at h2
+          dsimp only at h2
+          have heq' : (swapXY a).eval (extendEnv x (fun _ => y)) =
+              (swapXY b).eval (extendEnv x (fun _ => y)) := by
+            rw [eval_swapXY, eval_swapXY]; exact heq
+          have hx : x = r.eval (fun _ => y) := extractCancelY1_sound (swapXY a) (swapXY b) r hr y x heq'
+          have hsat : Sat sub y := by
+            show sub.eval (fun _ => y)
+            rw [eval_substXWithY1Form r other sub hsubf y, ← hx]
+            exact hoth
+          exact fastUnsat0_sound sub h2 y hsat
+  | not _ | and _ _ | ex _ => simp [tryCancelSubstPair] at h
+
+def verdictConjCancelSubst : Formula 0 → Verdict
+  | .ex (.and f1 f2) =>
+    if tryCancelSubstPair f1 f2 || tryCancelSubstPair f2 f1 then .unsat else .unknown
+  | _ => .unknown
+
+theorem verdictConjCancelSubst_sound (φ : Formula 0) :
+    (verdictConjCancelSubst φ).Holds φ := by
+  match φ with
+  | .ex (.and f1 f2) =>
+    simp only [verdictConjCancelSubst]
+    split
+    · rename_i h
+      simp only [Bool.or_eq_true] at h
+      intro m ⟨y, h1, h2⟩
+      rcases h with hl | hr
+      · exact tryCancelSubstPair_sound f1 f2 hl m y h1 h2
+      · exact tryCancelSubstPair_sound f2 f1 hr m y h2 h1
+    · trivial
+  | .eq _ _ | .not _ | .and _ _ | .ex (.eq _ _) | .ex (.not _) | .ex (.ex _) => trivial
+
+def conjCancelSubstDecider : Decider :=
+  ⟨verdictConjCancelSubst, verdictConjCancelSubst_sound⟩
+
+/-! ## 4. `forallExOvershootAndModDecider`: Overshoot & modular-gap for `∀y1. ∃y2. a = b` -/
+
+private def termIndepY1Y2 (t : Term 2) : Bool :=
+  !t.usesVarAt 0 && !t.usesVarAt 1
+
+private theorem eval_indep_of_termIndepY1Y2 (t : Term 2) (h : termIndepY1Y2 t = true)
+    (x y1 y2 y1' y2' : Nat) :
+    t.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) =
+    t.eval (extendEnv y2' (extendEnv y1' (fun _ => x))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    simp only [termIndepY1Y2, Bool.and_eq_true, Bool.not_eq_true', Term.usesVarAt, beq_eq_false_iff_ne] at h
+    match i with
+    | ⟨0, _⟩ => exact absurd rfl h.1
+    | ⟨1, _⟩ => exact absurd rfl h.2
+    | ⟨2, _⟩ => rfl
+  | succ t ih =>
+    simp only [termIndepY1Y2, Term.usesVarAt] at h
+    simp [Term.eval, ih h]
+  | add a b iha ihb =>
+    simp only [termIndepY1Y2, Term.usesVarAt, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff] at h
+    simp [Term.eval,
+      iha (by simp [termIndepY1Y2, h.1.1, h.2.1]),
+      ihb (by simp [termIndepY1Y2, h.1.2, h.2.2])]
+  | mul a b iha ihb =>
+    simp only [termIndepY1Y2, Term.usesVarAt, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff] at h
+    simp [Term.eval,
+      iha (by simp [termIndepY1Y2, h.1.1, h.2.1]),
+      ihb (by simp [termIndepY1Y2, h.1.2, h.2.2])]
+
+private def forallExModGap (m : Nat) (a b : Term 2) : Bool :=
+  (List.range m).all fun rx =>
+    (List.range m).any fun ry1 =>
+      (List.range m).all fun ry2 =>
+        let env := extendEnv ry2 (extendEnv ry1 (fun _ => rx))
+        a.evalMod m env != b.evalMod m env
+
+private theorem forallExModGap_sound (m : Nat) (hm : 0 < m) (a b : Term 2)
+    (h : forallExModGap m a b = true) (x : Nat) :
+    ¬ (∀ y1 : Nat, ∃ y2 : Nat,
+        a.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) =
+        b.eval (extendEnv y2 (extendEnv y1 (fun _ => x)))) := by
+  intro hall
+  simp only [forallExModGap, List.all_eq_true, List.any_eq_true, List.mem_range, bne_iff_ne] at h
+  obtain ⟨ry1, _, hry2_all⟩ := h (x % m) (Nat.mod_lt x hm)
+  obtain ⟨y2, heq⟩ := hall ry1
+  have hne := hry2_all (y2 % m) (Nat.mod_lt y2 hm)
+  have hcongr : ∀ i : Fin 3,
+      extendEnv (y2 % m) (extendEnv ry1 (fun _ => x % m)) i % m =
+      extendEnv y2 (extendEnv ry1 (fun _ => x)) i % m := by
+    intro ⟨i, hi⟩
+    match i with
+    | 0 => simp [extendEnv]
+    | 1 => simp [extendEnv]
+    | 2 => simp [extendEnv]
+  have ha := Term.evalMod_congr m _ _ hcongr a
+  have hb := Term.evalMod_congr m _ _ hcongr b
+  rw [Term.evalMod_eq, Term.evalMod_eq] at ha hb
+  rw [heq] at ha
+  exact hne (by rw [Term.evalMod_eq, Term.evalMod_eq]; exact ha.trans hb.symm)
+
+def verdictForallExOvershootAndMod : Formula 0 → Verdict
+  | .not (.ex (.not (.ex (.eq a b)))) =>
+    if (termIndepY1Y2 b && a.geTerm (.var ⟨1, by omega⟩)) ||
+       (termIndepY1Y2 a && b.geTerm (.var ⟨1, by omega⟩)) ||
+       forallExModGap 4 a b || forallExModGap 8 a b ||
+       forallExModGap 9 a b || forallExModGap 3 a b ||
+       forallExModGap 5 a b then
+      .unsat
+    else .unknown
+  | _ => .unknown
+
+theorem verdictForallExOvershootAndMod_sound (φ : Formula 0) :
+    (verdictForallExOvershootAndMod φ).Holds φ := by
+  match φ with
+  | .not (.ex (.not (.ex (.eq a b)))) =>
+    simp only [verdictForallExOvershootAndMod]
+    split
+    · rename_i h
+      simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+      intro x hsat
+      have hall : ∀ y1 : Nat, ∃ y2 : Nat,
+          a.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) =
+          b.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) := by
+        intro y1
+        exact Classical.byContradiction fun hno => hsat ⟨y1, hno⟩
+      rcases h with (((((⟨hind, hge⟩ | ⟨hind, hge⟩) | hm4) | hm8) | hm9) | hm3) | hm5
+      · let c := b.eval (extendEnv 0 (extendEnv 0 (fun _ => x)))
+        obtain ⟨y2, hy2⟩ := hall (c + 1)
+        have h1 := Term.eval_geTerm a (.var ⟨1, by omega⟩) hge (extendEnv y2 (extendEnv (c + 1) (fun _ => x)))
+        have h2 := eval_indep_of_termIndepY1Y2 b hind x (c + 1) y2 0 0
+        simp only [Term.eval, extendEnv] at h1
+        omega
+      · let c := a.eval (extendEnv 0 (extendEnv 0 (fun _ => x)))
+        obtain ⟨y2, hy2⟩ := hall (c + 1)
+        have h1 := Term.eval_geTerm b (.var ⟨1, by omega⟩) hge (extendEnv y2 (extendEnv (c + 1) (fun _ => x)))
+        have h2 := eval_indep_of_termIndepY1Y2 a hind x (c + 1) y2 0 0
+        simp only [Term.eval, extendEnv] at h1
+        omega
+      · exact forallExModGap_sound 4 (by omega) a b hm4 x hall
+      · exact forallExModGap_sound 8 (by omega) a b hm8 x hall
+      · exact forallExModGap_sound 9 (by omega) a b hm9 x hall
+      · exact forallExModGap_sound 3 (by omega) a b hm3 x hall
+      · exact forallExModGap_sound 5 (by omega) a b hm5 x hall
+    · trivial
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.and _ _)) | .not (.ex (.ex _))
+  | .not (.ex (.not (.eq _ _))) | .not (.ex (.not (.not _))) | .not (.ex (.not (.and _ _)))
+  | .not (.ex (.not (.ex (.not _)))) | .not (.ex (.not (.ex (.and _ _))))
+  | .not (.ex (.not (.ex (.ex _)))) => trivial
+
+def forallExOvershootAndModDecider : Decider :=
+  ⟨verdictForallExOvershootAndMod, verdictForallExOvershootAndMod_sound⟩
+
+/-! ## V5 Standard Pipeline -/
+
+/-- V5 standard pipeline: extends V4 with the four size-13 deciders above. -/
+def standardDecidersV5 (exBound k : Nat) : List Decider :=
+  standardDecidersV4 exBound k ++
+  [ exLinY1WitnessDecider k
+  , notExParamExtDecider
+  , conjCancelSubstDecider
+  , forallExOvershootAndModDecider
+  ]
+
+end RayoFOA

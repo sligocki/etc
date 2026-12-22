@@ -968,7 +968,18 @@ private def tryCancelSubstPair (eqf other : Formula 1) : Bool :=
        match substXWithY1Form r other with
        | some sub => fastUnsat0 sub
        | none => false
-     | none => false)
+     | none => false) ||
+    -- `0 = y1 * y1` (either orientation) forces `y1 = 0`
+    (((a == .zero && b == .mul (.var 0) (.var 0)) ||
+      (b == .zero && a == .mul (.var 0) (.var 0))) &&
+     fastUnsat0 (other.substBoundAt 0 (Nat.zero_le 0) .zero)) ||
+    -- `0 = y1 * x` or `0 = x * y1` forces `x = 0 ∨ y1 = 0`
+    (((a == .zero && (b == .mul (.var 0) (.var 1) || b == .mul (.var 1) (.var 0))) ||
+      (b == .zero && (a == .mul (.var 0) (.var 1) || a == .mul (.var 1) (.var 0)))) &&
+     fastUnsat0 (other.substBoundAt 0 (Nat.zero_le 0) .zero) &&
+     (match substXWithY1Form .zero other with
+      | some sub => fastUnsat0 sub
+      | none => false))
   | _ => false
 
 private theorem tryCancelSubstPair_sound (eqf other : Formula 1)
@@ -978,7 +989,7 @@ private theorem tryCancelSubstPair_sound (eqf other : Formula 1)
   cases eqf with
   | eq a b =>
     simp only [tryCancelSubstPair, Bool.or_eq_true] at h
-    rcases h with h1 | h2
+    rcases h with ((h1 | h2) | h3) | h4
     · cases hr : extractCancelY1 a b with
       | none => rw [hr] at h1; simp at h1
       | some r =>
@@ -1011,6 +1022,48 @@ private theorem tryCancelSubstPair_sound (eqf other : Formula 1)
             rw [eval_substXWithY1Form r other sub hsubf y, ← hx]
             exact hoth
           exact fastUnsat0_sound sub h2 y hsat
+    · simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h3
+      obtain ⟨hpat, hunsat⟩ := h3
+      have hy0 : y = 0 := by
+        rcases hpat with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+        · simp only [Formula.eval, Term.eval, extendEnv] at heq
+          rcases Nat.mul_eq_zero.mp heq.symm with h0 | h0 <;> exact h0
+        · simp only [Formula.eval, Term.eval, extendEnv] at heq
+          rcases Nat.mul_eq_zero.mp heq with h0 | h0 <;> exact h0
+      have hsub : Sat (other.substBoundAt 0 (Nat.zero_le 0) .zero) x := by
+        have hev := Formula.eval_substBoundAt (d := 0) 0 (Nat.zero_le 0) .zero other (fun _ => x)
+        have hins : insertEnvAt (d := 0) 0 (Nat.zero_le 0) ((Term.zero : Term 0).eval (fun _ => x)) (fun _ => x) =
+            extendEnv y (fun _ => x) :=
+          fin2_eq _ _ (by simp [insertEnvAt, extendEnv, Term.eval, hy0]) rfl
+        rw [hins] at hev
+        exact hev.mpr hoth
+      exact fastUnsat0_sound _ hunsat x hsub
+    · simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h4
+      obtain ⟨⟨hpat, hunsat_y⟩, hunsat_x⟩ := h4
+      have hxy0 : y = 0 ∨ x = 0 := by
+        rcases hpat with ⟨rfl, rfl | rfl⟩ | ⟨rfl, rfl | rfl⟩
+        · simp only [Formula.eval, Term.eval, extendEnv] at heq; exact Nat.mul_eq_zero.mp heq.symm
+        · simp only [Formula.eval, Term.eval, extendEnv] at heq; exact (Nat.mul_eq_zero.mp heq.symm).symm
+        · simp only [Formula.eval, Term.eval, extendEnv] at heq; exact Nat.mul_eq_zero.mp heq
+        · simp only [Formula.eval, Term.eval, extendEnv] at heq; exact (Nat.mul_eq_zero.mp heq).symm
+      rcases hxy0 with hy0 | hx0
+      · have hsub : Sat (other.substBoundAt 0 (Nat.zero_le 0) .zero) x := by
+          have hev := Formula.eval_substBoundAt (d := 0) 0 (Nat.zero_le 0) .zero other (fun _ => x)
+          have hins : insertEnvAt (d := 0) 0 (Nat.zero_le 0) ((Term.zero : Term 0).eval (fun _ => x)) (fun _ => x) =
+              extendEnv y (fun _ => x) :=
+            fin2_eq _ _ (by simp [insertEnvAt, extendEnv, Term.eval, hy0]) rfl
+          rw [hins] at hev
+          exact hev.mpr hoth
+        exact fastUnsat0_sound _ hunsat_y x hsub
+      · cases hsubf : substXWithY1Form .zero other with
+        | none => rw [hsubf] at hunsat_x; simp at hunsat_x
+        | some sub =>
+          rw [hsubf] at hunsat_x
+          have hsat : Sat sub y := by
+            show sub.eval (fun _ => y)
+            rw [eval_substXWithY1Form .zero other sub hsubf y]
+            simpa [Term.eval, hx0] using hoth
+          exact fastUnsat0_sound sub hunsat_x y hsat
   | not _ | and _ _ | ex _ => simp [tryCancelSubstPair] at h
 
 def verdictConjCancelSubst : Formula 0 → Verdict
@@ -1152,15 +1205,545 @@ theorem verdictForallExOvershootAndMod_sound (φ : Formula 0) :
 def forallExOvershootAndModDecider : Decider :=
   ⟨verdictForallExOvershootAndMod, verdictForallExOvershootAndMod_sound⟩
 
+/-! ## 5. Bivariate-in-`(u, v)` linear elimination for `∃¬∃∃`, `∀∀∃`, `∃∀∃`, `∀∃∃` -/
+
+/-- True if `BivPoly.eval bp u v ≥ 0` for all `u, v : Nat`. -/
+private def bivIsNonnegNat (bp : BivPoly) : Bool :=
+  match bp with
+  | [] => true
+  | p0 :: rest =>
+    polyIsNonnegNat p0 &&
+    match rest with
+    | [] => true
+    | [p1] => polyIsNonnegNat p1
+    | p1 :: p2 :: tail =>
+      (polyIsNonnegNat p1 && polyIsNonnegNat p2 && tail.all polyIsNonnegNat) ||
+      (polyIsNonnegNat (Poly.add p1 p2) && polyIsNonnegNat p2 && tail.all polyIsNonnegNat)
+
+private theorem biv_eval_nonneg_of_all (ps : BivPoly) (h : ps.all polyIsNonnegNat = true)
+    (u v : Nat) : 0 ≤ BivPoly.eval ps u v := by
+  induction ps with
+  | nil => simp [BivPoly.eval]
+  | cons p rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    simp only [BivPoly.eval]
+    have hp := eval_nonneg_of_polyIsNonnegNat p h.1 u
+    have hr := ih h.2
+    have hmul : 0 ≤ (v : Int) * BivPoly.eval rest u v := Int.mul_nonneg (Int.natCast_nonneg v) hr
+    omega
+
+private theorem eval_nonneg_of_bivIsNonnegNat (bp : BivPoly) (h : bivIsNonnegNat bp = true)
+    (u v : Nat) : 0 ≤ BivPoly.eval bp u v := by
+  cases bp with
+  | nil => simp [BivPoly.eval]
+  | cons p0 rest =>
+    simp only [bivIsNonnegNat, Bool.and_eq_true] at h
+    have hp0 := eval_nonneg_of_polyIsNonnegNat p0 h.1 u
+    cases rest with
+    | nil => simp only [BivPoly.eval]; omega
+    | cons p1 rest2 =>
+      cases rest2 with
+      | nil =>
+        have hp1 := eval_nonneg_of_polyIsNonnegNat p1 h.2 u
+        simp only [BivPoly.eval]
+        have hmul : 0 ≤ (v : Int) * (Poly.eval p1 u + (v : Int) * 0) :=
+          Int.mul_nonneg (Int.natCast_nonneg v) (by omega)
+        exact Int.add_nonneg hp0 hmul
+      | cons p2 tail =>
+        simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+        simp only [BivPoly.eval]
+        rcases h.2 with ⟨⟨hp1, hp2⟩, htail⟩ | ⟨⟨hp12, hp2⟩, htail⟩
+        · have h1 := eval_nonneg_of_polyIsNonnegNat p1 hp1 u
+          have h2 := eval_nonneg_of_polyIsNonnegNat p2 hp2 u
+          have ht := biv_eval_nonneg_of_all tail htail u v
+          have hm1 : 0 ≤ (v : Int) * BivPoly.eval tail u v := Int.mul_nonneg (Int.natCast_nonneg v) ht
+          have hm2 : 0 ≤ (v : Int) * (Poly.eval p2 u + (v : Int) * BivPoly.eval tail u v) :=
+            Int.mul_nonneg (Int.natCast_nonneg v) (by omega)
+          have hm3 : 0 ≤ (v : Int) * (Poly.eval p1 u + (v : Int) * (Poly.eval p2 u + (v : Int) * BivPoly.eval tail u v)) :=
+            Int.mul_nonneg (Int.natCast_nonneg v) (by omega)
+          exact Int.add_nonneg hp0 hm3
+        · have h12 := eval_nonneg_of_polyIsNonnegNat (Poly.add p1 p2) hp12 u
+          rw [Poly.eval_add] at h12
+          have h2 := eval_nonneg_of_polyIsNonnegNat p2 hp2 u
+          have ht := biv_eval_nonneg_of_all tail htail u v
+          have hm1 : 0 ≤ (v : Int) * BivPoly.eval tail u v := Int.mul_nonneg (Int.natCast_nonneg v) ht
+          cases v with
+          | zero => simp; omega
+          | succ v' =>
+            have hge1 : (1 : Int) ≤ ((v' + 1 : Nat) : Int) := by omega
+            have hmul : 1 * Poly.eval p2 u ≤ ((v' + 1 : Nat) : Int) * Poly.eval p2 u :=
+              Int.mul_le_mul_of_nonneg_right hge1 h2
+            have hm2 : 0 ≤ ((v' + 1 : Nat) : Int) * (((v' + 1 : Nat) : Int) * BivPoly.eval tail u (v' + 1)) :=
+              Int.mul_nonneg (Int.natCast_nonneg _) hm1
+            have hinner : 0 ≤ Poly.eval p1 u + ((v' + 1 : Nat) : Int) * (Poly.eval p2 u + ((v' + 1 : Nat) : Int) * BivPoly.eval tail u (v' + 1)) := by
+              rw [Int.mul_add]; omega
+            have hout : 0 ≤ ((v' + 1 : Nat) : Int) * (Poly.eval p1 u + ((v' + 1 : Nat) : Int) * (Poly.eval p2 u + ((v' + 1 : Nat) : Int) * BivPoly.eval tail u (v' + 1))) :=
+              Int.mul_nonneg (Int.natCast_nonneg _) hinner
+            exact Int.add_nonneg hp0 hout
+
+private def trivEval : List BivPoly → Int → Int → Int → Int
+  | [], _, _, _ => 0
+  | b :: bs, u, v, z => BivPoly.eval b u v + z * trivEval bs u v z
+
+private def trivAdd : List BivPoly → List BivPoly → List BivPoly
+  | [], q => q
+  | p, [] => p
+  | x :: xs, y :: ys => BivPoly.add x y :: trivAdd xs ys
+
+private def trivNeg : List BivPoly → List BivPoly
+  | [] => []
+  | x :: xs => BivPoly.neg x :: trivNeg xs
+
+private def trivSub (p q : List BivPoly) : List BivPoly :=
+  trivAdd p (trivNeg q)
+
+private def trivScale (c : BivPoly) : List BivPoly → List BivPoly
+  | [] => []
+  | x :: xs => BivPoly.mul c x :: trivScale c xs
+
+private def trivMul : List BivPoly → List BivPoly → List BivPoly
+  | [], _ => []
+  | x :: xs, q => trivAdd (trivScale x q) ([] :: trivMul xs q)
+
+private def term2ToTrivClean : Term 2 → List BivPoly
+  | .zero => []
+  | .var ⟨0, _⟩ => [[], [[1]]]
+  | .var ⟨1, _⟩ => [[[], [1]]]
+  | .var ⟨2, _⟩ => [[[0, 1]]]
+  | .succ t => trivAdd [[[1]]] (term2ToTrivClean t)
+  | .add a b => trivAdd (term2ToTrivClean a) (term2ToTrivClean b)
+  | .mul a b => trivMul (term2ToTrivClean a) (term2ToTrivClean b)
+
+private theorem trivEval_add (p q : List BivPoly) (u v z : Int) :
+    trivEval (trivAdd p q) u v z = trivEval p u v z + trivEval q u v z := by
+  induction p generalizing q with
+  | nil => simp [trivAdd, trivEval]
+  | cons a ps ih =>
+    cases q with
+    | nil => simp [trivAdd, trivEval]
+    | cons b qs =>
+      simp only [trivAdd, trivEval, BivPoly.eval_add, ih qs]
+      rw [Int.mul_add]; omega
+
+private theorem trivEval_neg (p : List BivPoly) (u v z : Int) :
+    trivEval (trivNeg p) u v z = -trivEval p u v z := by
+  induction p with
+  | nil => simp [trivNeg, trivEval]
+  | cons a ps ih =>
+    simp only [trivNeg, trivEval, BivPoly.eval_neg, ih]
+    rw [Int.mul_neg]; omega
+
+private theorem trivEval_sub (p q : List BivPoly) (u v z : Int) :
+    trivEval (trivSub p q) u v z = trivEval p u v z - trivEval q u v z := by
+  simp only [trivSub, trivEval_add, trivEval_neg]; omega
+
+private theorem trivEval_scale (c : BivPoly) (p : List BivPoly) (u v z : Int) :
+    trivEval (trivScale c p) u v z = BivPoly.eval c u v * trivEval p u v z := by
+  induction p with
+  | nil => simp [trivScale, trivEval]
+  | cons a ps ih =>
+    simp only [trivScale, trivEval, BivPoly.eval_mul, ih]
+    rw [Int.mul_add, Int.mul_left_comm]
+
+private theorem trivEval_mul (p q : List BivPoly) (u v z : Int) :
+    trivEval (trivMul p q) u v z = trivEval p u v z * trivEval q u v z := by
+  induction p with
+  | nil => simp [trivMul, trivEval]
+  | cons a ps ih =>
+    simp only [trivMul, trivEval_add, trivEval_scale, trivEval, ih]
+    simp only [BivPoly.eval, Int.zero_add]
+    rw [Int.add_mul, Int.mul_assoc]
+
+private theorem trivEval_term2 (t : Term 2) (u v z : Nat) :
+    trivEval (term2ToTrivClean t) u v z = (t.eval (extendEnv z (extendEnv v (fun _ => u))) : Int) := by
+  induction t with
+  | zero => simp [term2ToTrivClean, trivEval, Term.eval]
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => simp [term2ToTrivClean, trivEval, BivPoly.eval, Poly.eval, Term.eval, extendEnv]
+    | ⟨1, _⟩ => simp [term2ToTrivClean, trivEval, BivPoly.eval, Poly.eval, Term.eval, extendEnv]
+    | ⟨2, _⟩ => simp [term2ToTrivClean, trivEval, BivPoly.eval, Poly.eval, Term.eval, extendEnv]
+  | succ t ih =>
+    simp only [term2ToTrivClean, trivEval_add, ih, Term.eval]
+    simp only [trivEval, BivPoly.eval, Poly.eval]
+    omega
+  | add a b iha ihb =>
+    simp only [term2ToTrivClean, trivEval_add, iha, ihb, Term.eval, Int.natCast_add]
+  | mul a b iha ihb =>
+    simp only [term2ToTrivClean, trivEval_mul, iha, ihb, Term.eval, Int.natCast_mul]
+
+private def bivIsConst (bp : BivPoly) (c : Int) : Bool :=
+  match bp with
+  | [] => c == 0
+  | p0 :: rest => polyIsConst p0 c && bivIsZero rest
+
+private theorem eval_eq_const_of_bivIsConst (bp : BivPoly) (c : Int)
+    (h : bivIsConst bp c = true) (u v : Int) : BivPoly.eval bp u v = c := by
+  cases bp with
+  | nil => simp only [bivIsConst, beq_iff_eq] at h; simp [BivPoly.eval, h]
+  | cons p0 rest =>
+    simp only [bivIsConst, Bool.and_eq_true] at h
+    simp [BivPoly.eval, eval_eq_const_of_polyIsConst p0 c h.1 u,
+      eval_eq_zero_of_bivIsZero rest h.2 u v]
+
+private def trivIsZero (ts : List BivPoly) : Bool :=
+  ts.all bivIsZero
+
+private theorem eval_eq_zero_of_trivIsZero (ts : List BivPoly) (h : trivIsZero ts = true)
+    (u v z : Int) : trivEval ts u v z = 0 := by
+  induction ts with
+  | nil => rfl
+  | cons b rest ih =>
+    simp only [trivIsZero, List.all_cons, Bool.and_eq_true] at h
+    simp [trivEval, eval_eq_zero_of_bivIsZero b h.1 u v, ih h.2]
+
+/-- True if `∀ u v : Nat, ∃ z : Nat, a(u, v, z) = b(u, v, z)` via linear-in-`z` elimination
+    (`b0(u, v) + (±1) * z = 0` with `∓b0(u, v) ≥ 0` on `Nat²`). -/
+private def trivLinearInZAlwaysSat (a b : Term 2) : Bool :=
+  match trivSub (term2ToTrivClean a) (term2ToTrivClean b) with
+  | [] => true
+  | [b0] => bivIsZero b0
+  | b0 :: b1 :: rest =>
+    trivIsZero rest &&
+    ((bivIsConst b1 1 && bivIsNonnegNat (BivPoly.neg b0)) ||
+     (bivIsConst b1 (-1) && bivIsNonnegNat b0))
+
+private theorem trivLinearInZAlwaysSat_sound (a b : Term 2) (h : trivLinearInZAlwaysSat a b = true)
+    (u v : Nat) :
+    ∃ z : Nat,
+      a.eval (extendEnv z (extendEnv v (fun _ => u))) =
+      b.eval (extendEnv z (extendEnv v (fun _ => u))) := by
+  unfold trivLinearInZAlwaysSat at h
+  have hsub : ∀ z : Nat,
+      trivEval (trivSub (term2ToTrivClean a) (term2ToTrivClean b)) u v z =
+      (a.eval (extendEnv z (extendEnv v (fun _ => u))) : Int) -
+      (b.eval (extendEnv z (extendEnv v (fun _ => u))) : Int) := by
+    intro z
+    rw [trivEval_sub, trivEval_term2, trivEval_term2]
+  cases hd : trivSub (term2ToTrivClean a) (term2ToTrivClean b) with
+  | nil =>
+    refine ⟨0, ?_⟩
+    have hthis := hsub 0; rw [hd] at hthis; simp only [trivEval] at hthis; omega
+  | cons b0 tail =>
+    rw [hd] at h
+    cases tail with
+    | nil =>
+      refine ⟨0, ?_⟩
+      have hthis := hsub 0; rw [hd] at hthis
+      simp only [trivEval, eval_eq_zero_of_bivIsZero b0 h u v] at hthis
+      omega
+    | cons b1 rest =>
+      simp only [Bool.and_eq_true, Bool.or_eq_true] at h
+      obtain ⟨hrest, hcases⟩ := h
+      rcases hcases with ⟨hb1, hnn⟩ | ⟨hb1, hnn⟩
+      · have hval : 0 ≤ BivPoly.eval (BivPoly.neg b0) u v :=
+          eval_nonneg_of_bivIsNonnegNat _ hnn u v
+        rw [BivPoly.eval_neg] at hval
+        refine ⟨(-BivPoly.eval b0 u v).toNat, ?_⟩
+        have hthis := hsub (-BivPoly.eval b0 u v).toNat
+        rw [hd] at hthis
+        simp only [trivEval, eval_eq_const_of_bivIsConst b1 1 hb1 u v,
+          eval_eq_zero_of_trivIsZero rest hrest] at hthis
+        have hto : ((-BivPoly.eval b0 u v).toNat : Int) = -BivPoly.eval b0 u v :=
+          Int.toNat_of_nonneg hval
+        rw [hto] at hthis
+        omega
+      · have hval : 0 ≤ BivPoly.eval b0 u v := eval_nonneg_of_bivIsNonnegNat _ hnn u v
+        refine ⟨(BivPoly.eval b0 u v).toNat, ?_⟩
+        have hthis := hsub (BivPoly.eval b0 u v).toNat
+        rw [hd] at hthis
+        simp only [trivEval, eval_eq_const_of_bivIsConst b1 (-1) hb1 u v,
+          eval_eq_zero_of_trivIsZero rest hrest] at hthis
+        have hto : ((BivPoly.eval b0 u v).toNat : Int) = BivPoly.eval b0 u v :=
+          Int.toNat_of_nonneg hval
+        rw [hto] at hthis
+        omega
+
+private def liftY2 : Term 1 → Term 2
+  | .zero => .zero
+  | .var ⟨0, _⟩ => .var ⟨1, by omega⟩
+  | .var ⟨1, _⟩ => .var ⟨2, by omega⟩
+  | .succ t => .succ (liftY2 t)
+  | .add a b => .add (liftY2 a) (liftY2 b)
+  | .mul a b => .mul (liftY2 a) (liftY2 b)
+
+/-- Substitute `var k` (`k ∈ {0, 1}`) of a `Term 3` with a `Term 1` (depending on `(x, y1)`),
+    lowering `Term 3` to `Term 2` (with remaining vars `var 0` = other inner var, `var 1 = y1`, `var 2 = x`). -/
+private def substInner3 (k : Nat) (r : Term 1) : Term 3 → Term 2
+  | .zero => .zero
+  | .var ⟨0, _⟩ => if k == 0 then liftY2 r else .var ⟨0, by omega⟩
+  | .var ⟨1, _⟩ => if k == 1 then liftY2 r else .var ⟨0, by omega⟩
+  | .var ⟨2, _⟩ => .var ⟨1, by omega⟩
+  | .var ⟨3, _⟩ => .var ⟨2, by omega⟩
+  | .succ t => .succ (substInner3 k r t)
+  | .add a b => .add (substInner3 k r a) (substInner3 k r b)
+  | .mul a b => .mul (substInner3 k r a) (substInner3 k r b)
+
+private theorem eval_liftY2 (r : Term 1) (x y1 z : Nat) :
+    (liftY2 r).eval (extendEnv z (extendEnv y1 (fun _ => x))) =
+    r.eval (extendEnv y1 (fun _ => x)) := by
+  induction r with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => rfl
+    | ⟨1, _⟩ => rfl
+  | succ t ih => simp [liftY2, Term.eval, ih]
+  | add a b iha ihb => simp [liftY2, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [liftY2, Term.eval, iha, ihb]
+
+private theorem eval_substInner3_0 (r : Term 1) (t : Term 3) (x y1 z : Nat) :
+    (substInner3 0 r t).eval (extendEnv z (extendEnv y1 (fun _ => x))) =
+    t.eval (extendEnv (r.eval (extendEnv y1 (fun _ => x))) (extendEnv z (extendEnv y1 (fun _ => x)))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => simp [substInner3, eval_liftY2, Term.eval, extendEnv]
+    | ⟨1, _⟩ => rfl
+    | ⟨2, _⟩ => rfl
+    | ⟨3, _⟩ => rfl
+  | succ t ih => simp [substInner3, Term.eval, ih]
+  | add a b iha ihb => simp [substInner3, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substInner3, Term.eval, iha, ihb]
+
+private theorem eval_substInner3_1 (r : Term 1) (t : Term 3) (x y1 z : Nat) :
+    (substInner3 1 r t).eval (extendEnv z (extendEnv y1 (fun _ => x))) =
+    t.eval (extendEnv z (extendEnv (r.eval (extendEnv y1 (fun _ => x))) (extendEnv y1 (fun _ => x)))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => rfl
+    | ⟨1, _⟩ => simp [substInner3, eval_liftY2, Term.eval, extendEnv]
+    | ⟨2, _⟩ => rfl
+    | ⟨3, _⟩ => rfl
+  | succ t ih => simp [substInner3, Term.eval, ih]
+  | add a b iha ihb => simp [substInner3, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substInner3, Term.eval, iha, ihb]
+
+private def choiceTerms1 : List (Term 1) :=
+  [ .zero
+  , .succ .zero
+  , .var 0
+  , .var 1
+  , .succ (.var 0)
+  , .succ (.var 1)
+  ]
+
+/-- Instantiate `x` (`var 3`) to constant `c` in `Term 3`, collapsing to `Term 2`
+    in `(y1, y2, y3)`. -/
+private def substX3Const (c : Nat) : Term 3 → Term 2
+  | .zero => .zero
+  | .var ⟨0, _⟩ => .var ⟨0, by omega⟩
+  | .var ⟨1, _⟩ => .var ⟨1, by omega⟩
+  | .var ⟨2, _⟩ => .var ⟨2, by omega⟩
+  | .var ⟨3, _⟩ => (Term.numeral c).liftX 2
+  | .succ t => .succ (substX3Const c t)
+  | .add a b => .add (substX3Const c a) (substX3Const c b)
+  | .mul a b => .mul (substX3Const c a) (substX3Const c b)
+
+private theorem eval_substX3Const (c : Nat) (t : Term 3) (y1 y2 y3 : Nat) :
+    (substX3Const c t).eval (extendEnv y3 (extendEnv y2 (fun _ => y1))) =
+    t.eval (extendEnv y3 (extendEnv y2 (extendEnv y1 (fun _ => c)))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => rfl
+    | ⟨1, _⟩ => rfl
+    | ⟨2, _⟩ => rfl
+    | ⟨3, _⟩ => simp [substX3Const, Term.eval_liftX, Term.eval_numeral, Term.eval, extendEnv]
+  | succ t ih => simp [substX3Const, Term.eval, ih]
+  | add a b iha ihb => simp [substX3Const, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substX3Const, Term.eval, iha, ihb]
+
+/-- Instantiate `(x, y1)` to constants `(cx, cy1)` in `Term 3`, collapsing to `Term 1`
+    in `(y2, y3)`. -/
+private def substXY1Const (cx cy1 : Nat) : Term 3 → Term 1
+  | .zero => .zero
+  | .var ⟨0, _⟩ => .var ⟨0, by omega⟩
+  | .var ⟨1, _⟩ => .var ⟨1, by omega⟩
+  | .var ⟨2, _⟩ => (Term.numeral cy1).liftX 1
+  | .var ⟨3, _⟩ => (Term.numeral cx).liftX 1
+  | .succ t => .succ (substXY1Const cx cy1 t)
+  | .add a b => .add (substXY1Const cx cy1 a) (substXY1Const cx cy1 b)
+  | .mul a b => .mul (substXY1Const cx cy1 a) (substXY1Const cx cy1 b)
+
+private theorem eval_substXY1Const (cx cy1 : Nat) (t : Term 3) (y2 y3 : Nat) :
+    (substXY1Const cx cy1 t).eval (extendEnv y3 (fun _ => y2)) =
+    t.eval (extendEnv y3 (extendEnv y2 (extendEnv cy1 (fun _ => cx)))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    match i with
+    | ⟨0, _⟩ => rfl
+    | ⟨1, _⟩ => rfl
+    | ⟨2, _⟩ => simp [substXY1Const, Term.eval_liftX, Term.eval_numeral, Term.eval, extendEnv]
+    | ⟨3, _⟩ => simp [substXY1Const, Term.eval_liftX, Term.eval_numeral, Term.eval, extendEnv]
+  | succ t ih => simp [substXY1Const, Term.eval, ih]
+  | add a b iha ihb => simp [substXY1Const, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substXY1Const, Term.eval, iha, ihb]
+
+/-- Unified higher-quantifier linear-elimination decider covering:
+    - `∃y1. ¬(∃y2. a = b)` → `.unsat` (via `trivLinearInZAlwaysSat`)
+    - `∃y1. ¬(∃y2. ∃y3. a = b)` → `.unsat` (fix `y2`/`y3` to `choiceTerms1`, solve linearly)
+    - `¬(∃y1. ∃y2. ¬(∃y3. a = b))` (`∀y1 ∀y2 ∃y3`) → `.witness c` for `c ∈ {0, 1, 2}`
+    - `∃y1. ¬(∃y2. ¬(∃y3. a = b))` (`∃y1 ∀y2 ∃y3`) → `.witness c` for `c ∈ {0, 1, 2}`
+    - `¬(∃y1. ¬(∃y2. ∃y3. a = b))` (`∀y1 ∃y2 ∃y3`) → `.witness c` for `c ∈ {0, 1, 2}` -/
+def verdictHigherLinearElim : Formula 0 → Verdict
+  | .ex (.not (.ex (.eq a b))) =>
+    if trivLinearInZAlwaysSat a b then .unsat else .unknown
+  | .ex (.not (.ex (.ex (.eq a b)))) =>
+    if choiceTerms1.any (fun r =>
+         trivLinearInZAlwaysSat (substInner3 0 r a) (substInner3 0 r b) ||
+         trivLinearInZAlwaysSat (substInner3 1 r a) (substInner3 1 r b)) then
+      .unsat
+    else .unknown
+  | .not (.ex (.ex (.not (.ex (.eq a b))))) =>
+    if trivLinearInZAlwaysSat (substX3Const 0 a) (substX3Const 0 b) then .witness 0
+    else if trivLinearInZAlwaysSat (substX3Const 1 a) (substX3Const 1 b) then .witness 1
+    else if trivLinearInZAlwaysSat (substX3Const 2 a) (substX3Const 2 b) then .witness 2
+    else .unknown
+  | .ex (.not (.ex (.not (.ex (.eq a b))))) =>
+    let checkX (cx : Nat) : Bool :=
+      (List.range 3).any fun cy1 =>
+        bivAlwaysSatExt (substXY1Const cx cy1 a) (substXY1Const cx cy1 b)
+    if checkX 0 then .witness 0
+    else if checkX 1 then .witness 1
+    else if checkX 2 then .witness 2
+    else .unknown
+  | .not (.ex (.not (.ex (.ex (.eq a b))))) =>
+    if ex2AlwaysSat (substX3Const 0 a) (substX3Const 0 b) then .witness 0
+    else if ex2AlwaysSat (substX3Const 1 a) (substX3Const 1 b) then .witness 1
+    else if ex2AlwaysSat (substX3Const 2 a) (substX3Const 2 b) then .witness 2
+    else .unknown
+  | _ => .unknown
+
+theorem verdictHigherLinearElim_sound (φ : Formula 0) :
+    (verdictHigherLinearElim φ).Holds φ := by
+  match φ with
+  | .ex (.not (.ex (.eq a b))) =>
+    simp only [verdictHigherLinearElim]
+    split
+    · rename_i h
+      intro x ⟨y1, hno⟩
+      exact hno (trivLinearInZAlwaysSat_sound a b h x y1)
+    · trivial
+  | .ex (.not (.ex (.ex (.eq a b)))) =>
+    simp only [verdictHigherLinearElim]
+    split
+    · rename_i h
+      simp only [List.any_eq_true, Bool.or_eq_true] at h
+      obtain ⟨r, _, hr | hr⟩ := h
+      · intro x ⟨y1, hno⟩
+        obtain ⟨z, hz⟩ := trivLinearInZAlwaysSat_sound _ _ hr x y1
+        rw [eval_substInner3_0, eval_substInner3_0] at hz
+        exact hno ⟨z, r.eval (extendEnv y1 (fun _ => x)), hz⟩
+      · intro x ⟨y1, hno⟩
+        obtain ⟨z, hz⟩ := trivLinearInZAlwaysSat_sound _ _ hr x y1
+        rw [eval_substInner3_1, eval_substInner3_1] at hz
+        exact hno ⟨r.eval (extendEnv y1 (fun _ => x)), z, hz⟩
+    · trivial
+  | .not (.ex (.ex (.not (.ex (.eq a b))))) =>
+    simp only [verdictHigherLinearElim]
+    split
+    · rename_i h0
+      intro ⟨y1, y2, hno⟩
+      obtain ⟨y3, hy3⟩ := trivLinearInZAlwaysSat_sound _ _ h0 y1 y2
+      rw [eval_substX3Const, eval_substX3Const] at hy3
+      exact hno ⟨y3, hy3⟩
+    · split
+      · rename_i _ h1
+        intro ⟨y1, y2, hno⟩
+        obtain ⟨y3, hy3⟩ := trivLinearInZAlwaysSat_sound _ _ h1 y1 y2
+        rw [eval_substX3Const, eval_substX3Const] at hy3
+        exact hno ⟨y3, hy3⟩
+      · split
+        · rename_i _ _ h2
+          intro ⟨y1, y2, hno⟩
+          obtain ⟨y3, hy3⟩ := trivLinearInZAlwaysSat_sound _ _ h2 y1 y2
+          rw [eval_substX3Const, eval_substX3Const] at hy3
+          exact hno ⟨y3, hy3⟩
+        · trivial
+  | .ex (.not (.ex (.not (.ex (.eq a b))))) =>
+    simp only [verdictHigherLinearElim]
+    split
+    · rename_i h0
+      simp only [List.any_eq_true] at h0
+      obtain ⟨cy1, _, hsat⟩ := h0
+      refine ⟨cy1, fun ⟨y2, hno⟩ => ?_⟩
+      obtain ⟨y3, hy3⟩ := bivAlwaysSatExt_sound _ _ hsat y2
+      rw [eval_substXY1Const, eval_substXY1Const] at hy3
+      exact hno ⟨y3, hy3⟩
+    · split
+      · rename_i _ h1
+        simp only [List.any_eq_true] at h1
+        obtain ⟨cy1, _, hsat⟩ := h1
+        refine ⟨cy1, fun ⟨y2, hno⟩ => ?_⟩
+        obtain ⟨y3, hy3⟩ := bivAlwaysSatExt_sound _ _ hsat y2
+        rw [eval_substXY1Const, eval_substXY1Const] at hy3
+        exact hno ⟨y3, hy3⟩
+      · split
+        · rename_i _ _ h2
+          simp only [List.any_eq_true] at h2
+          obtain ⟨cy1, _, hsat⟩ := h2
+          refine ⟨cy1, fun ⟨y2, hno⟩ => ?_⟩
+          obtain ⟨y3, hy3⟩ := bivAlwaysSatExt_sound _ _ hsat y2
+          rw [eval_substXY1Const, eval_substXY1Const] at hy3
+          exact hno ⟨y3, hy3⟩
+        · trivial
+  | .not (.ex (.not (.ex (.ex (.eq a b))))) =>
+    simp only [verdictHigherLinearElim]
+    split
+    · rename_i h0
+      intro ⟨y1, hno⟩
+      obtain ⟨y2, y3, hy⟩ := ex2AlwaysSat_sound _ _ h0 y1
+      rw [eval_substX3Const, eval_substX3Const] at hy
+      exact hno ⟨y2, y3, hy⟩
+    · split
+      · rename_i _ h1
+        intro ⟨y1, hno⟩
+        obtain ⟨y2, y3, hy⟩ := ex2AlwaysSat_sound _ _ h1 y1
+        rw [eval_substX3Const, eval_substX3Const] at hy
+        exact hno ⟨y2, y3, hy⟩
+      · split
+        · rename_i _ _ h2
+          intro ⟨y1, hno⟩
+          obtain ⟨y2, y3, hy⟩ := ex2AlwaysSat_sound _ _ h2 y1
+          rw [eval_substX3Const, eval_substX3Const] at hy
+          exact hno ⟨y2, y3, hy⟩
+        · trivial
+  | .eq _ _ | .and _ _
+  | .ex (.eq _ _) | .ex (.and _ _) | .ex (.ex _)
+  | .ex (.not (.eq _ _)) | .ex (.not (.not _)) | .ex (.not (.and _ _))
+  | .ex (.not (.ex (.and _ _)))
+  | .ex (.not (.ex (.not (.eq _ _)))) | .ex (.not (.ex (.not (.not _)))) | .ex (.not (.ex (.not (.and _ _))))
+  | .ex (.not (.ex (.not (.ex (.not _))))) | .ex (.not (.ex (.not (.ex (.and _ _))))) | .ex (.not (.ex (.not (.ex (.ex _)))))
+  | .ex (.not (.ex (.ex (.not _)))) | .ex (.not (.ex (.ex (.and _ _)))) | .ex (.not (.ex (.ex (.ex _))))
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.and _ _))
+  | .not (.ex (.ex (.eq _ _))) | .not (.ex (.ex (.and _ _))) | .not (.ex (.ex (.ex _)))
+  | .not (.ex (.ex (.not (.eq _ _)))) | .not (.ex (.ex (.not (.not _)))) | .not (.ex (.ex (.not (.and _ _))))
+  | .not (.ex (.ex (.not (.ex (.not _))))) | .not (.ex (.ex (.not (.ex (.and _ _))))) | .not (.ex (.ex (.not (.ex (.ex _)))))
+  | .not (.ex (.not (.eq _ _))) | .not (.ex (.not (.not _))) | .not (.ex (.not (.and _ _)))
+  | .not (.ex (.not (.ex (.eq _ _)))) | .not (.ex (.not (.ex (.not _)))) | .not (.ex (.not (.ex (.and _ _))))
+  | .not (.ex (.not (.ex (.ex (.not _))))) | .not (.ex (.not (.ex (.ex (.and _ _))))) | .not (.ex (.not (.ex (.ex (.ex _))))) =>
+    trivial
+
+def higherLinearElimDecider : Decider :=
+  ⟨verdictHigherLinearElim, verdictHigherLinearElim_sound⟩
+
 /-! ## V5 Standard Pipeline -/
 
-/-- V5 standard pipeline: extends V4 with the four size-13 deciders above. -/
+/-- V5 standard pipeline: extends V4 with the five size-13 deciders above. -/
 def standardDecidersV5 (exBound k : Nat) : List Decider :=
   standardDecidersV4 exBound k ++
   [ exLinY1WitnessDecider k
   , notExParamExtDecider
   , conjCancelSubstDecider
   , forallExOvershootAndModDecider
+  , higherLinearElimDecider
   ]
 
 end RayoFOA

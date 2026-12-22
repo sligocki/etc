@@ -1427,6 +1427,34 @@ fn simplify(f: &Formula, depth: u8) -> Formula {
                 }
             }
 
+            // Propagate `¬(0 = y)` (i.e. `y >= 1`) by substituting `y := S(y)` in remaining conjuncts:
+            // `∃y ∈ N. (y ≠ 0 ∧ ψ(y))` <=> `∃y' ∈ N. ψ(y' + 1)`.
+            if conjuncts.len() > 1 {
+                for (idx, c) in conjuncts.iter().enumerate() {
+                    let is_y_nonzero = matches!(
+                        c,
+                        Formula::Not(inner)
+                            if matches!(
+                                inner.as_ref(),
+                                Formula::Eq(Term::Zero, Term::Var(v))
+                                    | Formula::Eq(Term::Var(v), Term::Zero)
+                                    if *v == bound_var
+                            )
+                    );
+                    if is_y_nonzero {
+                        let repl = Term::succ(Term::Var(bound_var));
+                        let remaining: Vec<Formula> = conjuncts
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| i != idx)
+                            .map(|(_, f)| replace_var_in_formula(f, bound_var, &repl))
+                            .collect();
+                        let rebuilt = Formula::exists(rebuild_and(remaining));
+                        return simplify(&rebuilt, depth);
+                    }
+                }
+            }
+
             // Look for a conjunct mentioning ONLY `bound_var` whose exact root set is empty or singleton
             for (idx, c) in conjuncts.iter().enumerate() {
                 if c.is_quantifier_free() && c.var_mask() == bound_bit {
@@ -2550,6 +2578,21 @@ fn forced_eq_const(t: &Term, k: u8, limit: usize) -> Option<Vec<Assign>> {
     Some(out)
 }
 
+fn replace_var_in_formula(f: &Formula, target: u8, repl: &Term) -> Formula {
+    match f {
+        Formula::Eq(a, b) => Formula::eq(
+            replace_var_in_term(a, target, repl),
+            replace_var_in_term(b, target, repl),
+        ),
+        Formula::Not(i) => Formula::not(replace_var_in_formula(i, target, repl)),
+        Formula::Exists(i) => Formula::exists(replace_var_in_formula(i, target, repl)),
+        Formula::And(a, b) => Formula::and(
+            replace_var_in_formula(a, target, repl),
+            replace_var_in_formula(b, target, repl),
+        ),
+    }
+}
+
 fn replace_vars_in_formula(f: &Formula, assign: &Assign) -> Formula {
     fn term(t: &Term, assign: &Assign) -> Term {
         let mut out = t.clone();
@@ -3420,6 +3463,49 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
         }
     }
 
+    // 4. For `num_y == 2`: trivariate positivity + `{0, ≥ 1}` splitting (both pos & neg),
+    // and small-`x` grid + shifted bivariate positivity witness search for `¬(∃y1 ∃y2. lhs = rhs)`.
+    if num_y == 2 {
+        if trivar_never_zero(lhs, rhs) {
+            return Some(if negated {
+                Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
+            } else {
+                Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+            });
+        }
+        if negated {
+            let mut first_w: Option<u128> = None;
+            let mut all_below_false = true;
+            for x in 0..=8i128 {
+                let fixed = [(0u8, x)];
+                let is_unsat = SmallBivar::from_2var_term(lhs, 1, 2, &fixed)
+                    .and_then(|l| Some((l, SmallBivar::from_2var_term(rhs, 1, 2, &fixed)?)))
+                    .and_then(|(l, r)| l.sub(&r))
+                    .is_some_and(|d| biv_never_zero(&d, 4));
+                if is_unsat {
+                    if let Some(k1) = first_w {
+                        return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                            k1,
+                            x as u128,
+                            all_below_false,
+                        )));
+                    }
+                    first_w = Some(x as u128);
+                } else if first_w.is_none() {
+                    let has_sol = (0..=4i128).any(|y1| {
+                        (0..=4i128).any(|y2| {
+                            let env = [x, y1, y2, 0, 0];
+                            eval_term_i128(lhs, &env) == eval_term_i128(rhs, &env)
+                        })
+                    });
+                    if !has_sol {
+                        all_below_false = false;
+                    }
+                }
+            }
+        }
+    }
+
     None
 }
 
@@ -3465,14 +3551,18 @@ struct SmallBivar {
 
 impl SmallBivar {
     fn from_term(t: &Term, fixed_other: &[(u8, i128)]) -> Option<Self> {
+        Self::from_2var_term(t, 0, 1, fixed_other)
+    }
+
+    fn from_2var_term(t: &Term, var_u: u8, var_v: u8, fixed_other: &[(u8, i128)]) -> Option<Self> {
         match t {
             Term::Zero => Some(Self::default()),
-            Term::Var(0) => {
+            Term::Var(v) if *v == var_u => {
                 let mut p = Self::default();
                 p.c[1][0] = 1;
                 Some(p)
             }
-            Term::Var(1) => {
+            Term::Var(v) if *v == var_v => {
                 let mut p = Self::default();
                 p.c[0][1] = 1;
                 Some(p)
@@ -3484,13 +3574,13 @@ impl SmallBivar {
                 Some(p)
             }
             Term::Succ(inner) => {
-                let mut p = Self::from_term(inner, fixed_other)?;
+                let mut p = Self::from_2var_term(inner, var_u, var_v, fixed_other)?;
                 p.c[0][0] = p.c[0][0].checked_add(1)?;
                 Some(p)
             }
             Term::Add(a, b) => {
-                let pa = Self::from_term(a, fixed_other)?;
-                let pb = Self::from_term(b, fixed_other)?;
+                let pa = Self::from_2var_term(a, var_u, var_v, fixed_other)?;
+                let pb = Self::from_2var_term(b, var_u, var_v, fixed_other)?;
                 let mut out = Self::default();
                 for i in 0..5 {
                     for j in 0..5 {
@@ -3500,8 +3590,8 @@ impl SmallBivar {
                 Some(out)
             }
             Term::Mul(a, b) => {
-                let pa = Self::from_term(a, fixed_other)?;
-                let pb = Self::from_term(b, fixed_other)?;
+                let pa = Self::from_2var_term(a, var_u, var_v, fixed_other)?;
+                let pb = Self::from_2var_term(b, var_u, var_v, fixed_other)?;
                 let mut out = Self::default();
                 for i1 in 0..5 {
                     for j1 in 0..5 {
@@ -3548,17 +3638,21 @@ impl SmallBivar {
         Some(out)
     }
 
-    /// Soundly checks `self(x, y1) >= 0` for all `(x, y1) ∈ N^2`,
-    /// allowing `x^2 - x >= 0` and `y1^2 - y1 >= 0`.
+    /// Soundly checks `self(u, v) >= 0` for all `(u, v) ∈ N^2`,
+    /// absorbing `u^2 - u >= 0` and `v^2 - v >= 0` where valid.
     fn is_nonneg_on_nat(&self) -> bool {
         let mut c = self.c;
-        if c[1][0] < 0 && c[2][0] >= -c[1][0] {
-            c[2][0] += c[1][0];
-            c[1][0] = 0;
+        for i in 0..5 {
+            if c[i][1] < 0 && c[i][2] >= -c[i][1] {
+                c[i][2] += c[i][1];
+                c[i][1] = 0;
+            }
         }
-        if c[0][1] < 0 && c[0][2] >= -c[0][1] {
-            c[0][2] += c[0][1];
-            c[0][1] = 0;
+        for j in 0..5 {
+            if c[1][j] < 0 && c[2][j] >= -c[1][j] {
+                c[2][j] += c[1][j];
+                c[1][j] = 0;
+            }
         }
         for i in 0..5 {
             for j in 0..5 {
@@ -3569,6 +3663,375 @@ impl SmallBivar {
         }
         true
     }
+
+    /// Soundly checks `self(u, v) > 0` for all `(u, v) ∈ N^2`.
+    fn is_strictly_pos_on_nat(&self) -> bool {
+        self.c[0][0] > 0 && self.is_nonneg_on_nat()
+    }
+
+    /// Compute `self(u + du, v + dv)` via exact binomial expansion.
+    fn shift(&self, du: i128, dv: i128) -> Option<Self> {
+        const BINOM: [[i128; 5]; 5] = [
+            [1, 0, 0, 0, 0],
+            [1, 1, 0, 0, 0],
+            [1, 2, 1, 0, 0],
+            [1, 3, 3, 1, 0],
+            [1, 4, 6, 4, 1],
+        ];
+        let mut pu = [1i128; 5];
+        let mut pv = [1i128; 5];
+        for k in 1..5 {
+            pu[k] = pu[k - 1].checked_mul(du)?;
+            pv[k] = pv[k - 1].checked_mul(dv)?;
+        }
+        let mut out = Self::default();
+        for i in 0..5 {
+            for j in 0..5 {
+                let coeff = self.c[i][j];
+                if coeff == 0 {
+                    continue;
+                }
+                for a in 0..=i {
+                    let fu = coeff.checked_mul(BINOM[i][a])?.checked_mul(pu[i - a])?;
+                    for b in 0..=j {
+                        let term = fu.checked_mul(BINOM[j][b])?.checked_mul(pv[j - b])?;
+                        out.c[a][b] = out.c[a][b].checked_add(term)?;
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Evaluate `self(u0, v)` as a univariate `Poly` in `v`.
+    fn eval_at_u(&self, u0: i128) -> Option<Poly> {
+        let mut pu = [1i128; 5];
+        for k in 1..5 {
+            pu[k] = pu[k - 1].checked_mul(u0)?;
+        }
+        let mut coeffs = vec![0i128; 5];
+        for i in 0..5 {
+            for j in 0..5 {
+                if self.c[i][j] != 0 {
+                    let term = self.c[i][j].checked_mul(pu[i])?;
+                    coeffs[j] = coeffs[j].checked_add(term)?;
+                }
+            }
+        }
+        let mut p = Poly { coeffs };
+        p.trim();
+        Some(p)
+    }
+
+    /// Evaluate `self(u, v0)` as a univariate `Poly` in `u`.
+    fn eval_at_v(&self, v0: i128) -> Option<Poly> {
+        let mut pv = [1i128; 5];
+        for k in 1..5 {
+            pv[k] = pv[k - 1].checked_mul(v0)?;
+        }
+        let mut coeffs = vec![0i128; 5];
+        for i in 0..5 {
+            for j in 0..5 {
+                if self.c[i][j] != 0 {
+                    let term = self.c[i][j].checked_mul(pv[j])?;
+                    coeffs[i] = coeffs[i].checked_add(term)?;
+                }
+            }
+        }
+        let mut p = Poly { coeffs };
+        p.trim();
+        Some(p)
+    }
+}
+
+/// Proves `∀ u, v ∈ N, d(u, v) ≠ 0` by checking direct positivity or splitting
+/// `u < bound` / `u >= bound` and `v < bound` / `v >= bound` (grid + shifted positivity).
+fn biv_never_zero(d: &SmallBivar, bound: i128) -> bool {
+    if d.is_strictly_pos_on_nat() || d.neg().is_some_and(|n| n.is_strictly_pos_on_nat()) {
+        return true;
+    }
+    for b in 1..=bound {
+        let Some(shifted) = d.shift(b, b) else {
+            continue;
+        };
+        if !(shifted.is_strictly_pos_on_nat()
+            || shifted.neg().is_some_and(|n| n.is_strictly_pos_on_nat()))
+        {
+            continue;
+        }
+        let mut ok = true;
+        for u0 in 0..b {
+            let no_root = d
+                .eval_at_u(u0)
+                .and_then(|p| p.roots_in_nat())
+                .is_some_and(|s| s.is_empty());
+            if !no_root {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        for v0 in 0..b {
+            let no_root = d
+                .eval_at_v(v0)
+                .and_then(|p| p.roots_in_nat())
+                .is_some_and(|s| s.is_empty());
+            if !no_root {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// Small trivariate polynomial in `(x, y1, y2)` of degree <= 3 in each variable.
+#[derive(Clone, Default)]
+struct SmallTrivar {
+    c: [[[i128; 4]; 4]; 4],
+}
+
+impl SmallTrivar {
+    fn from_term(t: &Term) -> Option<Self> {
+        match t {
+            Term::Zero => Some(Self::default()),
+            Term::Var(0) => {
+                let mut p = Self::default();
+                p.c[1][0][0] = 1;
+                Some(p)
+            }
+            Term::Var(1) => {
+                let mut p = Self::default();
+                p.c[0][1][0] = 1;
+                Some(p)
+            }
+            Term::Var(2) => {
+                let mut p = Self::default();
+                p.c[0][0][1] = 1;
+                Some(p)
+            }
+            Term::Var(_) => None,
+            Term::Succ(inner) => {
+                let mut p = Self::from_term(inner)?;
+                p.c[0][0][0] = p.c[0][0][0].checked_add(1)?;
+                Some(p)
+            }
+            Term::Add(a, b) => {
+                let pa = Self::from_term(a)?;
+                let pb = Self::from_term(b)?;
+                let mut out = Self::default();
+                for i in 0..4 {
+                    for j in 0..4 {
+                        for k in 0..4 {
+                            out.c[i][j][k] = pa.c[i][j][k].checked_add(pb.c[i][j][k])?;
+                        }
+                    }
+                }
+                Some(out)
+            }
+            Term::Mul(a, b) => {
+                let pa = Self::from_term(a)?;
+                let pb = Self::from_term(b)?;
+                let mut max_i_a = 0;
+                let mut max_j_a = 0;
+                let mut max_k_a = 0;
+                let mut max_i_b = 0;
+                let mut max_j_b = 0;
+                let mut max_k_b = 0;
+                for i in 0..4 {
+                    for j in 0..4 {
+                        for k in 0..4 {
+                            if pa.c[i][j][k] != 0 {
+                                max_i_a = max_i_a.max(i);
+                                max_j_a = max_j_a.max(j);
+                                max_k_a = max_k_a.max(k);
+                            }
+                            if pb.c[i][j][k] != 0 {
+                                max_i_b = max_i_b.max(i);
+                                max_j_b = max_j_b.max(j);
+                                max_k_b = max_k_b.max(k);
+                            }
+                        }
+                    }
+                }
+                if max_i_a + max_i_b >= 4 || max_j_a + max_j_b >= 4 || max_k_a + max_k_b >= 4 {
+                    return None;
+                }
+                let mut out = Self::default();
+                for i1 in 0..=max_i_a {
+                    for j1 in 0..=max_j_a {
+                        for k1 in 0..=max_k_a {
+                            let ca = pa.c[i1][j1][k1];
+                            if ca == 0 {
+                                continue;
+                            }
+                            for i2 in 0..=max_i_b {
+                                for j2 in 0..=max_j_b {
+                                    for k2 in 0..=max_k_b {
+                                        let cb = pb.c[i2][j2][k2];
+                                        if cb == 0 {
+                                            continue;
+                                        }
+                                        let prod = ca.checked_mul(cb)?;
+                                        out.c[i1 + i2][j1 + j2][k1 + k2] =
+                                            out.c[i1 + i2][j1 + j2][k1 + k2].checked_add(prod)?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(out)
+            }
+        }
+    }
+
+    fn sub(&self, other: &Self) -> Option<Self> {
+        let mut out = Self::default();
+        for i in 0..4 {
+            for j in 0..4 {
+                for k in 0..4 {
+                    out.c[i][j][k] = self.c[i][j][k].checked_sub(other.c[i][j][k])?;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn neg(&self) -> Option<Self> {
+        let mut out = Self::default();
+        for i in 0..4 {
+            for j in 0..4 {
+                for k in 0..4 {
+                    out.c[i][j][k] = self.c[i][j][k].checked_neg()?;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn is_strictly_pos_on_nat(&self) -> bool {
+        if self.c[0][0][0] <= 0 {
+            return false;
+        }
+        let mut c = self.c;
+        for i in 0..4 {
+            for j in 0..4 {
+                if c[i][j][1] < 0 && c[i][j][2] >= -c[i][j][1] {
+                    c[i][j][2] += c[i][j][1];
+                    c[i][j][1] = 0;
+                }
+            }
+        }
+        for i in 0..4 {
+            for k in 0..4 {
+                if c[i][1][k] < 0 && c[i][2][k] >= -c[i][1][k] {
+                    c[i][2][k] += c[i][1][k];
+                    c[i][1][k] = 0;
+                }
+            }
+        }
+        for j in 0..4 {
+            for k in 0..4 {
+                if c[1][j][k] < 0 && c[2][j][k] >= -c[1][j][k] {
+                    c[2][j][k] += c[1][j][k];
+                    c[1][j][k] = 0;
+                }
+            }
+        }
+        for i in 0..4 {
+            for j in 0..4 {
+                for k in 0..4 {
+                    if c[i][j][k] < 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn shift(&self, dx: i128, dy1: i128, dy2: i128) -> Option<Self> {
+        const B: [[i128; 4]; 4] = [[1, 0, 0, 0], [1, 1, 0, 0], [1, 2, 1, 0], [1, 3, 3, 1]];
+        let mut px = [1i128; 4];
+        let mut py1 = [1i128; 4];
+        let mut py2 = [1i128; 4];
+        for n in 1..4 {
+            px[n] = px[n - 1].checked_mul(dx)?;
+            py1[n] = py1[n - 1].checked_mul(dy1)?;
+            py2[n] = py2[n - 1].checked_mul(dy2)?;
+        }
+        let mut out = Self::default();
+        for i in 0..4 {
+            for j in 0..4 {
+                for k in 0..4 {
+                    let coeff = self.c[i][j][k];
+                    if coeff == 0 {
+                        continue;
+                    }
+                    for a in 0..=i {
+                        let fx = coeff.checked_mul(B[i][a])?.checked_mul(px[i - a])?;
+                        for b in 0..=j {
+                            let fxy = fx.checked_mul(B[j][b])?.checked_mul(py1[j - b])?;
+                            for c in 0..=k {
+                                let term = fxy.checked_mul(B[k][c])?.checked_mul(py2[k - c])?;
+                                out.c[a][b][c] = out.c[a][b][c].checked_add(term)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Proves `∀ x, y1, y2 ∈ N, lhs(x, y1, y2) ≠ rhs(x, y1, y2)` via trivariate
+/// positivity + `(y1, y2) ∈ {0, ≥ 1}` and `x ∈ {0, ≥ 1}` case splitting.
+fn trivar_never_zero(lhs: &Term, rhs: &Term) -> bool {
+    let (Some(pl), Some(pr)) = (SmallTrivar::from_term(lhs), SmallTrivar::from_term(rhs)) else {
+        return false;
+    };
+    let Some(d) = pl.sub(&pr) else {
+        return false;
+    };
+    let is_strict = |p: &SmallTrivar| {
+        p.is_strictly_pos_on_nat() || p.neg().is_some_and(|n| n.is_strictly_pos_on_nat())
+    };
+    if is_strict(&d) {
+        return true;
+    }
+
+    let biv_zero_ok = |u: u8, v: u8, zvar: u8| -> bool {
+        let fixed = [(zvar, 0i128)];
+        SmallBivar::from_2var_term(lhs, u, v, &fixed)
+            .and_then(|l| Some((l, SmallBivar::from_2var_term(rhs, u, v, &fixed)?)))
+            .and_then(|(l, r)| l.sub(&r))
+            .is_some_and(|bd| biv_never_zero(&bd, 3))
+    };
+
+    if let Some(d011) = d.shift(0, 1, 1) {
+        if is_strict(&d011) && biv_zero_ok(0, 2, 1) && biv_zero_ok(0, 1, 2) {
+            return true;
+        }
+    }
+
+    if let Some(d111) = d.shift(1, 1, 1) {
+        if is_strict(&d111)
+            && biv_zero_ok(1, 2, 0)
+            && biv_zero_ok(0, 2, 1)
+            && biv_zero_ok(0, 1, 2)
+        {
+            return true;
+        }
+    }
+
+    false
 }
 
 /// Checks if `∃y2..yk. lhs = rhs` is provably TRUE for all `(x, y1) ∈ N^2`
@@ -3768,12 +4231,69 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                     Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
                 });
             }
+
+            // Rule 2b: `∀y1. ∃y2. lhs = rhs` (i.e. `outer_neg == true && max_var == 2`)
+            if outer_neg && max_var == 2 {
+                if let Some(dec) = decide_forall_y1_exists_y2(lhs, rhs) {
+                    return Some(dec);
+                }
+            }
+
+            // Rule 2c: `∃y1. ¬(∃y2. ∃y3. lhs = rhs)` small-x witness search via grid + shifted positivity
+            if !outer_neg && max_var == 3 {
+                let mut first_w: Option<u128> = None;
+                for x in 0..=4i128 {
+                    let has_y1 = (0..=4i128).any(|y1| {
+                        let fixed = [(0u8, x), (1u8, y1)];
+                        SmallBivar::from_2var_term(lhs, 2, 3, &fixed)
+                            .and_then(|l| Some((l, SmallBivar::from_2var_term(rhs, 2, 3, &fixed)?)))
+                            .and_then(|(l, r)| l.sub(&r))
+                            .is_some_and(|d| biv_never_zero(&d, 3))
+                    });
+                    if has_y1 {
+                        if let Some(k1) = first_w {
+                            return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                                k1,
+                                x as u128,
+                                false,
+                            )));
+                        }
+                        first_w = Some(x as u128);
+                    }
+                }
+            }
         }
     }
 
-    // Case B: `(¬)∃y1. ¬(∃y2. ¬(∃y3. P = Q))` (Rule 3: counterexample y2 = LHS + 1)
+    // Case B: `(¬)∃y1. ¬(∃y2. ¬(body))`
     if let Formula::Exists(after_y2) = after_not.as_ref() {
         if let Formula::Not(after_not2) = after_y2.as_ref() {
+            // Subcase B1: `∃y1. ∀y2. lhs = rhs` — check necessary conjunction `y2 ∈ {0, 1, 2}`
+            if !outer_neg {
+                if let Formula::Eq(lhs, rhs) = after_not2.as_ref() {
+                    let eq0 = Formula::eq(
+                        replace_var_in_term(lhs, 2, &Term::zero()),
+                        replace_var_in_term(rhs, 2, &Term::zero()),
+                    );
+                    let eq1 = Formula::eq(
+                        replace_var_in_term(lhs, 2, &Term::numeral(1)),
+                        replace_var_in_term(rhs, 2, &Term::numeral(1)),
+                    );
+                    let eq2 = Formula::eq(
+                        replace_var_in_term(lhs, 2, &Term::numeral(2)),
+                        replace_var_in_term(rhs, 2, &Term::numeral(2)),
+                    );
+                    let nec = simplify(
+                        &Formula::exists(Formula::and(eq0, Formula::and(eq1, eq2))),
+                        0,
+                    );
+                    if is_contradiction(&nec) {
+                        return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                    }
+                }
+            }
+
+            // Subcase B2: `(¬)∃y1. ¬(∃y2. ¬(∃y3. P = Q))` (Rule 3: counterexample y2 = LHS + 1)
             if let Formula::Exists(after_y3) = after_not2.as_ref() {
                 if let Formula::Eq(lhs, rhs) = after_y3.as_ref() {
                     let lhs_no_y23 = !term_has_var(lhs, 2) && !term_has_var(lhs, 3);
@@ -3789,6 +4309,199 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                     }
                 }
             }
+        }
+    }
+
+    None
+}
+
+/// Sound check that a univariate polynomial `p(y) >= 0` for all `y ∈ N`.
+fn poly_is_nonneg_on_nat(p: &Poly) -> bool {
+    let mut c = p.coeffs.clone();
+    if c.len() >= 3 && c[1] < 0 && c[2] >= -c[1] {
+        c[2] += c[1];
+        c[1] = 0;
+    }
+    c.iter().all(|&v| v >= 0)
+}
+
+/// Prove `∀y1 ∈ N. ∃y2 ∈ N. lhs(x0, y1, y2) = rhs(x0, y1, y2)` at a concrete `x0`.
+fn forall_y1_exists_y2_holds_at(lhs: &Term, rhs: &Term, x0: i128) -> bool {
+    let fixed = [(0u8, x0)];
+    let (Some(pl), Some(pr)) = (
+        SmallBivar::from_2var_term(lhs, 1, 2, &fixed),
+        SmallBivar::from_2var_term(rhs, 1, 2, &fixed),
+    ) else {
+        return false;
+    };
+    let Some(d) = pl.sub(&pr) else {
+        return false;
+    };
+
+    // 1. Check linear in y2: `d(y1, y2) = c0(y1) + c1(y1) * y2` with constant `c1 != 0`.
+    let linear_in_y2 = (0..5).all(|i| (2..5).all(|j| d.c[i][j] == 0));
+    let const_y2_coeff = (1..5).all(|i| d.c[i][1] == 0);
+    if linear_in_y2 && const_y2_coeff && d.c[0][1] != 0 {
+        let a = d.c[0][1];
+        let (den, sign) = if a > 0 { (a, -1i128) } else { (-a, 1i128) };
+        let mut num_coeffs = Vec::with_capacity(5);
+        for i in 0..5 {
+            let Some(v) = d.c[i][0].checked_mul(sign) else {
+                return false;
+            };
+            num_coeffs.push(v);
+        }
+        let mut num = Poly { coeffs: num_coeffs };
+        num.trim();
+        if poly_is_nonneg_on_nat(&num) {
+            if den == 1 {
+                return true;
+            }
+            if den <= 16 && (0..den).all(|r| num.eval(r as u128).is_some_and(|v| v % den == 0)) {
+                return true;
+            }
+        }
+    }
+
+    // 2. Parametric witness `y2 = a * y1 + b` for small `a, b ∈ 0..=3`.
+    let deg = term_degree(lhs).max(term_degree(rhs));
+    if deg <= 6 {
+        for a in 0..=3i128 {
+            for b in 0..=3i128 {
+                let mut ok = true;
+                for y1 in 0..=(deg as i128) {
+                    let env = [x0, y1, a * y1 + b, 0, 0];
+                    match (eval_term_i128(lhs, &env), eval_term_i128(rhs, &env)) {
+                        (Some(lv), Some(rv)) if lv == rv => {}
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// Prove `¬(∀y1 ∈ N. ∃y2 ∈ N. lhs(x0, y1, y2) = rhs(x0, y1, y2))` at concrete `x0`
+/// by finding a small `y1 ∈ 0..=8` where the univariate equation in `y2` has no root in `N`.
+fn forall_y1_exists_y2_fails_at(lhs: &Term, rhs: &Term, x0: i128) -> bool {
+    let fixed = [(0u8, x0)];
+    let (Some(pl), Some(pr)) = (
+        SmallBivar::from_2var_term(lhs, 1, 2, &fixed),
+        SmallBivar::from_2var_term(rhs, 1, 2, &fixed),
+    ) else {
+        return false;
+    };
+    let Some(d) = pl.sub(&pr) else {
+        return false;
+    };
+    (0..=8i128).any(|y1| {
+        d.eval_at_u(y1)
+            .and_then(|p| p.roots_in_nat())
+            .is_some_and(|s| s.is_empty())
+    })
+}
+
+/// Decider for `∀y1. ∃y2. lhs(x, y1, y2) = rhs(x, y1, y2)`:
+/// 1. Refutation via parametric `y1 := r(x)` + `y1 = 0, 1, 2, 3` candidate intersection.
+/// 2. Concrete small-`x` witness proving (`forall_y1_exists_y2_holds_at`).
+fn decide_forall_y1_exists_y2(lhs: &Term, rhs: &Term) -> Option<Decision> {
+    let samples = [
+        Term::zero(),
+        Term::numeral(1),
+        Term::numeral(2),
+        Term::numeral(3),
+        Term::var(0),
+        Term::succ(Term::var(0)),
+    ];
+    let mut candidate_set = SolutionSet::all();
+
+    for r in &samples {
+        let sl = lhs.substitute_and_eliminate(1, r);
+        let sr = rhs.substitute_and_eliminate(1, r);
+        let eq_s = simplify(&Formula::exists(Formula::eq(sl.clone(), sr.clone())), 0);
+        if is_contradiction(&eq_s) {
+            return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+        }
+        if eq_s.is_quantifier_free() {
+            if let Some(s) = solve_qf(&eq_s, 0, &[]) {
+                candidate_set = candidate_set.intersect(s);
+                if candidate_set.is_empty() {
+                    return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                }
+            }
+        } else if let Formula::Exists(eb) = &eq_s {
+            if let Formula::Eq(el, er) = eb.as_ref() {
+                if let Some(s) = solve_exists_linear_in_y_set(el, er) {
+                    candidate_set = candidate_set.intersect(s);
+                    if candidate_set.is_empty() {
+                        return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                    }
+                } else if has_modular_obstruction_2var(el, er) {
+                    return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                } else if let Some(d) = SmallBivar::from_2var_term(el, 0, 1, &[])
+                    .and_then(|l| Some((l, SmallBivar::from_2var_term(er, 0, 1, &[])?)))
+                    .and_then(|(l, r)| l.sub(&r))
+                {
+                    if biv_never_zero(&d, 3) {
+                        return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                    }
+                }
+            }
+        }
+    }
+
+    if let SolutionSet::Finite(cands) = candidate_set {
+        let mut trues = Vec::new();
+        let mut has_unknown = false;
+        for k in cands {
+            let Ok(ki) = i128::try_from(k) else {
+                has_unknown = true;
+                continue;
+            };
+            if forall_y1_exists_y2_holds_at(lhs, rhs, ki) {
+                trues.push(k);
+                if trues.len() >= 2 {
+                    return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                        trues[0],
+                        trues[1],
+                        !has_unknown,
+                    )));
+                }
+            } else if !forall_y1_exists_y2_fails_at(lhs, rhs, ki) {
+                has_unknown = true;
+            }
+        }
+        if !has_unknown {
+            return Some(match trues.len() {
+                0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                1 => Decision::Unique(BigUint::from(trues[0])),
+                _ => unreachable!(),
+            });
+        }
+    }
+
+    let mut first_w: Option<u128> = None;
+    let mut all_below_false = true;
+    for x in 0..=16i128 {
+        if forall_y1_exists_y2_holds_at(lhs, rhs, x) {
+            if let Some(k1) = first_w {
+                return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                    k1,
+                    x as u128,
+                    all_below_false,
+                )));
+            }
+            first_w = Some(x as u128);
+        } else if first_w.is_none() && !forall_y1_exists_y2_fails_at(lhs, rhs, x) {
+            all_below_false = false;
         }
     }
 
@@ -4399,5 +5112,56 @@ mod forced_tests {
         // Negative control: ∃y1. y1 = S(y1 * x) is satisfiable at x = 0, y1 = 1!
         let f_sat = ex(1, Formula::eq(y(1), s(Term::mul(y(1), x()))));
         assert_ne!(decide(&f_sat, &cfg), unsat);
+    }
+
+    #[test]
+    fn ported_lean_deciders() {
+        let cfg = DeciderConfig::default();
+
+        // ∀y1 ∃y2. x * y2 = y1 + y2 + y2 -> (x - 2) * y2 = y1 -> Unique(3)
+        let f_uniq3 = Formula::not(Formula::exists(Formula::not(Formula::exists(
+            Formula::eq(
+                Term::mul(x(), y(2)),
+                Term::add(y(1), Term::add(y(2), y(2))),
+            ),
+        ))));
+        assert_eq!(decide(&f_uniq3, &cfg), Decision::Unique(BigUint::from(3u32)));
+
+        // ∀y1 ∃y2. x * Sy1 = SSSSSy2 -> sat = {5, 6, ...} -> MultipleSolutions(5, 6, true)
+        let f_ge5 = Formula::not(Formula::exists(Formula::not(Formula::exists(
+            Formula::eq(
+                Term::mul(x(), s(y(1))),
+                s(s(s(s(s(y(2)))))),
+            ),
+        ))));
+        assert_eq!(
+            decide(&f_ge5, &cfg),
+            Decision::NotUnique(NotUniqueReason::MultipleSolutions(5, 6, true))
+        );
+
+        // ∀y1 ∃y2. y2 + y2 = y1 * Sx -> holds for all odd x -> MultipleSolutions(1, 3, true)
+        let f_odd = Formula::not(Formula::exists(Formula::not(Formula::exists(
+            Formula::eq(
+                Term::add(y(2), y(2)),
+                Term::mul(y(1), s(x())),
+            ),
+        ))));
+        assert_eq!(
+            decide(&f_odd, &cfg),
+            Decision::NotUnique(NotUniqueReason::MultipleSolutions(1, 3, true))
+        );
+
+        // ∃y1. (¬(0 = y1) ∧ x = y1 * Sx) -> y1 := Sy1 => x = Sy1 * Sx (rhs > x) -> Unsat
+        let f_nz = ex(
+            1,
+            Formula::and(
+                Formula::not(Formula::eq(Term::zero(), y(1))),
+                Formula::eq(x(), Term::mul(y(1), s(x()))),
+            ),
+        );
+        assert_eq!(
+            decide(&f_nz, &cfg),
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+        );
     }
 }

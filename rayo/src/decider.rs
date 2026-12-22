@@ -924,6 +924,142 @@ fn rebuild_prod(mut factors: Vec<Term>) -> Term {
     acc
 }
 
+/// Provable lower bound on `t` for all natural assignments `v ∈ N`.
+fn term_min_val(t: &Term) -> u64 {
+    match t {
+        Term::Zero | Term::Var(_) => 0,
+        Term::Succ(inner) => term_min_val(inner).saturating_add(1),
+        Term::Add(a, b) => term_min_val(a).saturating_add(term_min_val(b)),
+        Term::Mul(a, b) => term_min_val(a).saturating_mul(term_min_val(b)),
+    }
+}
+
+/// Returns true if `big >= small` is provably true for all natural assignments,
+/// bounded by `budget` recursive steps to avoid exponential blowup on deeply
+/// nested substituted terms.
+fn term_ge_bounded(big: &Term, small: &Term, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    if big == small || *small == Term::Zero {
+        return true;
+    }
+    if let Some(c) = small.eval_const() {
+        if (term_min_val(big) as u128) >= c {
+            return true;
+        }
+    }
+    if let (Term::Succ(b), Term::Succ(s)) = (big, small) {
+        if term_ge_bounded(b, s, budget) {
+            return true;
+        }
+    }
+    match big {
+        Term::Zero | Term::Var(_) => false,
+        Term::Succ(b) => term_ge_bounded(b, small, budget),
+        Term::Add(b1, b2) => {
+            if term_ge_bounded(b1, small, budget) || term_ge_bounded(b2, small, budget) {
+                return true;
+            }
+            if let Term::Add(s1, s2) = small {
+                return (term_ge_bounded(b1, s1, budget) && term_ge_bounded(b2, s2, budget))
+                    || (term_ge_bounded(b1, s2, budget) && term_ge_bounded(b2, s1, budget));
+            }
+            false
+        }
+        Term::Mul(b1, b2) => {
+            if (term_is_pos(b2) && term_ge_bounded(b1, small, budget))
+                || (term_is_pos(b1) && term_ge_bounded(b2, small, budget))
+                // For all s ∈ N, b1 >= s ∧ b2 >= s => b1 * b2 >= s^2 >= s.
+                || (term_ge_bounded(b1, small, budget) && term_ge_bounded(b2, small, budget))
+            {
+                return true;
+            }
+            if let Term::Mul(s1, s2) = small {
+                return (term_ge_bounded(b1, s1, budget) && term_ge_bounded(b2, s2, budget))
+                    || (term_ge_bounded(b1, s2, budget) && term_ge_bounded(b2, s1, budget));
+            }
+            false
+        }
+    }
+}
+
+/// Returns true if `big > small` is provably true for all natural assignments,
+/// bounded by `budget` recursive steps.
+fn term_gt_bounded(big: &Term, small: &Term, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    if big == small {
+        return false;
+    }
+    if *small == Term::Zero {
+        return term_is_pos(big);
+    }
+    if let Some(c) = small.eval_const() {
+        if (term_min_val(big) as u128) > c {
+            return true;
+        }
+    }
+    if let (Term::Succ(b), Term::Succ(s)) = (big, small) {
+        if term_gt_bounded(b, s, budget) {
+            return true;
+        }
+    }
+    match big {
+        Term::Zero | Term::Var(_) => false,
+        Term::Succ(b) => term_ge_bounded(b, small, budget),
+        Term::Add(b1, b2) => {
+            if term_gt_bounded(b1, small, budget)
+                || term_gt_bounded(b2, small, budget)
+                || (term_is_pos(b2) && term_ge_bounded(b1, small, budget))
+                || (term_is_pos(b1) && term_ge_bounded(b2, small, budget))
+            {
+                return true;
+            }
+            if let Term::Add(s1, s2) = small {
+                return (term_gt_bounded(b1, s1, budget) && term_ge_bounded(b2, s2, budget))
+                    || (term_ge_bounded(b1, s1, budget) && term_gt_bounded(b2, s2, budget))
+                    || (term_gt_bounded(b1, s2, budget) && term_ge_bounded(b2, s1, budget))
+                    || (term_ge_bounded(b1, s2, budget) && term_gt_bounded(b2, s1, budget));
+            }
+            false
+        }
+        Term::Mul(b1, b2) => {
+            if (term_is_pos(b2) && term_gt_bounded(b1, small, budget))
+                || (term_is_pos(b1) && term_gt_bounded(b2, small, budget))
+                || (term_min_val(b2) >= 2 && term_is_pos(b1) && term_ge_bounded(b1, small, budget))
+                || (term_min_val(b1) >= 2 && term_is_pos(b2) && term_ge_bounded(b2, small, budget))
+            {
+                return true;
+            }
+            if let Term::Mul(s1, s2) = small {
+                return (term_is_pos(b2)
+                    && term_gt_bounded(b1, s1, budget)
+                    && term_ge_bounded(b2, s2, budget))
+                    || (term_is_pos(b1)
+                        && term_ge_bounded(b1, s1, budget)
+                        && term_gt_bounded(b2, s2, budget))
+                    || (term_is_pos(b2)
+                        && term_gt_bounded(b1, s2, budget)
+                        && term_ge_bounded(b2, s1, budget))
+                    || (term_is_pos(b1)
+                        && term_ge_bounded(b1, s2, budget)
+                        && term_gt_bounded(b2, s1, budget));
+            }
+            false
+        }
+    }
+}
+
+/// Returns true if `big > small` is provably true for all natural assignments.
+fn term_gt(big: &Term, small: &Term) -> bool {
+    let mut budget = 128;
+    term_gt_bounded(big, small, &mut budget)
+}
+
 /// Cancel matching outer `Succ`s and common additive summands on both sides of `a = b`,
 /// and apply exact Peano equivalences for `0 = sum`, `0 = pos * prod`, and `S0 = prod`.
 fn simplify_eq(a: Term, b: Term) -> Formula {
@@ -1035,6 +1171,10 @@ fn simplify_eq(a: Term, b: Term) -> Formula {
             }
         }
         return rebuild_and(parts);
+    }
+
+    if term_gt(&lhs, &rhs) || term_gt(&rhs, &lhs) {
+        return contradiction();
     }
 
     Formula::eq(lhs, rhs)
@@ -4212,5 +4352,52 @@ mod forced_tests {
             decide(&f, &cfg),
             Decision::NotUnique(NotUniqueReason::MultipleSolutions(0, 1, true))
         );
+    }
+
+    #[test]
+    fn strict_monotonicity_contradictions() {
+        let cfg = DeciderConfig::default();
+        let unsat = Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+
+        // ∃y1. ∃y2. x = y1 + y1 + Sx * Sy2 -> Unsat (rhs > x)
+        let f1 = ex(
+            2,
+            Formula::eq(
+                x(),
+                Term::add(y(1), Term::add(y(1), Term::mul(s(x()), s(y(2))))),
+            ),
+        );
+        assert_eq!(decide(&f1, &cfg), unsat);
+
+        // ∃y1. ∃y2. y1 = S(y2 + Sy1 * SSx) -> Unsat (rhs > y1)
+        let f2 = ex(
+            2,
+            Formula::eq(
+                y(1),
+                s(Term::add(y(2), Term::mul(s(y(1)), s(s(x()))))),
+            ),
+        );
+        assert_eq!(decide(&f2, &cfg), unsat);
+
+        // ∃y1. x = S((x + y1) * (x + y1)) -> Unsat (rhs >= x^2 + 1 > x)
+        let f3 = ex(
+            1,
+            Formula::eq(
+                x(),
+                s(Term::mul(Term::add(x(), y(1)), Term::add(x(), y(1)))),
+            ),
+        );
+        assert_eq!(decide(&f3, &cfg), unsat);
+
+        // Negated version: ¬(∃y1. ∃y2. x = y1 + Sx * Sy2) -> tautology (InfinitelyMany(Eliminated))
+        let f4 = Formula::not(f1);
+        assert_eq!(
+            decide(&f4, &cfg),
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
+        );
+
+        // Negative control: ∃y1. y1 = S(y1 * x) is satisfiable at x = 0, y1 = 1!
+        let f_sat = ex(1, Formula::eq(y(1), s(Term::mul(y(1), x()))));
+        assert_ne!(decide(&f_sat, &cfg), unsat);
     }
 }

@@ -448,4 +448,347 @@ theorem polyQuadSandwich_sound {d : Nat} (hd : d ≤ 3) (v : Fin 4) (a b : Term 
   · exact polyQuadSandwichOne_sound (padEnv4 hd env) v _ h1 hdiff
   · exact polyQuadSandwichOne_sound (padEnv4 hd env) v _ h2 (by rw [Poly4.eval_neg, hdiff]; rfl)
 
+/-! ## General Polynomial-Shift Quadratic Sandwich (`M*(A+M) < B < (M+1)*(A+M+1)`) -/
+
+private def checkSandwichM (A B M : Poly4) : Bool :=
+  let AM := Poly4.add A M
+  let M1 := Poly4.addTerm Mono4.one 1 M
+  let AM1 := Poly4.addTerm Mono4.one 1 AM
+  let lo := Poly4.addTerm Mono4.one (-1) (Poly4.add B (Poly4.neg (Poly4.mul M AM)))
+  let hi := Poly4.addTerm Mono4.one (-1) (Poly4.add (Poly4.mul M1 AM1) (Poly4.neg B))
+  M.allNonneg && lo.allNonneg && hi.allNonneg
+
+private theorem checkSandwichM_sound (env : Fin 4 → Nat) (A B M : Poly4)
+    (h : checkSandwichM A B M = true) :
+    0 ≤ M.eval env ∧
+    M.eval env * (A.eval env + M.eval env) < B.eval env ∧
+    B.eval env < (M.eval env + 1) * (A.eval env + M.eval env + 1) := by
+  simp only [checkSandwichM, Bool.and_eq_true] at h
+  have hM := Poly4.eval_nonneg env M h.1.1
+  have hlo := Poly4.eval_nonneg env _ h.1.2
+  have hhi := Poly4.eval_nonneg env _ h.2
+  simp only [Poly4.eval_addTerm, Poly4.eval_add, Poly4.eval_neg, Poly4.eval_mul,
+             Mono4.eval_one, Int.natCast_one, Int.mul_one] at hlo hhi
+  have h1 : 1 + M.eval env = M.eval env + 1 := by omega
+  have h2 : 1 + (A.eval env + M.eval env) = A.eval env + M.eval env + 1 := by omega
+  rw [h1, h2] at hhi
+  exact ⟨hM, by omega, by omega⟩
+
+private def shiftPolyCands : List Poly4 :=
+  let x : Poly4 := [(Mono4.var 2, 1)]
+  let x1 : Poly4 := [(Mono4.var 1, 1)]
+  let c (n : Int) : Poly4 := if n == 0 then [] else [(Mono4.one, n)]
+  [ c 0, c 1, c 2, c 3
+  , x, Poly4.addTerm Mono4.one 1 x, Poly4.addTerm Mono4.one 2 x, Poly4.addTerm Mono4.one 3 x
+  , Poly4.add x x, Poly4.addTerm Mono4.one 1 (Poly4.add x x)
+  , x1, Poly4.addTerm Mono4.one 1 x1, Poly4.addTerm Mono4.one 2 x1, Poly4.addTerm Mono4.one 3 x1
+  , Poly4.add x1 x1, Poly4.addTerm Mono4.one 1 (Poly4.add x1 x1) ]
+
+def polyQuadSandwichPolyOne (v : Fin 4) (p : Poly4) : Bool :=
+  match Poly4.splitQuad v p with
+  | some (c2, c1, c0) =>
+    if c2 == [(Mono4.one, 1)] then
+      let A := Poly4.neg c1
+      let B := Poly4.neg c0
+      shiftPolyCands.any fun M => checkSandwichM A B M
+    else false
+  | none => false
+
+private theorem polyQuadSandwichPolyOne_sound (env : Fin 4 → Nat) (v : Fin 4) (p : Poly4)
+    (h : polyQuadSandwichPolyOne v p = true) : p.eval env ≠ 0 := by
+  simp only [polyQuadSandwichPolyOne] at h
+  cases hs : Poly4.splitQuad v p with
+  | none => simp [hs] at h
+  | some tri =>
+    rcases tri with ⟨c2, c1, c0⟩
+    simp only [hs] at h
+    split at h
+    · rename_i hc2
+      simp only [beq_iff_eq] at hc2
+      simp only [List.any_eq_true] at h
+      obtain ⟨M, _, hM⟩ := h
+      have hsp := Poly4.eval_splitQuad env v p c2 c1 c0 hs
+      rw [hc2] at hsp
+      simp only [Poly4.eval, Mono4.eval_one, Int.add_zero, Int.one_mul] at hsp
+      intro hzero
+      have heq : (env v : Int) * (env v : Int) =
+                 (Poly4.neg c1).eval env * (env v : Int) + (Poly4.neg c0).eval env := by
+        rw [Poly4.eval_neg, Poly4.eval_neg, Int.neg_mul]; omega
+      have ⟨hMnn, hlo, hhi⟩ := checkSandwichM_sound env (Poly4.neg c1) (Poly4.neg c0) M hM
+      exact quad_sandwich_int (env v : Int) _ _ (M.eval env) (Int.natCast_nonneg _) hMnn hlo hhi heq
+    · cases h
+
+/-- Check if `a ≠ b` via polynomial-shift quadratic sandwich in variable `v`. -/
+def polyQuadSandwichPoly {d : Nat} (hd : d ≤ 3) (v : Fin 4) (a b : Term d) : Bool :=
+  let diff := Poly4.add (a.toPoly4 hd) (Poly4.neg (b.toPoly4 hd))
+  polyQuadSandwichPolyOne v diff || polyQuadSandwichPolyOne v (Poly4.neg diff)
+
+theorem polyQuadSandwichPoly_sound {d : Nat} (hd : d ≤ 3) (v : Fin 4) (a b : Term d)
+    (h : polyQuadSandwichPoly hd v a b = true) (env : Fin (d + 1) → Nat) :
+    a.eval env ≠ b.eval env := by
+  simp only [polyQuadSandwichPoly, Bool.or_eq_true] at h
+  intro heq
+  have ha := Term.eval_toPoly4 hd env a
+  have hb := Term.eval_toPoly4 hd env b
+  have hdiff : (Poly4.add (a.toPoly4 hd) (Poly4.neg (b.toPoly4 hd))).eval (padEnv4 hd env) = 0 := by
+    rw [Poly4.eval_add, Poly4.eval_neg, ha, hb, heq]; omega
+  rcases h with h1 | h2
+  · exact polyQuadSandwichPolyOne_sound (padEnv4 hd env) v _ h1 hdiff
+  · exact polyQuadSandwichPolyOne_sound (padEnv4 hd env) v _ h2 (by rw [Poly4.eval_neg, hdiff]; rfl)
+
+/-! ## Conic Discriminant (`Δ < 0` or `Δ = d * Q²` with `d` non-square, `Q > 0`) -/
+
+private theorem sq_dvd_of_sqfree (d : Nat)
+    (hd : d = 2 ∨ d = 3 ∨ d = 5 ∨ d = 6 ∨ d = 7 ∨ d = 10 ∨ d = 13 ∨ d = 14 ∨ d = 15 ∨ d = 17)
+    (a : Nat) (h : (a * a) % d = 0) : a % d = 0 := by
+  have hmod : ((a % d) * (a % d)) % d = 0 := by rw [← Nat.mul_mod]; exact h
+  have check : ∀ (k : Nat), (∀ r : Fin k, (r.val * r.val) % k = 0 → r.val = 0) →
+      (a % k * (a % k)) % k = 0 → 0 < k → a % k = 0 := by
+    intro k hall hm hk
+    exact hall ⟨a % k, Nat.mod_lt a hk⟩ hm
+  rcases hd with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact check 2 (by decide) hmod (by omega)
+  · exact check 3 (by decide) hmod (by omega)
+  · exact check 5 (by decide) hmod (by omega)
+  · exact check 6 (by decide) hmod (by omega)
+  · exact check 7 (by decide) hmod (by omega)
+  · exact check 10 (by decide) hmod (by omega)
+  · exact check 13 (by decide) hmod (by omega)
+  · exact check 14 (by decide) hmod (by omega)
+  · exact check 15 (by decide) hmod (by omega)
+  · exact check 17 (by decide) hmod (by omega)
+
+private theorem sq_ne_sqfree_mul_sq_aux (d : Nat)
+    (hd : d = 2 ∨ d = 3 ∨ d = 5 ∨ d = 6 ∨ d = 7 ∨ d = 10 ∨ d = 13 ∨ d = 14 ∨ d = 15 ∨ d = 17) :
+    ∀ n b, b ≤ n → 0 < b → ∀ a, a * a ≠ d * (b * b) := by
+  have hd2 : 2 ≤ d := by
+    rcases hd with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> omega
+  intro n
+  induction n with
+  | zero => intro b hb hpos; omega
+  | succ m ih =>
+    intro b hbn hbpos a heq
+    have hdvd : (a * a) % d = 0 := by rw [heq, Nat.mul_mod_right]
+    have ha0 : a % d = 0 := sq_dvd_of_sqfree d hd a hdvd
+    let a' := a / d
+    have ha_eq : a = d * a' := by
+      have hdiv := Nat.div_add_mod a d
+      rw [ha0, Nat.add_zero] at hdiv
+      exact hdiv.symm
+    have hstep : d * (d * (a' * a')) = d * (b * b) := by
+      have : a * a = d * (d * (a' * a')) := by rw [ha_eq]; ac_rfl
+      rw [← this, heq]
+    have hbb : b * b = d * (a' * a') := (Nat.eq_of_mul_eq_mul_left (by omega) hstep).symm
+    have ha'_pos : 0 < a' := by
+      match h0 : a' with
+      | 0 =>
+        simp at hbb
+        exact absurd hbb (Nat.mul_ne_zero (by omega) (by omega))
+      | _ + 1 => omega
+    have ha'_lt : a' < b := by
+      rcases Nat.lt_or_ge a' b with hlt | hle
+      · exact hlt
+      · exfalso
+        have hsq : b * b ≤ a' * a' := Nat.mul_le_mul hle hle
+        have h2 : 2 * (a' * a') ≤ d * (a' * a') := Nat.mul_le_mul_right _ hd2
+        have hpos_sq : 0 < a' * a' := Nat.mul_pos ha'_pos ha'_pos
+        omega
+    exact ih a' (by omega) ha'_pos b hbb
+
+private theorem sq_ne_nonsq_mul_sq_int (d : Int)
+    (hd : d = 2 ∨ d = 3 ∨ d = 5 ∨ d = 6 ∨ d = 7 ∨ d = 8 ∨ d = 10 ∨ d = 12 ∨ d = 13 ∨
+          d = 14 ∨ d = 15 ∨ d = 17 ∨ d = 18 ∨ d = 20 ∨ d = 24 ∨ d = 28)
+    (u v : Int) (hv : 0 < v) : u * u ≠ d * (v * v) := by
+  intro h
+  have hnat : ∀ (dn : Nat), (d = (dn : Int)) →
+      u.natAbs * u.natAbs = dn * (v.natAbs * v.natAbs) := by
+    intro dn hdn
+    have h1 : ((u.natAbs * u.natAbs : Nat) : Int) = u * u := Int.natAbs_mul_self
+    have h2 : ((v.natAbs * v.natAbs : Nat) : Int) = v * v := Int.natAbs_mul_self
+    have h3 : ((u.natAbs * u.natAbs : Nat) : Int) = ((dn * (v.natAbs * v.natAbs) : Nat) : Int) := by
+      rw [h1, Int.natCast_mul, ← hdn, h2]; exact h
+    exact Int.ofNat.inj h3
+  have hvpos : 0 < v.natAbs := by omega
+  have useSF : ∀ dn : Nat,
+      (dn = 2 ∨ dn = 3 ∨ dn = 5 ∨ dn = 6 ∨ dn = 7 ∨ dn = 10 ∨ dn = 13 ∨ dn = 14 ∨ dn = 15 ∨ dn = 17) →
+      ∀ b, 0 < b → u.natAbs * u.natAbs = dn * (b * b) → False := by
+    intro dn hdn b hb heq
+    exact sq_ne_sqfree_mul_sq_aux dn hdn b b (Nat.le_refl _) hb u.natAbs heq
+  rcases hd with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact useSF 2 (by omega) v.natAbs hvpos (hnat 2 rfl)
+  · exact useSF 3 (by omega) v.natAbs hvpos (hnat 3 rfl)
+  · exact useSF 5 (by omega) v.natAbs hvpos (hnat 5 rfl)
+  · exact useSF 6 (by omega) v.natAbs hvpos (hnat 6 rfl)
+  · exact useSF 7 (by omega) v.natAbs hvpos (hnat 7 rfl)
+  · have h8 := hnat 8 rfl
+    exact useSF 2 (by omega) (2 * v.natAbs) (by omega) (by rw [h8]; ac_rfl)
+  · exact useSF 10 (by omega) v.natAbs hvpos (hnat 10 rfl)
+  · have h12 := hnat 12 rfl
+    exact useSF 3 (by omega) (2 * v.natAbs) (by omega) (by rw [h12]; ac_rfl)
+  · exact useSF 13 (by omega) v.natAbs hvpos (hnat 13 rfl)
+  · exact useSF 14 (by omega) v.natAbs hvpos (hnat 14 rfl)
+  · exact useSF 15 (by omega) v.natAbs hvpos (hnat 15 rfl)
+  · exact useSF 17 (by omega) v.natAbs hvpos (hnat 17 rfl)
+  · have h18 := hnat 18 rfl
+    exact useSF 2 (by omega) (3 * v.natAbs) (by omega) (by rw [h18]; ac_rfl)
+  · have h20 := hnat 20 rfl
+    exact useSF 5 (by omega) (2 * v.natAbs) (by omega) (by rw [h20]; ac_rfl)
+  · have h24 := hnat 24 rfl
+    exact useSF 6 (by omega) (2 * v.natAbs) (by omega) (by rw [h24]; ac_rfl)
+  · have h28 := hnat 28 rfl
+    exact useSF 7 (by omega) (2 * v.natAbs) (by omega) (by rw [h28]; ac_rfl)
+
+private def nonSqList : List Int :=
+  [2, 3, 5, 6, 7, 8, 10, 12, 13, 14, 15, 17, 18, 20, 24, 28]
+
+private def posLinPolyCands : List Poly4 :=
+  ([0, 1, 2] : List Nat).flatMap fun vIdx =>
+    ([0, 1, 2, 3] : List Int).flatMap fun k1 =>
+      ([1, 2, 3, 4] : List Int).map fun k0 =>
+        let base : Poly4 := [(Mono4.one, k0)]
+        if k1 == 0 then base
+        else match vIdx with
+          | 0 => Poly4.addTerm (Mono4.var 0) k1 base
+          | 1 => Poly4.addTerm (Mono4.var 1) k1 base
+          | _ => Poly4.addTerm (Mono4.var 2) k1 base
+
+private theorem posLinPolyCands_pos (env : Fin 4 → Nat) (q : Poly4) (h : q ∈ posLinPolyCands) :
+    0 < q.eval env := by
+  simp only [posLinPolyCands, List.mem_flatMap, List.mem_map] at h
+  obtain ⟨vIdx, _, k1, hk1, k0, hk0, rfl⟩ := h
+  have hk0pos : 0 < k0 := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hk0
+    rcases hk0 with rfl | rfl | rfl | rfl <;> omega
+  have hk1nn : 0 ≤ k1 := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hk1
+    rcases hk1 with rfl | rfl | rfl | rfl <;> omega
+  split
+  · simp only [Poly4.eval, Mono4.eval_one, Int.natCast_one, Int.mul_one, Int.add_zero]
+    exact hk0pos
+  · match vIdx with
+    | 0 =>
+      simp only [Poly4.eval_addTerm, Poly4.eval, Mono4.eval_one, Int.natCast_one, Int.mul_one, Int.add_zero]
+      have : 0 ≤ k1 * ((Mono4.var 0).eval env : Int) := Int.mul_nonneg hk1nn (Int.natCast_nonneg _)
+      omega
+    | 1 =>
+      simp only [Poly4.eval_addTerm, Poly4.eval, Mono4.eval_one, Int.natCast_one, Int.mul_one, Int.add_zero]
+      have : 0 ≤ k1 * ((Mono4.var 1).eval env : Int) := Int.mul_nonneg hk1nn (Int.natCast_nonneg _)
+      omega
+    | _ + 2 =>
+      simp only [Poly4.eval_addTerm, Poly4.eval, Mono4.eval_one, Int.natCast_one, Int.mul_one, Int.add_zero]
+      have : 0 ≤ k1 * ((Mono4.var 2).eval env : Int) := Int.mul_nonneg hk1nn (Int.natCast_nonneg _)
+      omega
+
+def polyConicUnsatOne (v : Fin 4) (p : Poly4) : Bool :=
+  match Poly4.splitQuad v p with
+  | some ([(m2, a)], c1, c0) =>
+    if m2 == Mono4.one && decide (0 < a) then
+      let fourAc := Poly4.mulTerm Mono4.one (4 * a) c0
+      let b2 := Poly4.mul c1 c1
+      let negD := Poly4.add fourAc (Poly4.neg b2)
+      if negD.allNonneg && negD.hasPosConst then true
+      else
+        let disc := Poly4.add b2 (Poly4.neg fourAc)
+        nonSqList.any fun d =>
+          posLinPolyCands.any fun q =>
+            (Poly4.add disc (Poly4.neg (Poly4.mulTerm Mono4.one d (Poly4.mul q q)))).isEmpty
+    else false
+  | _ => false
+
+private theorem polyConicUnsatOne_sound (env : Fin 4 → Nat) (v : Fin 4) (p : Poly4)
+    (h : polyConicUnsatOne v p = true) : p.eval env ≠ 0 := by
+  simp only [polyConicUnsatOne] at h
+  cases hs : Poly4.splitQuad v p with
+  | none => simp [hs] at h
+  | some tri =>
+    rcases tri with ⟨c2, c1, c0⟩
+    cases c2 with
+    | nil => simp [hs] at h
+    | cons hd tl =>
+      cases tl with
+      | cons _ _ => simp [hs] at h
+      | nil =>
+        rcases hd with ⟨m2, a⟩
+        simp only [hs] at h
+        split at h
+        · rename_i hma
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hma
+          rcases hma with ⟨rfl, ha⟩
+          have hsp := Poly4.eval_splitQuad env v p [(Mono4.one, a)] c1 c0 hs
+          simp only [Poly4.eval, Mono4.eval_one, Int.natCast_one, Int.mul_one, Int.add_zero] at hsp
+          intro hzero
+          have hcomp : (2 * a * (env v : Int) + c1.eval env) * (2 * a * (env v : Int) + c1.eval env) =
+                       c1.eval env * c1.eval env - 4 * a * c0.eval env := by
+            have h0 : a * ((env v : Int) * (env v : Int)) + c1.eval env * (env v : Int) + c0.eval env = 0 := by
+              rw [← hsp, hzero]
+            have h4 : 4 * a * (a * ((env v : Int) * (env v : Int)) + c1.eval env * (env v : Int) + c0.eval env) = 0 := by
+              rw [h0, Int.mul_zero]
+            have hexp : (2 * a * (env v : Int) + c1.eval env) * (2 * a * (env v : Int) + c1.eval env) -
+                        (c1.eval env * c1.eval env - 4 * a * c0.eval env) =
+                        4 * a * (a * ((env v : Int) * (env v : Int)) + c1.eval env * (env v : Int) + c0.eval env) := by
+              have e1 : (2 * a * (env v : Int) + c1.eval env) * (2 * a * (env v : Int) + c1.eval env) =
+                        4 * a * (a * ((env v : Int) * (env v : Int))) + 4 * a * (c1.eval env * (env v : Int)) +
+                        c1.eval env * c1.eval env := by
+                rw [Int.add_mul, Int.mul_add, Int.mul_add]
+                have t1 : 2 * a * (env v : Int) * (2 * a * (env v : Int)) =
+                          4 * a * (a * ((env v : Int) * (env v : Int))) := by
+                  have : (2 : Int) * 2 = 4 := rfl
+                  calc 2 * a * (env v : Int) * (2 * a * (env v : Int))
+                      = (2 * 2) * a * (a * ((env v : Int) * (env v : Int))) := by ac_rfl
+                    _ = 4 * a * (a * ((env v : Int) * (env v : Int))) := by rw [this]
+                have t2 : 2 * a * (env v : Int) * c1.eval env + c1.eval env * (2 * a * (env v : Int)) =
+                          4 * a * (c1.eval env * (env v : Int)) := by
+                  have s1 : c1.eval env * (2 * a * (env v : Int)) = 2 * a * (env v : Int) * c1.eval env := Int.mul_comm _ _
+                  rw [s1]
+                  have : (2 : Int) + 2 = 4 := rfl
+                  calc 2 * a * (env v : Int) * c1.eval env + 2 * a * (env v : Int) * c1.eval env
+                      = (2 + 2) * (a * (c1.eval env * (env v : Int))) := by
+                        rw [Int.add_mul]; congr 1 <;> ac_rfl
+                    _ = 4 * a * (c1.eval env * (env v : Int)) := by rw [this, Int.mul_assoc]
+                omega
+              rw [e1, Int.mul_add, Int.mul_add]; omega
+            omega
+          split at h
+          · rename_i hneg
+            simp only [Bool.and_eq_true] at hneg
+            have hpos := Poly4.eval_pos env _ hneg.1 hneg.2
+            simp only [Poly4.eval_add, Poly4.eval_neg, Poly4.eval_mulTerm, Poly4.eval_mul,
+                       Mono4.eval_one, Int.natCast_one, Int.mul_one] at hpos
+            have hsq : 0 ≤ (2 * a * (env v : Int) + c1.eval env) * (2 * a * (env v : Int) + c1.eval env) := by
+              rw [← Int.natAbs_mul_self]; exact Int.natCast_nonneg _
+            omega
+          · simp only [List.any_eq_true, List.isEmpty_iff] at h
+            obtain ⟨d, hd_mem, q, hq_mem, hemp⟩ := h
+            have hev := congrArg (Poly4.eval env) hemp
+            simp only [Poly4.eval_add, Poly4.eval_neg, Poly4.eval_mulTerm, Poly4.eval_mul,
+                       Mono4.eval_one, Int.natCast_one, Int.mul_one, Poly4.eval] at hev
+            have hdisc : c1.eval env * c1.eval env - 4 * a * c0.eval env = d * (q.eval env * q.eval env) := by
+              omega
+            rw [hdisc] at hcomp
+            have hqpos : 0 < q.eval env := posLinPolyCands_pos env q hq_mem
+            have hd_disj : d = 2 ∨ d = 3 ∨ d = 5 ∨ d = 6 ∨ d = 7 ∨ d = 8 ∨ d = 10 ∨ d = 12 ∨ d = 13 ∨
+                           d = 14 ∨ d = 15 ∨ d = 17 ∨ d = 18 ∨ d = 20 ∨ d = 24 ∨ d = 28 := by
+              simp only [nonSqList, List.mem_cons, List.not_mem_nil, or_false] at hd_mem
+              exact hd_mem
+            exact sq_ne_nonsq_mul_sq_int d hd_disj _ _ hqpos hcomp
+        · cases h
+
+/-- Check if `a ≠ b` via conic discriminant (`Δ < 0` or `Δ = d * Q²` with `d` non-square, `Q > 0`). -/
+def polyConicUnsat {d : Nat} (hd : d ≤ 3) (v : Fin 4) (a b : Term d) : Bool :=
+  let diff := Poly4.add (a.toPoly4 hd) (Poly4.neg (b.toPoly4 hd))
+  polyConicUnsatOne v diff || polyConicUnsatOne v (Poly4.neg diff)
+
+theorem polyConicUnsat_sound {d : Nat} (hd : d ≤ 3) (v : Fin 4) (a b : Term d)
+    (h : polyConicUnsat hd v a b = true) (env : Fin (d + 1) → Nat) :
+    a.eval env ≠ b.eval env := by
+  simp only [polyConicUnsat, Bool.or_eq_true] at h
+  intro heq
+  have ha := Term.eval_toPoly4 hd env a
+  have hb := Term.eval_toPoly4 hd env b
+  have hdiff : (Poly4.add (a.toPoly4 hd) (Poly4.neg (b.toPoly4 hd))).eval (padEnv4 hd env) = 0 := by
+    rw [Poly4.eval_add, Poly4.eval_neg, ha, hb, heq]; omega
+  rcases h with h1 | h2
+  · exact polyConicUnsatOne_sound (padEnv4 hd env) v _ h1 hdiff
+  · exact polyConicUnsatOne_sound (padEnv4 hd env) v _ h2 (by rw [Poly4.eval_neg, hdiff]; rfl)
+
 end RayoFOA

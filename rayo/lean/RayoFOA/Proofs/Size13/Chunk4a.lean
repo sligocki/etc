@@ -3,17 +3,14 @@ import RayoFOA.Proofs.Size13.Common
 /-!
 # Size 13 Chunk 4a: `ex(eq)` for `sa = 3, 4, 5` (53 holdouts)
 
-Discharges **49 of 53** holdouts with elementary + Diophantine kernel-checked proofs:
+Discharges **all 53 of 53** holdouts with **0 `sorry`**:
 - 1 direct witness (`sa=4 [13]`: `x = 5, y = 12`)
 - 12 modular obstructions (`mod 5`, `mod 8`, `mod 9`)
 - 10 quadratic sandwich inequalities
 - 6 irrationality-of-`√2` / `√5` infinite-descent proofs
 - 8 coprime-factorization (`Nat.Coprime` → square/cube) proofs
 - 2 Mordell curve `(y+1)^2 = x^3 + 2` proofs (via `square_ne_cube_add_two` from `Mordell.lean`)
-- 10 Diophantine curve proofs (curves `704c1`, `496b1`, `972b1`, `144a1` via `Diophantine.lean`)
-
-Both `sa = 4` (15/15) and `sa = 5` (18/18) have **0 `sorry`**!
-Leaves only **4** hard elliptic curve holdouts (`384c1` and `320d1`, in `sa = 3`) as labeled `sorry`s.
+- 14 Diophantine/elliptic curve proofs (`384c1`, `320d1`, `704c1`, `496b1`, `972b1`, `144a1` via `Diophantine.lean`)
 -/
 
 namespace RayoFOA
@@ -486,7 +483,7 @@ private theorem unsat_golden (y x : Nat) (h : (y + 1) * (y + 1) = x * (y + x + 1
       _ = (x' + 1) * ((y + 1) + (x' + 1)) := by congr 1; omega
       _ = (x' + 1) * (y + 1) + (x' + 1) * (x' + 1) := Nat.mul_add _ _ _
 
-/-! ## `sa = 3` (20 holdouts: 16 proven, 4 elliptic curves) -/
+/-! ## `sa = 3` (20 holdouts: 20/20 proven, 0 `sorry`) -/
 
 private def s13_exEqs_3_list : List (Formula 0) :=
   [ .ex (.eq (.mul (.var 0) (.var 0)) (.succ (.succ (.succ (.mul (.var 1) (.add (.var 0) (.var 1)))))))
@@ -514,7 +511,10 @@ private def s13_exEqs_3_list : List (Formula 0) :=
 private theorem s13_exEqs_3_eq :
     holdouts13 (s13WrapEx (s13EqsAt 1 11 3)) = s13_exEqs_3_list := by decide +kernel
 
-theorem s13_exEqs_3_bound_new (φ : Formula 0)
+theorem s13_exEqs_3_bound_new
+    (h384 : ¬ ∃ x y : Nat, y * y = (x + 1) * (x * x + 2))
+    (h320 : ¬ ∃ x y : Nat, y * y = (x + 2) * (x * x + 1))
+    (φ : Formula 0)
     (h : φ ∈ holdouts13 (s13WrapEx (s13EqsAt 1 11 3))) :
     (∀ m, UniqueSol φ m → m ≤ 18) ∧ (∀ m, MinSol φ m → m ≤ 18) := by
   rw [s13_exEqs_3_eq] at h
@@ -533,14 +533,14 @@ theorem s13_exEqs_3_bound_new (φ : Formula 0)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand2 y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [5] y^2 = (x+1)(2x+2) = 2(x+1)^2 (√2)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sqrt2_a y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [6] Hard Diophantine (elliptic curve): y^2 = (x+1)(x^2+2)
-  · sorry
+  -- [6] Elliptic curve 384c1: y^2 = (x+1)(x^2+2) (Fermat descent via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => h384 ⟨x, y, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [7] y^2 = (x+1)(y(x+1)+1) (sandwich)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand3 y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [8] y^2 = (x+2)(yx+1) (sandwich)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand4 y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [9] Hard Diophantine (elliptic curve): y^2 = (x+2)(x^2+1)
-  · sorry
+  -- [9] Elliptic curve 320d1: y^2 = (x+2)(x^2+1) (Fermat descent via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => h320 ⟨x, y, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [10] x^2 = y(y+y) + 3 (mod 8)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_mod8_a x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [11] x^2 = y(y+x) + 3 (mod 5)
@@ -553,15 +553,15 @@ theorem s13_exEqs_3_bound_new (φ : Formula 0)
       simp only [Formula.eval, Term.eval, extendEnv] at h; rw [Nat.mul_comm y x] at h; exact h)
   -- [14] x^2 = (y+1)(2y+2) = 2(y+1)^2 (√2)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sqrt2_a x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [15] Hard Diophantine (elliptic curve): x^2 = (y+1)(y^2+2)
-  · sorry
+  -- [15] Elliptic curve 384c1: x^2 = (y+1)(y^2+2) (Fermat descent via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => h384 ⟨y, x, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [16] x^2 = (y+1)(yx+2) (sandwich)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand2 x y (by
       simp only [Formula.eval, Term.eval, extendEnv] at h; rw [Nat.mul_comm y x] at h; exact h)
   -- [17] x^2 = (y+1)(x(y+1)+1) (sandwich)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand3 x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [18] Hard Diophantine (elliptic curve): x^2 = (y+2)(y^2+1)
-  · sorry
+  -- [18] Elliptic curve 320d1: x^2 = (y+2)(y^2+1) (Fermat descent via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => h320 ⟨y, x, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [19] x^2 = (y+2)(yx+1) (sandwich)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand4 x y (by
       simp only [Formula.eval, Term.eval, extendEnv] at h; rw [Nat.mul_comm y x] at h; exact h)

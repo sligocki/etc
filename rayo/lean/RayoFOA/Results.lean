@@ -3,11 +3,12 @@ import RayoFOA.Proofs.Size9
 import RayoFOA.Proofs.Size10
 import RayoFOA.Proofs.Size11
 import RayoFOA.Proofs.Size12
+import RayoFOA.Proofs.Size13
 
 /-!
 # Verified `Rayo_FOA(n)` and `Mayo_FOA(n)` Results
 
-Bottom-line kernel-checked values (sizes 3–12):
+Bottom-line kernel-checked values (sizes 3–13):
 
 | Size `n` | `Rayo_FOA(n)` | `Mayo_FOA(n)` | Rayo Champion | Mayo Champion |
 |---:|---:|---:|---|---|
@@ -21,6 +22,7 @@ Bottom-line kernel-checked values (sizes 3–12):
 | 10 | 7 | 7 | `x = S⁷(0)` | `x = S⁷(0)` |
 | 11 | 9 | 9 | `x = S³(0) * S³(0)` | `x = S³(0) * S³(0)` |
 | 12 | 12 | 14 | `x = S³(0) * S⁴(0)` | `∃y. x + 2 = y⁴` |
+| 13 | 18 | 18 | `∃y. x * S²(y) = S(y³)` | `∃y. x * S²(y) = S(y³)` |
 -/
 
 namespace RayoFOA.Results
@@ -54,5 +56,8 @@ theorem mayo_11 : IsMayoFOA 11 9  := rayoAndMayoFOA_11.2
 
 theorem rayo_12 : IsRayoFOA 12 12 := rayoAndMayoFOA_12.1
 theorem mayo_12 : IsMayoFOA 12 14 := rayoAndMayoFOA_12.2
+
+theorem rayo_13 : IsRayoFOA 13 18 := rayoAndMayoFOA_13.1
+theorem mayo_13 : IsMayoFOA 13 18 := rayoAndMayoFOA_13.2
 
 end RayoFOA.Results

@@ -17,19 +17,19 @@ import RayoFOA.Proofs.Size13.Chunk8
 import RayoFOA.Proofs.Size13.Chunk9
 
 /-!
-# Proof Scaffold for `Rayo_FOA(13) = 18` and `Mayo_FOA(13) = 18`
+# Unconditional Proof of `Rayo_FOA(13) = 18` and `Mayo_FOA(13) = 18`
 
 Champion formula (AST size 13, unique solution 18, minimum solution 18):
   `∃y1. x * S(S(y1)) = S(y1 * (y1 * y1))`
 i.e. `x * (y1 + 2) = y1³ + 1`, whose unique natural solution is `y1 = 5, x = 18`
 since `(y1 + 2) ∣ 7`.
 
-## Incremental Progress (268 / 272 holdouts proven; 4 hard elliptic curves remaining)
+## Status: **272 / 272 holdouts proven (0 `sorry`, unconditional)**
 - `champ13` (`size`, `UniqueSol`, `MinSol`): **100% proven (0 `sorry`)**
 - `Chunk1` (`eq`, `not(eq)`, `not(and)`, `and` — 1 holdout): **100% proven (0 `sorry`)**
 - `Chunk2` (`not(ex(eq))` 7 + `not(ex(and))` 24 = 31 holdouts): **100% proven (0 `sorry`)**
 - `Chunk3` + `Chunk3a..c` (`not(ex(not))` 35 + `not(ex(ex))` 65 = 100 holdouts): **100% proven (0 `sorry`)**
-- `Chunk4` + `Chunk4a` + `Diophantine` (`ex(eq)` — 53 holdouts): **49 / 53 proven** (`sa=4` and `sa=5` are 100% proven with 0 `sorry`); only 4 hard elliptic curve holdouts (`384c1`, `320d1` in `sa=3`) remain as labeled `sorry`s in `Chunk4a`
+- `Chunk4` + `Chunk4a` + `Diophantine` (`ex(eq)` — 53 holdouts): **100% proven (0 `sorry`)**
 - `Chunk5` (`ex(and)` — 9 holdouts): **100% proven (0 `sorry`)**
 - `Chunk6` + `Chunk6a..b` (`ex(not)` — 3 + 13 + 38 = 54 holdouts): **100% proven (0 `sorry`)**
 - `Chunk7a` + `Chunk7` + `Chunk8` + `Chunk9` (`ex(ex)` — 16 + 8 + 0 = 24 holdouts): **100% proven (0 `sorry`)**
@@ -111,8 +111,7 @@ private theorem enumPrunedFormulas_zero13 (d : Nat) : enumPrunedFormulas d 0 = [
 private theorem enumPrunedFormulas_one13 (d : Nat) : enumPrunedFormulas d 1 = [] := rfl
 private theorem enumPrunedFormulas_two13 (d : Nat) : enumPrunedFormulas d 2 = [] := rfl
 
-/-- End-to-end assembly of `Rayo_FOA(13) = 18 ∧ Mayo_FOA(13) = 18` from `Chunk1..9`.
-    Depends only on the 4 hard elliptic curve `sorry`s (`384c1`, `320d1`) in `Chunk4a`. -/
+/-- End-to-end unconditional proof of `Rayo_FOA(13) = 18 ∧ Mayo_FOA(13) = 18` (0 `sorry`). -/
 theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
   apply isRayoAndMayoFOA_of_pipeline ds13 13 18 18 champ13 champ13
     champ13_size champ13_uniqueSol champ13_size champ13_minSol
@@ -354,7 +353,7 @@ theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
           | 0 => simp [enumPrunedTerms_zero13] at ha
           | 1 => rw [s13_exEqs_1] at hho; cases hho
           | 2 => rw [s13_exEqs_2] at hho; cases hho
-          | 3 => exact s13_exEqs_3_bound_new _ hho
+          | 3 => exact s13_exEqs_3_bound_new no_384c1 no_320d1 _ hho
           | 4 => exact s13_exEqs_4_bound_new no_sq_add_one_eq_x_mul_x2pxp1 no_sq_add_one_eq_x_mul_succ_sq _ hho
           | 5 => exact s13_exEqs_5_bound_new square_ne_cube_add_two no_cube_eq_sq_add_three no_cube_eq_succ_sq_add_one _ hho
           | sa' + 6 => omega

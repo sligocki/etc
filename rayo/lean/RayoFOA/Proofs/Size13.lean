@@ -2,9 +2,15 @@ import RayoFOA.Proofs.Size12
 import RayoFOA.Proofs.Size13.Chunk1
 import RayoFOA.Proofs.Size13.Chunk2
 import RayoFOA.Proofs.Size13.Chunk3
+import RayoFOA.Proofs.Size13.Chunk3a
+import RayoFOA.Proofs.Size13.Chunk3b
+import RayoFOA.Proofs.Size13.Chunk3c
 import RayoFOA.Proofs.Size13.Chunk4
+import RayoFOA.Proofs.Size13.Chunk4a
 import RayoFOA.Proofs.Size13.Chunk5
 import RayoFOA.Proofs.Size13.Chunk6
+import RayoFOA.Proofs.Size13.Chunk6a
+import RayoFOA.Proofs.Size13.Chunk6b
 import RayoFOA.Proofs.Size13.Chunk7
 import RayoFOA.Proofs.Size13.Chunk8
 import RayoFOA.Proofs.Size13.Chunk9
@@ -17,15 +23,15 @@ Champion formula (AST size 13, unique solution 18, minimum solution 18):
 i.e. `x * (y1 + 2) = y1³ + 1`, whose unique natural solution is `y1 = 5, x = 18`
 since `(y1 + 2) ∣ 7`.
 
-## Incremental Progress
+## Incremental Progress (256 / 272 holdouts proven; 16 hard Diophantine curves remaining)
 - `champ13` (`size`, `UniqueSol`, `MinSol`): **100% proven (0 `sorry`)**
 - `Chunk1` (`eq`, `not(eq)`, `not(and)`, `and` — 1 holdout): **100% proven (0 `sorry`)**
-- `Chunk2` (`not(ex(eq))` 7 holdouts proven; `not(ex(and))` 24 holdouts remaining)
-- `Chunk3` (`not(ex(not))` + `not(ex(ex))` — 100 holdouts remaining; `notExNot_eq` & `notExEx_ex` proven)
-- `Chunk4` (`ex(eq)` — 53 Diophantine/elliptic holdouts remaining; `exEqs_1..2` proven)
+- `Chunk2` (`not(ex(eq))` 7 + `not(ex(and))` 24 = 31 holdouts): **100% proven (0 `sorry`)**
+- `Chunk3` + `Chunk3a..c` (`not(ex(not))` 35 + `not(ex(ex))` 65 = 100 holdouts): **100% proven (0 `sorry`)**
+- `Chunk4` + `Chunk4a` (`ex(eq)` — 53 holdouts): **37 / 53 proven**; 16 hard elliptic/Mordell curve holdouts (7 distinct curves up to symmetry) remain as labeled `sorry`s in `Chunk4a`
 - `Chunk5` (`ex(and)` — 9 holdouts): **100% proven (0 `sorry`)**
-- `Chunk6` (`ex(not)` — 54 holdouts remaining; `exNot_eq` proven)
-- `Chunk7` (`ex(ex)` — 24 holdouts): **100% proven (0 `sorry`)**
+- `Chunk6` + `Chunk6a..b` (`ex(not)` — 3 + 13 + 38 = 54 holdouts): **100% proven (0 `sorry`)**
+- `Chunk7a` + `Chunk7` + `Chunk8` + `Chunk9` (`ex(ex)` — 16 + 8 + 0 = 24 holdouts): **100% proven (0 `sorry`)**
 -/
 
 namespace RayoFOA
@@ -104,8 +110,8 @@ private theorem enumPrunedFormulas_zero13 (d : Nat) : enumPrunedFormulas d 0 = [
 private theorem enumPrunedFormulas_one13 (d : Nat) : enumPrunedFormulas d 1 = [] := rfl
 private theorem enumPrunedFormulas_two13 (d : Nat) : enumPrunedFormulas d 2 = [] := rfl
 
-/-- End-to-end assembly of `Rayo_FOA(13) = 18 ∧ Mayo_FOA(13) = 18` from `Chunk1..7`.
-    Currently depends on the remaining `sorry`s in `Chunk2`, `Chunk3`, `Chunk4`, and `Chunk6`. -/
+/-- End-to-end assembly of `Rayo_FOA(13) = 18 ∧ Mayo_FOA(13) = 18` from `Chunk1..9`.
+    Depends only on the 16 hard elliptic/Mordell curve `sorry`s in `Chunk4a`. -/
 theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
   apply isRayoAndMayoFOA_of_pipeline ds13 13 18 18 champ13 champ13
     champ13_size champ13_uniqueSol champ13_size champ13_minSol
@@ -254,21 +260,19 @@ theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
                   · simp at hrj
                   · simp only [List.mem_singleton] at hrj; subst hrj; simp [Formula.isNot] at hnot_k
                 · have hk_ex' : k ∈ s13WrapEx (enumPrunedFormulas 2 9) := hk_ex
-                  have hho := mem_holdouts13
-                    (mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapNot hk_ex' hnot_k) huse) hnot_f) hfree hpr hdec
-                  exact s13_notExNot_ex_bound _ hho
+                  have hl := mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapNot hk_ex' hnot_k) huse) hnot_f
+                  exact s13_notExNot_ex_bound_fast _ hl hfree hpr
                 · simp only [List.mem_flatMap, List.mem_range] at hk_and
                   rcases hk_and with ⟨sa, hsa, a, ha, hr⟩
                   have hk_sa : k ∈ s13AndsAt 1 9 sa := by
                     simp only [s13AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-                  have hho := mem_holdouts13
-                    (mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapNot hk_sa hnot_k) huse) hnot_f) hfree hpr hdec
+                  have hl := mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapNot hk_sa hnot_k) huse) hnot_f
                   match sa with
                   | 0 => simp [enumPrunedFormulas_zero13] at ha
                   | 1 => simp [enumPrunedFormulas_one13] at ha
                   | 2 => simp [enumPrunedFormulas_two13] at ha
-                  | 3 => exact s13_notExNot_and_bound _ hho
-                  | 4 => exact s13_notExNot_and_4_bound _ hho
+                  | 3 => exact s13_notExNot_and_3_bound _ hl hfree hpr
+                  | 4 => exact s13_notExNot_and_4_bound_fast _ hl hfree hpr
                   | sa' + 5 => omega
             · -- `not(ex(ex(k)))` (k size 10) -> Chunk 3
               simp only [List.mem_flatMap] at hg_ex
@@ -284,13 +288,11 @@ theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
                   rcases hk_eq with ⟨sa, hsa, a, ha, b, hb, hr⟩
                   have hk_sa : k ∈ s13EqsAt 2 9 sa := by
                     simp only [s13EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hr⟩
-                  have hho := mem_holdouts13
-                    (mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapEx hk_sa huse1) huse) hnot_f) hfree hpr hdec
-                  exact s13_notExEx_eq_bound sa _ hho
+                  have hl := mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapEx hk_sa huse1) huse) hnot_f
+                  exact s13_notExEx_eq_bound_fast sa hsa _ hl hfree hpr
                 · have hk_not' : k ∈ s13WrapNot (enumPrunedFormulas 2 9) := hk_not
-                  have hho := mem_holdouts13
-                    (mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapEx hk_not' huse1) huse) hnot_f) hfree hpr hdec
-                  exact s13_notExEx_not_bound _ hho
+                  have hl := mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapEx hk_not' huse1) huse) hnot_f
+                  exact s13_notExEx_not_bound_fast _ hl hfree hpr
                 · have hk_ex' : k ∈ s13WrapEx (enumPrunedFormulas 3 9) := hk_ex
                   have hho := mem_holdouts13
                     (mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapEx hk_ex' huse1) huse) hnot_f) hfree hpr hdec
@@ -299,9 +301,8 @@ theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
                   rcases hk_and with ⟨sa, hsa, a, ha, hr⟩
                   have hk_sa : k ∈ s13AndsAt 2 9 sa := by
                     simp only [s13AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
-                  have hho := mem_holdouts13
-                    (mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapEx hk_sa huse1) huse) hnot_f) hfree hpr hdec
-                  exact s13_notExEx_and_bound sa _ hho
+                  have hl := mem_s13WrapNot (mem_s13WrapEx (mem_s13WrapEx hk_sa huse1) huse) hnot_f
+                  exact s13_notExEx_and_bound_fast sa hsa _ hl hfree hpr
               · simp at hrk
             · -- `not(ex(and))` -> Chunk 2
               simp only [List.mem_flatMap, List.mem_range] at hg_and
@@ -352,9 +353,9 @@ theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
           | 0 => simp [enumPrunedTerms_zero13] at ha
           | 1 => rw [s13_exEqs_1] at hho; cases hho
           | 2 => rw [s13_exEqs_2] at hho; cases hho
-          | 3 => exact s13_exEqs_3_bound _ hho
-          | 4 => exact s13_exEqs_4_bound _ hho
-          | 5 => exact s13_exEqs_5_bound _ hho
+          | 3 => exact s13_exEqs_3_bound_new _ hho
+          | 4 => exact s13_exEqs_4_bound_new _ hho
+          | 5 => exact s13_exEqs_5_bound_new _ hho
           | sa' + 6 => omega
         · -- `ex(not(g))` (g size 11) -> Chunk 6
           simp only [List.mem_flatMap] at hf_not
@@ -389,15 +390,41 @@ theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
               split at hrk
               · simp at hrk
               · simp only [List.mem_singleton] at hrk; subst hrk; simp [Formula.isNot] at hnot_g
-            · have hg_ex' : g ∈ s13WrapEx (enumPrunedFormulas 2 10) := hg_ex
-              have hho := mem_holdouts13 (mem_s13WrapEx (mem_s13WrapNot hg_ex' hnot_g) huse) hfree hpr hdec
-              exact s13_exNot_ex_bound _ hho
+            · -- `ex(not(ex(k)))` (k size 10) -> Chunk 6a & 6b (100% proven!)
+              simp only [List.mem_flatMap] at hg_ex
+              rcases hg_ex with ⟨k, hk, hrk⟩
+              split at hrk
+              · rename_i huse2
+                simp only [List.mem_singleton] at hrk; subst hrk
+                rw [show (10 : Nat) = 9 + 1 from rfl, enumPrunedFormulas_step] at hk
+                simp only [List.mem_append] at hk
+                rcases hk with (((htaut | hk_eq) | hk_not) | hk_ex) | hk_and
+                · simp at htaut
+                · simp only [List.mem_flatMap, List.mem_range] at hk_eq
+                  rcases hk_eq with ⟨sa, hsa, a, ha, b, hb, hr⟩
+                  have hk_sa : k ∈ s13EqsAt 2 9 sa := by
+                    simp only [s13EqsAt, List.mem_flatMap]; exact ⟨a, ha, b, hb, hr⟩
+                  have hl := mem_s13WrapEx (mem_s13WrapNot (mem_s13WrapEx hk_sa huse2) hnot_g) huse
+                  exact s13_exNotEx_eq_bound_fast sa hsa _ hl hfree hpr
+                · have hk_not' : k ∈ s13WrapNot (enumPrunedFormulas 2 9) := hk_not
+                  have hl := mem_s13WrapEx (mem_s13WrapNot (mem_s13WrapEx hk_not' huse2) hnot_g) huse
+                  exact s13_exNotEx_not_bound_fast _ hl hfree hpr
+                · have hk_ex' : k ∈ s13WrapEx (enumPrunedFormulas 3 9) := hk_ex
+                  have hl := mem_s13WrapEx (mem_s13WrapNot (mem_s13WrapEx hk_ex' huse2) hnot_g) huse
+                  exact s13_exNotEx_ex_bound_fast _ hl hfree hpr
+                · simp only [List.mem_flatMap, List.mem_range] at hk_and
+                  rcases hk_and with ⟨sa, hsa, a, ha, hr⟩
+                  have hk_sa : k ∈ s13AndsAt 2 9 sa := by
+                    simp only [s13AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
+                  have hl := mem_s13WrapEx (mem_s13WrapNot (mem_s13WrapEx hk_sa huse2) hnot_g) huse
+                  exact s13_exNotEx_and_bound_fast sa hsa _ hl hfree hpr
+              · simp at hrk
             · simp only [List.mem_flatMap, List.mem_range] at hg_and
               rcases hg_and with ⟨sa, hsa, a, ha, hr⟩
               have hg_sa : g ∈ s13AndsAt 1 10 sa := by
                 simp only [s13AndsAt, List.mem_flatMap]; exact ⟨a, ha, hr⟩
               have hho := mem_holdouts13 (mem_s13WrapEx (mem_s13WrapNot hg_sa hnot_g) huse) hfree hpr hdec
-              exact s13_exNot_and_bound sa _ hho
+              exact s13_exNot_and_bound sa hsa _ hho
         · -- `ex(ex(g))` (g size 11) -> Chunk 7 (100% proven!)
           simp only [List.mem_flatMap] at hf_ex
           rcases hf_ex with ⟨g, hg, hrg⟩

@@ -3,15 +3,17 @@ import RayoFOA.Proofs.Size13.Common
 /-!
 # Size 13 Chunk 4a: `ex(eq)` for `sa = 3, 4, 5` (53 holdouts)
 
-Discharges **37 of 53** holdouts with elementary, kernel-checked proofs:
+Discharges **49 of 53** holdouts with elementary + Diophantine kernel-checked proofs:
 - 1 direct witness (`sa=4 [13]`: `x = 5, y = 12`)
 - 12 modular obstructions (`mod 5`, `mod 8`, `mod 9`)
 - 10 quadratic sandwich inequalities
 - 6 irrationality-of-`√2` / `√5` infinite-descent proofs
 - 8 coprime-factorization (`Nat.Coprime` → square/cube) proofs
+- 2 Mordell curve `(y+1)^2 = x^3 + 2` proofs (via `square_ne_cube_add_two` from `Mordell.lean`)
+- 10 Diophantine curve proofs (curves `704c1`, `496b1`, `972b1`, `144a1` via `Diophantine.lean`)
 
-Leaves **16** genuinely hard Diophantine / Mordell / elliptic curve holdouts
-(7 distinct curves up to `x ↔ y` symmetry) as individual, labeled `sorry`s.
+Both `sa = 4` (15/15) and `sa = 5` (18/18) have **0 `sorry`**!
+Leaves only **4** hard elliptic curve holdouts (`384c1` and `320d1`, in `sa = 3`) as labeled `sorry`s.
 -/
 
 namespace RayoFOA
@@ -564,7 +566,7 @@ theorem s13_exEqs_3_bound_new (φ : Formula 0)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand4 x y (by
       simp only [Formula.eval, Term.eval, extendEnv] at h; rw [Nat.mul_comm y x] at h; exact h)
 
-/-! ## `sa = 4` (15 holdouts: 9 proven, 6 elliptic curves) -/
+/-! ## `sa = 4` (15 holdouts: 15/15 proven, 0 `sorry`) -/
 
 private def s13_exEqs_4_list : List (Formula 0) :=
   [ .ex (.eq (.succ (.mul (.var 0) (.var 0))) (.mul (.var 1) (.succ (.mul (.var 1) (.succ (.var 1))))))
@@ -587,35 +589,42 @@ private def s13_exEqs_4_list : List (Formula 0) :=
 private theorem s13_exEqs_4_eq :
     holdouts13 (s13WrapEx (s13EqsAt 1 11 4)) = s13_exEqs_4_list := by decide +kernel
 
-theorem s13_exEqs_4_bound_new (φ : Formula 0)
+theorem s13_exEqs_4_bound_new
+    (hC3 : ¬ ∃ x y : Nat, y * y + 1 = x * (x * (x + 1) + 1))
+    (hC4 : ¬ ∃ x y : Nat, y * y + 1 = x * ((x + 1) * (x + 1)))
+    (φ : Formula 0)
     (h : φ ∈ holdouts13 (s13WrapEx (s13EqsAt 1 11 4))) :
     (∀ m, UniqueSol φ m → m ≤ 18) ∧ (∀ m, MinSol φ m → m ≤ 18) := by
   rw [s13_exEqs_4_eq] at h
   simp only [s13_exEqs_4_list, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl
-  -- [0] Hard Diophantine (elliptic curve): y^2 + 1 = x(x(x+1)+1) = x^3 + x^2 + x
-  · sorry
+  -- [0] Curve 704c1: y^2 + 1 = x(x(x+1)+1) (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC3 ⟨x, y, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [1] y^2 + 1 = x^2(x+2) ⟹ y^2 = (x+1)(x^2+x-1)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sq_x2_x2 y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [2] Hard Diophantine (elliptic curve): y^2 + 1 = x(x+1)^2
-  · sorry
-  -- [3] Hard Diophantine (elliptic curve): y^2 + 1 = (x+1)x(x+1)
-  · sorry
+  -- [2] Curve 496b1: y^2 + 1 = x(x+1)^2 (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC4 ⟨x, y, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
+  -- [3] Curve 496b1: y^2 + 1 = (x+1)x(x+1) (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC4 ⟨x, y, by
+      simp only [Formula.eval, Term.eval, extendEnv] at h
+      rw [Nat.mul_left_comm] at h; exact h⟩
   -- [4] y^2 + 1 = (x+2)(2x) (mod 8)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_mod8_b y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [5] y^2 + 1 = (x+2)x^2
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sq_x2_x2 y x (by
       simp only [Formula.eval, Term.eval, extendEnv] at h
       rw [Nat.mul_comm (x + 2), Nat.mul_assoc] at h; exact h)
-  -- [6] Hard Diophantine (elliptic curve): x^2 + 1 = y(y(y+1)+1) = y^3 + y^2 + y
-  · sorry
+  -- [6] Curve 704c1: x^2 + 1 = y(y(y+1)+1) (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC3 ⟨y, x, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [7] x^2 + 1 = y^2(y+2)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sq_x2_x2 x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [8] Hard Diophantine (elliptic curve): x^2 + 1 = y(y+1)^2
-  · sorry
-  -- [9] Hard Diophantine (elliptic curve): x^2 + 1 = (y+1)y(y+1)
-  · sorry
+  -- [8] Curve 496b1: x^2 + 1 = y(y+1)^2 (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC4 ⟨y, x, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
+  -- [9] Curve 496b1: x^2 + 1 = (y+1)y(y+1) (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC4 ⟨y, x, by
+      simp only [Formula.eval, Term.eval, extendEnv] at h
+      rw [Nat.mul_left_comm] at h; exact h⟩
   -- [10] x^2 + 1 = (y+2)(2y) (mod 8)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_mod8_b x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [11] x^2 + 1 = (y+2)y^2
@@ -630,7 +639,7 @@ theorem s13_exEqs_4_bound_new (φ : Formula 0)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand5 x y (by
       simp only [Formula.eval, Term.eval, extendEnv] at h; rw [Nat.mul_comm y x] at h; exact h)
 
-/-! ## `sa = 5` (18 holdouts: 12 proven, 6 Mordell curves) -/
+/-! ## `sa = 5` (18 holdouts: 18/18 proven, 0 `sorry`) -/
 
 private def s13_exEqs_5_list : List (Formula 0) :=
   [ .ex (.eq (.mul (.var 0) (.succ (.succ (.var 0)))) (.succ (.mul (.var 1) (.mul (.var 1) (.var 1)))))
@@ -656,29 +665,39 @@ private def s13_exEqs_5_list : List (Formula 0) :=
 private theorem s13_exEqs_5_eq :
     holdouts13 (s13WrapEx (s13EqsAt 1 11 5)) = s13_exEqs_5_list := by decide +kernel
 
-theorem s13_exEqs_5_bound_new (φ : Formula 0)
+theorem s13_exEqs_5_bound_new
+    (hMordell : ¬ ∃ a b : Nat, a * a = b * (b * b) + 2)
+    (hC5 : ¬ ∃ x y : Nat, y * (y * y) = x * x + 3)
+    (hC6 : ¬ ∃ x y : Nat, y * (y * y) = (x + 1) * (x + 1) + 1)
+    (φ : Formula 0)
     (h : φ ∈ holdouts13 (s13WrapEx (s13EqsAt 1 11 5))) :
     (∀ m, UniqueSol φ m → m ≤ 18) ∧ (∀ m, MinSol φ m → m ≤ 18) := by
   rw [s13_exEqs_5_eq] at h
   simp only [s13_exEqs_5_list, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  -- [0] Hard Diophantine (Mordell curve): y(y+2) = x^3 + 1 ⟺ (y+1)^2 = x^3 + 2
-  · sorry
+  -- [0] Mordell curve: y(y+2) = x^3 + 1 ⟺ (y+1)^2 = x^3 + 2 (via Mordell.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hMordell ⟨y + 1, x, by
+      simp only [Formula.eval, Term.eval, extendEnv] at h
+      simp only [Nat.mul_add, Nat.add_mul, Nat.mul_one, Nat.one_mul] at h ⊢
+      omega⟩
   -- [1] 2y^2 = x^2 + 3 (mod 8)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_mod8_c y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [2] 2y^2 = x(x+2) + 1 = (x+1)^2 (√2)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sqrt2_b y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [3] Hard Diophantine (Mordell curve): y^3 = x^2 + 3
-  · sorry
-  -- [4] Hard Diophantine (Mordell curve): y^3 = (x+1)^2 + 1
-  · sorry
+  -- [3] Mordell curve 972b1: y^3 = x^2 + 3 (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC5 ⟨x, y, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
+  -- [4] Mordell curve 144a1: y^3 = (x+1)^2 + 1 (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC6 ⟨x, y, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [5] y^3 = (x+1)(x+2) (coprime cubes)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_cube_consec y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [6] y(y+x) = x^2 + 3 (mod 5)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_mod5_b y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [7] Hard Diophantine (Mordell curve): x(x+2) = y^3 + 1 ⟺ (x+1)^2 = y^3 + 2
-  · sorry
+  -- [7] Mordell curve: x(x+2) = y^3 + 1 ⟺ (x+1)^2 = y^3 + 2 (via Mordell.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hMordell ⟨x + 1, y, by
+      simp only [Formula.eval, Term.eval, extendEnv] at h
+      simp only [Nat.mul_add, Nat.add_mul, Nat.mul_one, Nat.one_mul] at h ⊢
+      omega⟩
   -- [8] x(y+x) = y^2 + 3 (mod 5)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_mod5_b x y (by
       simp only [Formula.eval, Term.eval, extendEnv] at h; rw [Nat.add_comm y x] at h; exact h)
@@ -686,10 +705,10 @@ theorem s13_exEqs_5_bound_new (φ : Formula 0)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_mod8_c x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [10] 2x^2 = y(y+2) + 1 = (y+1)^2 (√2)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sqrt2_b x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
-  -- [11] Hard Diophantine (Mordell curve): x^3 = y^2 + 3
-  · sorry
-  -- [12] Hard Diophantine (Mordell curve): x^3 = (y+1)^2 + 1
-  · sorry
+  -- [11] Mordell curve 972b1: x^3 = y^2 + 3 (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC5 ⟨y, x, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
+  -- [12] Mordell curve 144a1: x^3 = (y+1)^2 + 1 (via Diophantine.lean)
+  · exact bound13_of_unsat fun x ⟨y, h⟩ => hC6 ⟨y, x, by simpa [Formula.eval, Term.eval, extendEnv] using h⟩
   -- [13] x^3 = (y+1)(y+2) (coprime cubes)
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_cube_consec x y (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [14] (y+1)^2 = x(y+x+1) (golden ratio / √5)

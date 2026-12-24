@@ -3117,7 +3117,11 @@ private def symY1Y2Pairs : List (Term 3 × Term 3) :=
   [ (.zero, .zero), (.succ .zero, .zero), (.zero, .succ .zero)
   , (.succ x, .zero), (.zero, .succ x)
   , (.succ (.succ x), .zero), (.succ (.succ (.succ x)), .zero)
+  , (.zero, .succ (.succ (.succ x)))
   , (.succ .zero, x), (x, .succ .zero)
+  , (.succ x, .succ .zero), (.succ x, .succ (.succ .zero))
+  , (.succ (.succ (.succ x)), .succ .zero), (.succ .zero, .succ (.succ (.succ x)))
+  , (.succ (.succ x3), .succ .zero), (.succ .zero, .succ (.succ x3))
   , (.succ (.succ .zero), x3), (x3, .succ (.succ .zero))
   , (.succ x, .succ x), (x, .succ x), (.succ x, x) ]
 
@@ -3144,7 +3148,8 @@ private theorem verdictForall2ExSymInst_sound (φ : Formula 0) :
           mentionsVar 0 p.2 = false ∧ mentionsVar 1 p.2 = false ∧ mentionsVar 2 p.2 = false := by
         intro p hp
         simp only [symY1Y2Pairs, List.mem_cons, List.not_mem_nil, or_false] at hp
-        rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+        rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+                       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
           decide
       have ⟨m10, m11, m12, m20, m21, m22⟩ := hdep (t1, t2) hmem
       intro x hall
@@ -5830,13 +5835,20 @@ private def y2y3SymPairs3 : List (Term 3 × Term 3) :=
   let sumS : Term 3 := .succ (.add y1 x)
   let y1sx2 : Term 3 := .add (.mul y1 (.mul sx sx)) (.succ sx)
   let xsy12 : Term 3 := .add (.mul x (.mul sy1 sy1)) (.succ sy1)
+  let y1sx2_sub : Term 3 := .add (.mul y1 (.mul sx sx)) (.mul x sx)
+  let xsy12_sub : Term 3 := .add (.mul x (.mul sy1 sy1)) (.mul y1 sy1)
+  let sy1sx2_sub : Term 3 := .add (.mul y1 (.mul sx sx)) (.add (.mul x x) sx)
+  let sxsy12_sub : Term 3 := .add (.mul x (.mul sy1 sy1)) (.add (.mul y1 y1) sy1)
   [ (.zero, .zero), (.succ (.succ .zero), .succ .zero), (.succ .zero, .succ (.succ .zero))
   , (.zero, y1), (y1, .zero), (.zero, x), (x, .zero)
   , (.zero, sumS), (sumS, .zero), (.zero, prod1), (prod1, .zero)
   , (prod1, sprod), (sprod, prod1)
+  , (.add y1 x, sumS), (sumS, .add y1 x)
   , (.succ (.mul y1 x), .succ (.mul y1 x))
   , (y1sx2, .succ (.mul y1 sx)), (.succ (.mul y1 sx), y1sx2)
-  , (xsy12, .succ (.mul x sy1)), (.succ (.mul x sy1), xsy12) ]
+  , (xsy12, .succ (.mul x sy1)), (.succ (.mul x sy1), xsy12)
+  , (y1sx2_sub, .mul sy1 sx), (xsy12_sub, .mul sx sy1)
+  , (sy1sx2_sub, .mul sy1 sx), (sxsy12_sub, .mul sx sy1) ]
 
 private def hasY2Y3SymPair (a b : Term 3) : Bool :=
   y2y3SymPairs3.any fun (t2, t3) =>
@@ -5852,8 +5864,8 @@ private theorem hasY2Y3SymPair_sound (a b : Term 3) (h : hasY2Y3SymPair a b = tr
       mentionsVar 0 p.2 = false ∧ mentionsVar 1 p.2 = false := by
     intro p hp
     simp only [y2y3SymPairs3, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                   rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+    rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+                   rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
   have ⟨m20, m21, m30, m31⟩ := hdep (t2, t3) hmem
   let env0 : Fin 4 → Nat := extendEnv 0 (extendEnv 0 (extendEnv y1 (fun _ => x)))
   let y2v := t2.eval env0
@@ -6472,7 +6484,363 @@ private theorem verdictExNotExExAndNotEqEqUnsat_sound (φ : Formula 0) :
 def exNotExExAndNotEqEqUnsatDecider : Decider :=
   ⟨verdictExNotExExAndNotEqEqUnsat, verdictExNotExExAndNotEqEqUnsat_sound⟩
 
-/-! ## Size 14 Fast Pipeline (Round 12) -/
+/-! ## Decider 53: `exForallExSplitUnsatDecider` (`∃y1. ∀y2. ∃y3. a=b` via `y2 = S(x)` + 2-var 0/S split) -/
+
+private def substY2TermTo2 (rep : Term 2) : Term 3 → Term 2
+  | .zero => .zero
+  | .var ⟨0, _⟩ => .var 0
+  | .var ⟨1, _⟩ => rep
+  | .var ⟨2, _⟩ => .var 1
+  | .var ⟨3, _⟩ => .var 2
+  | .succ t => .succ (substY2TermTo2 rep t)
+  | .add a b => .add (substY2TermTo2 rep a) (substY2TermTo2 rep b)
+  | .mul a b => .mul (substY2TermTo2 rep a) (substY2TermTo2 rep b)
+
+private theorem eval_substY2TermTo2 (rep : Term 2) (t : Term 3) (y3 y1 x : Nat) :
+    (substY2TermTo2 rep t).eval (extendEnv y3 (extendEnv y1 (fun _ => x))) =
+    t.eval (extendEnv y3 (extendEnv (rep.eval (extendEnv y3 (extendEnv y1 (fun _ => x)))) (extendEnv y1 (fun _ => x)))) := by
+  induction t with
+  | zero => rfl
+  | var i =>
+    rcases i with ⟨i, _⟩
+    match i with | 0 => rfl | 1 => rfl | 2 => rfl | 3 => rfl
+  | succ t ih => simp [substY2TermTo2, Term.eval, ih]
+  | add a b iha ihb => simp [substY2TermTo2, Term.eval, iha, ihb]
+  | mul a b iha ihb => simp [substY2TermTo2, Term.eval, iha, ihb]
+
+private def verdictExForallExSplitUnsat : Formula 0 → Verdict
+  | .ex (.not (.ex (.not (.ex (.eq a b))))) =>
+    let reps : List (Term 2) := [.succ (.var 2), .succ (.succ (.var 2))]
+    if reps.any (fun rep =>
+         let a' := substY2TermTo2 rep a
+         let b' := substY2TermTo2 rep b
+         polyStrictNeq (by omega) a' b' ||
+         isEqUnsat2Case a' b' ||
+         isEqUnsat2Split2 0 1 a' b' || isEqUnsat2Split2 1 0 a' b') then .unsat
+    else .unknown
+  | _ => .unknown
+
+private theorem verdictExForallExSplitUnsat_sound (φ : Formula 0) :
+    (verdictExForallExSplitUnsat φ).Holds φ := by
+  match φ with
+  | .ex (.not (.ex (.not (.ex (.eq a b))))) =>
+    simp only [verdictExForallExSplitUnsat]
+    split
+    · rename_i h
+      simp only [List.any_eq_true, Bool.or_eq_true] at h
+      obtain ⟨rep, hrmem, hdisj⟩ := h
+      have hm0 : mentionsVar 0 rep = false ∧ mentionsVar 1 rep = false := by
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hrmem
+        rcases hrmem with rfl | rfl <;> decide
+      intro x ⟨y1, hall⟩
+      let y2v := rep.eval (extendEnv 0 (extendEnv 0 (fun _ => x)))
+      have ⟨y3, heq⟩ := Classical.byContradiction fun hne => hall ⟨y2v, hne⟩
+      let env : Fin 3 → Nat := extendEnv y3 (extendEnv y1 (fun _ => x))
+      have hrep : rep.eval env = y2v := by
+        have s1 := eval_indep_of_not_mentions 0 rep hm0.1 env (extendEnv 0 (extendEnv y1 (fun _ => x)))
+          (fun ⟨i, _⟩ hi => by match i with | 0 => exact absurd rfl hi | 1 => rfl | 2 => rfl)
+        have s2 := eval_indep_of_not_mentions 1 rep hm0.2 (extendEnv 0 (extendEnv y1 (fun _ => x)))
+          (extendEnv 0 (extendEnv 0 (fun _ => x)))
+          (fun ⟨i, _⟩ hi => by match i with | 0 => rfl | 1 => exact absurd rfl hi | 2 => rfl)
+        exact s1.trans s2
+      have heq' : (substY2TermTo2 rep a).eval env = (substY2TermTo2 rep b).eval env := by
+        rw [eval_substY2TermTo2, eval_substY2TermTo2, hrep]; exact heq
+      rcases hdisj with ((hp | h2) | h01) | h10
+      · exact polyStrictNeq_sound (by omega) _ _ hp env heq'
+      · exact isEqUnsat2Case_sound _ _ h2 env heq'
+      · exact isEqUnsat2Split2_sound 0 1 _ _ h01 env heq'
+      · exact isEqUnsat2Split2_sound 1 0 _ _ h10 env heq'
+    · trivial
+  | .eq _ _ | .not _ | .and _ _
+  | .ex (.eq _ _) | .ex (.and _ _) | .ex (.ex _)
+  | .ex (.not (.eq _ _)) | .ex (.not (.not _)) | .ex (.not (.and _ _))
+  | .ex (.not (.ex (.eq _ _))) | .ex (.not (.ex (.and _ _))) | .ex (.not (.ex (.ex _)))
+  | .ex (.not (.ex (.not (.eq _ _)))) | .ex (.not (.ex (.not (.not _)))) | .ex (.not (.ex (.not (.and _ _))))
+  | .ex (.not (.ex (.not (.ex (.not _))))) | .ex (.not (.ex (.not (.ex (.and _ _))))) | .ex (.not (.ex (.not (.ex (.ex _))))) =>
+    trivial
+
+def exForallExSplitUnsatDecider : Decider :=
+  ⟨verdictExForallExSplitUnsat, verdictExForallExSplitUnsat_sound⟩
+
+/-! ## Decider 54: `forall1Ex1Forall1UnsatDecider` (`∀y1. ∃y2. ∀y3. a≠b` UNSAT via `y1=1`, `y3=t(y2,x)`) -/
+
+private def y3OfY2XCands : List (Term 3) :=
+  let y2 : Term 3 := .var 1
+  let x : Term 3 := .var 3
+  [ .zero, y2, x, .add y2 x, .mul y2 x, .succ y2, .succ x, .succ (.add y2 x) ]
+
+private def verdictForall1Ex1Forall1Unsat : Formula 0 → Verdict
+  | .not (.ex (.not (.ex (.not (.ex (.eq a b)))))) =>
+    ([0, 1] : List Nat).any (fun cy1 =>
+      let a1 := substVar 2 (constTerm cy1) a
+      let b1 := substVar 2 (constTerm cy1) b
+      y3OfY2XCands.any fun t3 =>
+        polyIdentEq (by omega) (substVar 0 t3 a1) (substVar 0 t3 b1)) |> fun ok =>
+      if ok then .unsat else .unknown
+  | _ => .unknown
+
+private theorem verdictForall1Ex1Forall1Unsat_sound (φ : Formula 0) :
+    (verdictForall1Ex1Forall1Unsat φ).Holds φ := by
+  match φ with
+  | .not (.ex (.not (.ex (.not (.ex (.eq a b)))))) =>
+    simp only [verdictForall1Ex1Forall1Unsat]
+    split
+    · rename_i h
+      simp only [List.any_eq_true] at h
+      obtain ⟨cy1, _, t3, ht3mem, hid⟩ := h
+      have hm0 : mentionsVar 0 t3 = false := by
+        simp only [y3OfY2XCands, List.mem_cons, List.not_mem_nil, or_false] at ht3mem
+        rcases ht3mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+      intro x hall
+      apply hall
+      refine ⟨cy1, fun ⟨y2, hnot3⟩ => ?_⟩
+      let env0 : Fin 4 → Nat := extendEnv 0 (extendEnv y2 (extendEnv cy1 (fun _ => x)))
+      let y3v := t3.eval env0
+      let env : Fin 4 → Nat := extendEnv y3v (extendEnv y2 (extendEnv cy1 (fun _ => x)))
+      have hrep3 : env 0 = t3.eval env := by
+        simp only [env, extendEnv, y3v]
+        exact eval_indep_of_not_mentions 0 t3 hm0 env0 env
+          (fun ⟨i, _⟩ hi => by match i with | 0 => exact absurd rfl hi | 1 => rfl | 2 => rfl | 3 => rfl)
+      have hrep1 : env 2 = (constTerm cy1).eval env := by simp [env, extendEnv, eval_constTerm]
+      have heq := polyIdentEq_sound (by omega) _ _ hid env
+      rw [eval_substVar 0 t3 env hrep3, eval_substVar 0 t3 env hrep3,
+          eval_substVar 2 (constTerm cy1) env hrep1, eval_substVar 2 (constTerm cy1) env hrep1] at heq
+      exact hnot3 ⟨y3v, heq⟩
+    · trivial
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.and _ _)) | .not (.ex (.ex _))
+  | .not (.ex (.not (.eq _ _))) | .not (.ex (.not (.not _))) | .not (.ex (.not (.and _ _)))
+  | .not (.ex (.not (.ex (.eq _ _)))) | .not (.ex (.not (.ex (.and _ _)))) | .not (.ex (.not (.ex (.ex _))))
+  | .not (.ex (.not (.ex (.not (.eq _ _))))) | .not (.ex (.not (.ex (.not (.not _))))) | .not (.ex (.not (.ex (.not (.and _ _)))))
+  | .not (.ex (.not (.ex (.not (.ex (.not _)))))) | .not (.ex (.not (.ex (.not (.ex (.and _ _)))))) | .not (.ex (.not (.ex (.not (.ex (.ex _)))))) =>
+    trivial
+
+def forall1Ex1Forall1UnsatDecider : Decider :=
+  ⟨verdictForall1Ex1Forall1Unsat, verdictForall1Ex1Forall1Unsat_sound⟩
+
+/-! ## Decider 55: `notExEqFactorXUnsatDecider` (`¬∃y1. x*S(y1) = ...*x*...` UNSAT via `extractFactorVar`) -/
+
+private def isNestedCommonXSat1 (a b : Term 1) : Bool :=
+  let oneDir (u v : Term 1) : Bool :=
+    match u with
+    | .mul (.var ⟨1, _⟩) (.succ (.var ⟨0, _⟩)) =>
+      match extractFactorVar 1 v with
+      | some rhs => !mentionsVar 0 rhs && polyStrictNeq (by omega) .zero (substVar 1 (.succ (.var 1)) rhs)
+      | none => false
+    | .mul (.succ (.var ⟨0, _⟩)) (.var ⟨1, _⟩) =>
+      match extractFactorVar 1 v with
+      | some rhs => !mentionsVar 0 rhs && polyStrictNeq (by omega) .zero (substVar 1 (.succ (.var 1)) rhs)
+      | none => false
+    | _ => false
+  oneDir a b || oneDir b a
+
+private theorem isNestedCommonXSat1_sound (a b : Term 1) (h : isNestedCommonXSat1 a b = true) (x : Nat) :
+    ∃ y1, a.eval (extendEnv y1 (fun _ => x)) = b.eval (extendEnv y1 (fun _ => x)) := by
+  have solve : ∀ rhs : Term 1, mentionsVar 0 rhs = false →
+      polyStrictNeq (by omega) .zero (substVar 1 (.succ (.var 1)) rhs) = true →
+      ∃ y1, x * (y1 + 1) = x * rhs.eval (extendEnv y1 (fun _ => x)) := by
+    intro rhs hnm hpos
+    cases x with
+    | zero => exact ⟨0, by simp⟩
+    | succ k =>
+      let r := rhs.eval (extendEnv 0 (fun _ => k + 1))
+      have hr_pos : 0 < r := by
+        let env' : Fin 2 → Nat := extendEnv 0 (fun _ => k)
+        have hne := polyStrictNeq_sound (by omega) _ _ hpos env'
+        have hfun : (fun i => if i = 1 then (Term.succ (.var 1)).eval env' else env' i) =
+                    extendEnv 0 (fun _ => k + 1) := by
+          funext ⟨i, _⟩; match i with | 0 => rfl | 1 => rfl
+        rw [eval_substVar_upd 1 (Term.succ (.var 1)) env' rhs, hfun] at hne
+        simp only [Term.eval] at hne; omega
+      refine ⟨r - 1, ?_⟩
+      have hind := eval_indep_of_not_mentions 0 rhs hnm
+        (extendEnv (r - 1) (fun _ => k + 1)) (extendEnv 0 (fun _ => k + 1))
+        (fun ⟨i, _⟩ hi => by match i with | 0 => exact absurd rfl hi | 1 => rfl)
+      rw [hind]; change (k + 1) * (r - 1 + 1) = (k + 1) * r; congr 1; omega
+  have oneDir_sound : ∀ u v : Term 1,
+      (match u with
+       | .mul (.var ⟨1, _⟩) (.succ (.var ⟨0, _⟩)) =>
+         match extractFactorVar 1 v with
+         | some rhs => !mentionsVar 0 rhs && polyStrictNeq (by omega) .zero (substVar 1 (.succ (.var 1)) rhs)
+         | none => false
+       | .mul (.succ (.var ⟨0, _⟩)) (.var ⟨1, _⟩) =>
+         match extractFactorVar 1 v with
+         | some rhs => !mentionsVar 0 rhs && polyStrictNeq (by omega) .zero (substVar 1 (.succ (.var 1)) rhs)
+         | none => false
+       | _ => false) = true →
+      ∃ y1, u.eval (extendEnv y1 (fun _ => x)) = v.eval (extendEnv y1 (fun _ => x)) := by
+    intro u v hm
+    cases u with
+    | mul u1 u2 =>
+      cases u1 with
+      | var i1 =>
+        rcases i1 with ⟨i1, _⟩
+        match i1 with
+        | 1 =>
+          cases u2 with
+          | succ u2' =>
+            cases u2' with
+            | var i2 =>
+              rcases i2 with ⟨i2, _⟩
+              match i2 with
+              | 0 =>
+                cases hq : extractFactorVar 1 v with
+                | none => simp [hq] at hm
+                | some rhs =>
+                  simp only [hq, Bool.and_eq_true, Bool.not_eq_true'] at hm
+                  obtain ⟨y1, hy1⟩ := solve rhs hm.1 hm.2
+                  refine ⟨y1, ?_⟩
+                  rw [extractFactorVar_sound 1 v rhs hq]
+                  exact hy1
+              | 1 => simp at hm
+            | zero | succ _ | add _ _ | mul _ _ => simp at hm
+          | zero | var _ | add _ _ | mul _ _ => simp at hm
+        | 0 => simp at hm
+      | succ u1' =>
+        cases u1' with
+        | var i1 =>
+          rcases i1 with ⟨i1, _⟩
+          match i1 with
+          | 0 =>
+            cases u2 with
+            | var i2 =>
+              rcases i2 with ⟨i2, _⟩
+              match i2 with
+              | 1 =>
+                cases hq : extractFactorVar 1 v with
+                | none => simp [hq] at hm
+                | some rhs =>
+                  simp only [hq, Bool.and_eq_true, Bool.not_eq_true'] at hm
+                  obtain ⟨y1, hy1⟩ := solve rhs hm.1 hm.2
+                  refine ⟨y1, ?_⟩
+                  rw [extractFactorVar_sound 1 v rhs hq]
+                  simp only [Term.eval, extendEnv]; rw [Nat.mul_comm]; exact hy1
+              | 0 => simp at hm
+            | zero | succ _ | add _ _ | mul _ _ => simp at hm
+          | 1 => simp at hm
+        | zero | succ _ | add _ _ | mul _ _ => simp at hm
+      | zero | add _ _ | mul _ _ => simp at hm
+    | zero | var _ | succ _ | add _ _ => simp at hm
+  simp only [isNestedCommonXSat1, Bool.or_eq_true] at h
+  rcases h with hl | hr
+  · exact oneDir_sound a b hl
+  · obtain ⟨y1, hy1⟩ := oneDir_sound b a hr
+    exact ⟨y1, hy1.symm⟩
+
+private def verdictNotExEqFactorXUnsat : Formula 0 → Verdict
+  | .not (.ex (.eq a b)) =>
+    if isNestedCommonXSat1 a b then .unsat else .unknown
+  | _ => .unknown
+
+private theorem verdictNotExEqFactorXUnsat_sound (φ : Formula 0) :
+    (verdictNotExEqFactorXUnsat φ).Holds φ := by
+  match φ with
+  | .not (.ex (.eq a b)) =>
+    simp only [verdictNotExEqFactorXUnsat]
+    split
+    · rename_i h; intro x hnot; exact hnot (isNestedCommonXSat1_sound a b h x)
+    · trivial
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.not _)) | .not (.ex (.and _ _)) | .not (.ex (.ex _)) => trivial
+
+def notExEqFactorXUnsatDecider : Decider :=
+  ⟨verdictNotExEqFactorXUnsat, verdictNotExEqFactorXUnsat_sound⟩
+
+/-! ## Decider 56: `notExExMonoRhsWitnessDecider` (`¬∃y1.∃y2. x = rhs(y1,y2)` where `rhs ≥ y1, y2`) -/
+
+private def termGeVar2 (i : Fin 3) : Term 2 → Bool
+  | .var j => j == i
+  | .mul (.var j1) (.var j2) => j1 == i && j2 == i
+  | .succ t => termGeVar2 i t
+  | .add a b => termGeVar2 i a || termGeVar2 i b
+  | _ => false
+
+private theorem termGeVar2_sound (i : Fin 3) (t : Term 2) (h : termGeVar2 i t = true)
+    (env : Fin 3 → Nat) : env i ≤ t.eval env := by
+  induction t with
+  | var j =>
+    simp only [termGeVar2, beq_iff_eq] at h; subst h; exact Nat.le_refl _
+  | mul a b =>
+    cases a with
+    | var j1 =>
+      cases b with
+      | var j2 =>
+        simp only [termGeVar2, Bool.and_eq_true, beq_iff_eq] at h
+        rcases h with ⟨rfl, rfl⟩
+        simp only [Term.eval]
+        exact Nat.le_mul_self (env j2)
+      | zero | succ _ | add _ _ | mul _ _ => simp [termGeVar2] at h
+    | zero | succ _ | add _ _ | mul _ _ => simp [termGeVar2] at h
+  | succ t ih =>
+    simp only [termGeVar2] at h
+    have := ih h; simp only [Term.eval]; omega
+  | add a b iha ihb =>
+    simp only [termGeVar2, Bool.or_eq_true] at h
+    simp only [Term.eval]
+    rcases h with ha | hb
+    · have := iha ha; omega
+    · have := ihb hb; omega
+  | zero => simp [termGeVar2] at h
+
+private def checkMonoRhsDir (lhs rhs : Term 2) (c : Nat) : Bool :=
+  match lhs with
+  | .var ⟨2, _⟩ =>
+    termGeVar2 0 rhs && termGeVar2 1 rhs &&
+    (List.range (c + 1)).all fun y1 =>
+      (List.range (c + 1)).all fun y2 =>
+        rhs.eval (extendEnv y2 (extendEnv y1 (fun _ => c))) != c
+  | _ => false
+
+private theorem checkMonoRhsDir_sound (lhs rhs : Term 2) (c : Nat) (h : checkMonoRhsDir lhs rhs c = true)
+    (y1 y2 : Nat) :
+    lhs.eval (extendEnv y2 (extendEnv y1 (fun _ => c))) ≠
+    rhs.eval (extendEnv y2 (extendEnv y1 (fun _ => c))) := by
+  cases lhs with
+  | var i =>
+    rcases i with ⟨iv, _⟩
+    match iv with
+    | 2 =>
+      simp only [checkMonoRhsDir, Bool.and_eq_true] at h
+      rcases h with ⟨⟨hg0, hg1⟩, hall⟩
+      intro heq
+      have hy2 : y2 ≤ rhs.eval (extendEnv y2 (extendEnv y1 (fun _ => c))) :=
+        termGeVar2_sound 0 rhs hg0 (extendEnv y2 (extendEnv y1 (fun _ => c)))
+      have hy1 : y1 ≤ rhs.eval (extendEnv y2 (extendEnv y1 (fun _ => c))) :=
+        termGeVar2_sound 1 rhs hg1 (extendEnv y2 (extendEnv y1 (fun _ => c)))
+      simp only [Term.eval, extendEnv] at heq
+      simp only [List.all_eq_true, List.mem_range, bne_iff_ne, ne_eq] at hall
+      exact hall y1 (by omega) y2 (by omega) heq.symm
+    | 0 | 1 => simp [checkMonoRhsDir] at h
+  | zero | succ _ | add _ _ | mul _ _ => simp [checkMonoRhsDir] at h
+
+private def verdictNotExExMonoRhsWitness : Formula 0 → Verdict
+  | .not (.ex (.ex (.eq a b))) =>
+    verdictOfFindNat 12 fun c => checkMonoRhsDir a b c || checkMonoRhsDir b a c
+  | _ => .unknown
+
+private theorem verdictNotExExMonoRhsWitness_sound (φ : Formula 0) :
+    (verdictNotExExMonoRhsWitness φ).Holds φ := by
+  match φ with
+  | .not (.ex (.ex (.eq a b))) =>
+    simp only [verdictNotExExMonoRhsWitness]
+    apply verdictOfFindNat_sound
+    intro c hc ⟨y1, y2, heq⟩
+    simp only [Bool.or_eq_true] at hc
+    rcases hc with hl | hr
+    · exact checkMonoRhsDir_sound a b c hl y1 y2 heq
+    · exact checkMonoRhsDir_sound b a c hr y1 y2 heq.symm
+  | .eq _ _ | .and _ _ | .ex _
+  | .not (.eq _ _) | .not (.not _) | .not (.and _ _)
+  | .not (.ex (.eq _ _)) | .not (.ex (.not _)) | .not (.ex (.and _ _))
+  | .not (.ex (.ex (.not _))) | .not (.ex (.ex (.and _ _))) | .not (.ex (.ex (.ex _))) =>
+    trivial
+
+def notExExMonoRhsWitnessDecider : Decider :=
+  ⟨verdictNotExExMonoRhsWitness, verdictNotExExMonoRhsWitness_sound⟩
+
+/-! ## Size 14 Fast Pipeline (Round 13) -/
 
 def ds14Fast (k : Nat) : List Decider :=
   [ pnfDecider, higherLinearElimDecider, notExParamExtDecider, notExAndWitnessDecider
@@ -6509,7 +6877,7 @@ def ds14Fast (k : Nat) : List Decider :=
   , forallExDiv2DomDecider, exForallEqBoundDecider k, exForallEq2Decider, exNotExExDomDecider
   , exNotExExGridDomDecider, exExPosDecider, exExPosXSplitDecider, polyPosDecider
   , evalExactDecider 3 12 k
-  -- Round 6–12 late-stage deciders (only run on remaining holdouts!):
+  -- Round 6–13 late-stage deciders (only run on remaining holdouts!):
   , quadSandwichDecider
   , conicDiscDecider
   , notExAndExEqWitnessDecider
@@ -6542,6 +6910,10 @@ def ds14Fast (k : Nat) : List Decider :=
   , exNotEqForceTwoZeroUnsatDecider
   , forall1Ex1NotEqEqUnsatDecider
   , exForall2AndEqUnsatDecider
-  , exNotExExAndNotEqEqUnsatDecider ]
+  , exNotExExAndNotEqEqUnsatDecider
+  , exForallExSplitUnsatDecider
+  , forall1Ex1Forall1UnsatDecider
+  , notExEqFactorXUnsatDecider
+  , notExExMonoRhsWitnessDecider ]
 
 end RayoFOA

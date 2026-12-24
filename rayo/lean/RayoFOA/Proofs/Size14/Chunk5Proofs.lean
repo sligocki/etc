@@ -2,6 +2,7 @@ import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.LinearCombination
 import RayoFOA.Proofs.Size14.Chunk5CurvesA
 import RayoFOA.Proofs.Size14.Chunk5CurvesQR
+import RayoFOA.Proofs.Size14.Chunk5Rank0
 import RayoFOA.Proofs.Size14.DiophantineHypotheses
 import RayoFOA.Proofs.Size14.Chunk5_3a0a0
 import RayoFOA.Proofs.Size14.Chunk5_3a0a4
@@ -269,8 +270,8 @@ theorem s14_c5_5_t1_0_bound (H : Size14DiophantineHypotheses) (φ : Formula 0)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_A63 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_A51 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B66 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
-  · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_mordell_8 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
-  · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_mordell_9 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
+  · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_rank0_mordell8 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
+  · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_rank0_mordell9 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B68 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_ell_15 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
 
@@ -283,8 +284,8 @@ theorem s14_c5_5_t1_1_bound (H : Size14DiophantineHypotheses) (φ : Formula 0)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_A51 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B66 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_A63 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
-  · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_mordell_8 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
-  · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_mordell_9 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
+  · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_rank0_mordell8 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
+  · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_rank0_mordell9 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B68 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_ell_15 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B15 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
@@ -349,7 +350,7 @@ theorem s14_c5_5_t3_1a_bound (H : Size14DiophantineHypotheses) (φ : Formula 0)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_A62 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_ell_16 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B57 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
-  · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_ell_10 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
+  · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_rank0_ell10 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_C42 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B59 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B18 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
@@ -371,7 +372,7 @@ theorem s14_c5_5_t3_1b_bound (H : Size14DiophantineHypotheses) (φ : Formula 0)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => by simp only [Formula.eval, Term.eval, extendEnv] at heq; match y with | 0 => omega | 1 => omega | 2 => omega | 3 => omega | 4 => omega | m + 5 => (cases x with | zero => nlinarith | succ v' => (have h1 := Nat.mul_le_mul_left (v' + 1) (by nlinarith : 2 * (2 * (m + 5) + 1) + 1 ≤ (m + 5) * (m + 5)); nlinarith))
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B19 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B20 x y (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
-  · exact bound14_of_unsat fun x ⟨y, heq⟩ => H.h_ell_10 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
+  · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_rank0_ell10 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq ⊢; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_B59 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_C42 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)
   · exact bound14_of_unsat fun x ⟨y, heq⟩ => curve_A12 y x (by simp only [Formula.eval, Term.eval, extendEnv] at heq; zify at heq; first | linear_combination heq | linear_combination -heq)

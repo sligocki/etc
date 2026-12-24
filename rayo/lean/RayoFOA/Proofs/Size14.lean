@@ -46,7 +46,10 @@ import RayoFOA.Proofs.Size14.Chunk4aNoG3
 import RayoFOA.Proofs.Size14.Chunk4aProofs
 import RayoFOA.Proofs.Size14.Chunk4b
 import RayoFOA.Proofs.Size14.Chunk4bProofs
+import RayoFOA.Proofs.Size14.Chunk5CurvesA
+import RayoFOA.Proofs.Size14.Chunk5CurvesQR
 import RayoFOA.Proofs.Size14.Chunk5Defs
+import RayoFOA.Proofs.Size14.Chunk5Helpers
 import RayoFOA.Proofs.Size14.Chunk5Proofs
 import RayoFOA.Proofs.Size14.Chunk5_1_v0_add
 import RayoFOA.Proofs.Size14.Chunk5_1_v0_m1
@@ -206,6 +209,7 @@ import RayoFOA.Proofs.Size14.Chunk8b3d5
 import RayoFOA.Proofs.Size14.Chunk8bProofs
 import RayoFOA.Proofs.Size14.Common
 import RayoFOA.Proofs.Size14.ConstructorSplit
+import RayoFOA.Proofs.Size14.DiophantineHypotheses
 import RayoFOA.Proofs.Size14.Split
 
 /-!
@@ -215,7 +219,7 @@ import RayoFOA.Proofs.Size14.Split
 - `champ14Rayo`: `∃y1. S(x * S(S(y1))) = y1 * S(y1 * y1)` — size 14, `UniqueSol = 67`
 - `champ14Mayo`: `∃y1. S(y1 * (y1 * y1)) = x * S(S(S(y1)))` — size 14, `MinSol = 77`
 
-## Chunk Status (all 208 modules verified under hard 18 GB RSS cap)
+## Chunk Status (all 212 modules verified under hard 18 GB RSS cap, 0 `sorry`)
 - `Champions`: **100% proven (0 `sorry`)**
 - `Chunk1a` (`eq`, `not(eq)`): **0 holdouts (0 `sorry`)**
 - `Chunk1b` (`not(and)`, `and` 3..4): **5 / 5 proven (0 `sorry`)**
@@ -225,7 +229,7 @@ import RayoFOA.Proofs.Size14.Split
 - `Chunk3*` (`not(ex(not(...)))`): **32 / 32 proven (0 `sorry`)**
 - `Chunk4a*` (`not(ex(ex(eq)))`): **69 / 69 proven (0 `sorry`)**
 - `Chunk4b*` (`not(ex(ex(and|not|ex)))`): **49 / 49 proven (0 `sorry`)**
-- `Chunk5*` (`ex(eq)`): **45 / 230 proven**, **185 hard genus-1 / Thue / Pell curves isolated** in `Chunk5Proofs.lean`
+- `Chunk5*` (`ex(eq)`): **194 / 230 unconditionally proven**, **36 covered by 15 generalized elliptic-curve premises** (`Size14DiophantineHypotheses`, 0 `sorry`)
 - `Chunk6*` (`ex(and)`): **70 / 70 proven (0 `sorry`)**
 - `Chunk7a*` (`ex(not(eq))`): **0 holdouts (0 `sorry`)**
 - `Chunk7b*` (`ex(not(and))`, `ex(not(ex(and|not|ex)))`): **46 / 46 proven (0 `sorry`)**
@@ -233,8 +237,9 @@ import RayoFOA.Proofs.Size14.Split
 - `Chunk8a*` (`ex(ex(eq))`): **42 / 42 proven (0 `sorry`)**
 - `Chunk8b*` (`ex(ex(and|not|ex))`): **39 / 39 proven (0 `sorry`)**
 
-**Total**: 485 / 670 individual holdouts proven across all 208 verified Size 14 modules;
-every chunk except the 185 hard Diophantine curves in `Chunk5Proofs.lean` is 100% `sorry`-free.
+**Total**: 634 / 670 individual holdouts unconditionally proven (0 `sorry`);
+the final 36 holdouts reduce to 15 explicit genus-1 elliptic-curve premises in
+`RayoFOA.Proofs.Size14.DiophantineHypotheses`.
 -/
 
 namespace RayoFOA

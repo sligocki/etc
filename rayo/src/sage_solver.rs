@@ -459,11 +459,16 @@ def solve_elliptic(a, b1, b0, c3, c2, c1, c0, swapped):
     return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
 
 def solve_conic(c20, c11, c02, c10, c01, c00):
+    res = solve_conic_oriented(c20, c11, c02, c10, c01, c00, False)
+    if res != 'UNKNOWN':
+        return res
+    return solve_conic_oriented(c02, c11, c20, c01, c10, c00, True)
+
+def solve_conic_oriented(c20, c11, c02, c10, c01, c00, swapped):
     # Handle c02 == 0
-    swapped = False
     if c02 == 0 and c20 != 0:
         c20, c02, c10, c01 = c02, c20, c01, c10
-        swapped = True
+        swapped = not swapped
     if c02 == 0:
         # c11 * x * y + c10 * x + c01 * y + c00 = 0
         # (c11*x + c01)*(c11*y + c10) = c10*c01 - c11*c00
@@ -558,13 +563,136 @@ def solve_conic(c20, c11, c02, c10, c01, c00):
                 xs.add(res)
         return 'SOLS ' + ','.join(str(k) for k in sorted(xs))
     try:
-        # Check if norm equation x^2 - A*y^2 = N has ANY integer solution in Q(sqrt(A))
-        # Note: U^2 - 4*A*Y^2 = N => norm(U + 2*Y*sqrt(A)) = N in O_K
-        K = QuadraticField(Integer(A).squarefree_part(), 'w')
+        # U^2 - 4*A*Y^2 = N => norm(U + 2*s_A*Y*sqrt(d)) = N in O_K where A = d * s_A^2
+        d_sf = Integer(A).squarefree_part()
+        s_A = isqrt(Integer(A) // d_sf)
+        K = QuadraticField(d_sf, 'w')
         bnf = pari.bnfinit(K.defining_polynomial())
-        sols = pari.bnfisintnorm(bnf, N)
-        if len(sols) == 0:
+        raw_sols = pari.bnfisintnorm(bnf, N)
+        if len(raw_sols) == 0:
             return 'SOLS '
+        # Check complete mod-(2*M) orbits in the integral basis {1, omega} of O_K
+        # (no division by 2, so multiplication mod 2*M is an exact ring homomorphism!).
+        eps = K.units()[0]
+        u_pos = eps if eps.norm() == 1 else eps * eps
+        sqrt_d_rr = RR(d_sf).sqrt()
+        def real_emb(z):
+            return RR(z[0]) + RR(z[1]) * sqrt_d_rr
+        if real_emb(u_pos) < 0:
+            u_pos = -u_pos
+        if real_emb(u_pos) < 1:
+            u_pos = u_pos**(-1)
+        u_pos_rr = real_emb(u_pos)
+        M = 4 * abs(int(A)) * abs(int(c02))
+        M2 = 2 * M
+        if M2 <= 100000 and u_pos_rr > 1:
+            d_int = int(d_sf)
+            d_mod4_1 = (d_int % 4 == 1)
+            t_quad = (d_int - 1) // 4 if d_mod4_1 else d_int
+            def to_ok_coords(z):
+                a, b = z[0], z[1]
+                if d_mod4_1:
+                    c1 = int(2 * b)
+                    c0 = int(a - b)
+                else:
+                    c0 = int(a)
+                    c1 = int(b)
+                return c0, c1
+            e0, e1 = to_ok_coords(u_pos)
+            e0_m, e1_m = e0 % M2, e1 % M2
+            seeds = []
+            for rs in raw_sols:
+                z = K(rs)
+                for zc in (z, z.galois_conjugate()):
+                    seeds.append(zc)
+                    seeds.append(-zc)
+            two_sA = 2 * int(s_A)
+            two_A = 2 * int(A)
+            two_c02 = 2 * int(c02)
+            all_seeds_resolved = True
+            found_nat_xs = set()
+            for z0 in seeds:
+                z0_rr = real_emb(z0)
+                z0_conj_abs = abs(real_emb(z0.galois_conjugate()))
+                # Since we include `z0.galois_conjugate()` in `seeds` and check both `±Y` in `check_xy`,
+                # checking `k >= 0` for all seeds covers all `k ∈ Z`!
+                if z0_rr < 0:
+                    # `2 * U_k = z0_rr * u_pos^k + z0_conj * u_pos^(-k) -> -inf` as k -> +inf!
+                    # Only finitely many `k >= 0` can have `U_k >= B` (needed for `x >= 0`).
+                    z_cur = z0
+                    upow = RR(1)
+                    bounded_ok = False
+                    for step in range(200):
+                        if z0_rr * upow + z0_conj_abs < RR(2 * int(B)) - RR(1):
+                            bounded_ok = True
+                            break
+                        if z_cur[0].denominator() == 1 and z_cur[1].denominator() == 1:
+                            U_val = int(z_cur[0])
+                            b_val = int(z_cur[1])
+                            if b_val % two_sA == 0 and (U_val - int(B)) % two_A == 0:
+                                xv = (U_val - int(B)) // two_A
+                                Yv = b_val // two_sA
+                                for Ys in (Yv, -Yv):
+                                    res = check_xy(xv, Ys)
+                                    if res is not None:
+                                        found_nat_xs.add(res)
+                        z_cur = z_cur * u_pos
+                        upow *= u_pos_rr
+                    if not bounded_ok:
+                        all_seeds_resolved = False
+                else:
+                    # `z0_rr >= 0`: check full mod-M2 cycle for congruence hits
+                    c0_0, c1_0 = to_ok_coords(z0)
+                    c0, c1 = c0_0 % M2, c1_0 % M2
+                    start_state = (c0, c1)
+                    z_cur = z0
+                    completed = False
+                    hit_cong = False
+                    for step in range(4000):
+                        if d_mod4_1:
+                            int_ok = (c1 % 2 == 0)
+                            U_mod = (c0 + c1 // 2) % M if int_ok else 0
+                            b_mod = (c1 // 2) % M if int_ok else 0
+                        else:
+                            int_ok = True
+                            U_mod = c0 % M
+                            b_mod = c1 % M
+                        if int_ok and b_mod % two_sA == 0 and (U_mod - int(B)) % two_A == 0:
+                            x_mod = ((U_mod - int(B)) // two_A) % abs(two_c02)
+                            Y_mod = (b_mod // two_sA) % abs(two_c02)
+                            if (Y_mod - int(c11) * x_mod - int(c01)) % two_c02 == 0 or (-Y_mod - int(c11) * x_mod - int(c01)) % two_c02 == 0:
+                                hit_cong = True
+                                if step <= 30:
+                                    U_val = int(z_cur[0])
+                                    Y_val = int(z_cur[1]) // two_sA
+                                    if (U_val - int(B)) % two_A == 0:
+                                        xv = (U_val - int(B)) // two_A
+                                        for Ys in (Y_val, -Y_val):
+                                            res = check_xy(xv, Ys)
+                                            if res is not None:
+                                                found_nat_xs.add(res)
+                                                if len(found_nat_xs) >= 2:
+                                                    xs_s = sorted(found_nat_xs)
+                                                    return f'MULT {xs_s[0]},{xs_s[1]}'
+                        if d_mod4_1:
+                            nc0 = (c0 * e0_m + t_quad * c1 * e1_m) % M2
+                            nc1 = (c0 * e1_m + c1 * e0_m + c1 * e1_m) % M2
+                        else:
+                            nc0 = (c0 * e0_m + d_int * c1 * e1_m) % M2
+                            nc1 = (c0 * e1_m + c1 * e0_m) % M2
+                        c0, c1 = nc0, nc1
+                        if step < 30:
+                            z_cur = z_cur * u_pos
+                        if (c0, c1) == start_state:
+                            completed = True
+                            break
+                    if not completed or hit_cong:
+                        all_seeds_resolved = False
+            if len(found_nat_xs) >= 2:
+                xs_s = sorted(found_nat_xs)
+                return f'MULT {xs_s[0]},{xs_s[1]}'
+            if all_seeds_resolved:
+                return 'SOLS ' + ','.join(str(k) for k in sorted(found_nat_xs))
     except Exception:
         pass
     return 'UNKNOWN'
@@ -753,6 +881,51 @@ def solve_multivar(expr_str, num_y, negated):
 
     if check_always_solvable():
         return 'SOLS ' if negated else 'INF'
+
+    # Fixed-`x` elliptic-curve & conic refutation for `¬(∃y1 ∃y2. F(x, y1, y2) = 0)`:
+    # If two distinct `x0 ∈ 0..=10` have NO `(y1, y2) ∈ N^2` solution, return `MULT x1,x2`.
+    if negated and num_y == 2:
+        y1, y2 = ys[0], ys[1]
+        wit_xs = []
+        for x0 in range(0, 11):
+            F0 = F.subs({x: x0})
+            if F0 == 0:
+                continue
+            d1 = F0.degree(y1)
+            d2 = F0.degree(y2)
+            unsat_here = False
+            # Try Weierstrass elliptic curve in (y1, y2) or (y2, y1)
+            for (u_v, v_v, du, dv) in ((y1, y2, d1, d2), (y2, y1, d2, d1)):
+                if dv == 2 and du == 3:
+                    a_p = F0.coefficient({v_v: 2})
+                    b_p = F0.coefficient({v_v: 1})
+                    c_p = F0.subs({v_v: 0})
+                    if a_p.is_constant() and b_p.degree(u_v) <= 1 and c_p.degree(u_v) == 3:
+                        a_i = int(a_p)
+                        b1_i = int(b_p.coefficient({u_v: 1})) if b_p.degree(u_v) >= 1 else 0
+                        b0_i = int(b_p.subs({u_v: 0}))
+                        c3_i = int(c_p.coefficient({u_v: 3}))
+                        c2_i = int(c_p.coefficient({u_v: 2}))
+                        c1_i = int(c_p.coefficient({u_v: 1}))
+                        c0_i = int(c_p.subs({u_v: 0}))
+                        if solve_elliptic(a_i, b1_i, b0_i, c3_i, c2_i, c1_i, c0_i, False) == 'SOLS ':
+                            unsat_here = True
+                            break
+            # Try conic in (y1, y2) if total degree <= 2
+            if not unsat_here and F0.total_degree() == 2:
+                c20 = int(F0.coefficient({y1: 2}))
+                c11 = int(F0.coefficient({y1: 1, y2: 1}))
+                c02 = int(F0.coefficient({y2: 2}))
+                c10 = int(F0.subs({y2: 0}).coefficient({y1: 1}))
+                c01 = int(F0.subs({y1: 0}).coefficient({y2: 1}))
+                c00 = int(F0.subs({y1: 0, y2: 0}))
+                if solve_conic(c20, c11, c02, c10, c01, c00) == 'SOLS ':
+                    unsat_here = True
+            if unsat_here:
+                wit_xs.append(x0)
+                if len(wit_xs) >= 2:
+                    return f'MULT {wit_xs[0]},{wit_xs[1]}'
+
     return 'UNKNOWN'
 
 cases = [
@@ -880,6 +1053,20 @@ for idx, (kind, args) in enumerate(cases):
             results[idx] = Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
                 MayoEvidence::Unknown,
             )));
+        } else if let Some(mult_str) = rest.strip_prefix("MULT") {
+            let parts: Vec<&str> = mult_str.trim().split(',').collect();
+            if parts.len() == 2 {
+                if let (Ok(a), Ok(b)) = (
+                    parts[0].trim().parse::<u128>(),
+                    parts[1].trim().parse::<u128>(),
+                ) {
+                    if a != b && !is_2var_negated {
+                        results[idx] = Some(Decision::NotUnique(
+                            NotUniqueReason::MultipleSolutions(a.min(b), a.max(b), false),
+                        ));
+                    }
+                }
+            }
         } else if let Some(sols_str) = rest.strip_prefix("SOLS") {
             let sols_str = sols_str.trim();
             let mut xs = BTreeSet::new();

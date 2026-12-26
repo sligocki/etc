@@ -1255,8 +1255,32 @@ fn simplify(f: &Formula, depth: u8) -> Formula {
                     }
                 }
 
-                // Also for `¬(∃y. ¬(a = b))` (i.e. `∀y. a = b`): check `y = 0` and `y = 1`
+                // Universal scope extrusion: `¬(∃y. ¬(A ∧ B))` <=> `A ∧ ¬(∃y. ¬B)` when `y` not in `A`.
                 if let Formula::Not(neg_inner) = ebody.as_ref() {
+                    let bound_bit = 1u64 << bound_var;
+                    let mut conjs = Vec::new();
+                    flatten_and(neg_inner, &mut conjs);
+                    if conjs.len() > 1 {
+                        let mut without_y = Vec::new();
+                        let mut with_y = Vec::new();
+                        for c in &conjs {
+                            if (c.var_mask() & bound_bit) == 0 {
+                                without_y.push(c.shift_down_above(bound_var));
+                            } else {
+                                with_y.push((*c).clone());
+                            }
+                        }
+                        if !without_y.is_empty() {
+                            if !with_y.is_empty() {
+                                without_y.push(Formula::not(Formula::exists(Formula::not(
+                                    rebuild_and(with_y),
+                                ))));
+                            }
+                            return simplify(&rebuild_and(without_y), depth);
+                        }
+                    }
+
+                    // Also for `¬(∃y. ¬(a = b))` (i.e. `∀y. a = b`): check `y = 0` and `y = 1`
                     if let Formula::Eq(a, b) = neg_inner.as_ref() {
                         let eq0 = simplify(
                             &Formula::eq(
@@ -1347,13 +1371,46 @@ fn simplify(f: &Formula, depth: u8) -> Formula {
                 return sbody.shift_down_above(bound_var);
             }
 
-            // Swappable existential elimination: `∃y1. ∃y2. (y1 = t)` with y1 not in t is ⊤
+            // Swappable existential elimination:
+            // `∃y1. ∃y2. (y1 = t)` -> ⊤; `∃y1. ∃y2. (y1 = t ∧ rest)` -> `∃y2. rest[y1 := t]`
             if let Formula::Exists(inner2) = &sbody {
                 if let Formula::Eq(a, b) = inner2.as_ref() {
                     if (*a == Term::Var(bound_var) && (b.var_mask() & bound_bit) == 0)
                         || (*b == Term::Var(bound_var) && (a.var_mask() & bound_bit) == 0)
                     {
                         return tautology();
+                    }
+                } else {
+                    let mut inner_conjs = Vec::new();
+                    flatten_and(inner2, &mut inner_conjs);
+                    if inner_conjs.len() > 1 {
+                        for (idx, c) in inner_conjs.iter().enumerate() {
+                            if let Formula::Eq(a, b) = c {
+                                let repl = if *a == Term::Var(bound_var)
+                                    && (b.var_mask() & bound_bit) == 0
+                                    && b.is_valid_at(depth + 2)
+                                {
+                                    Some(b)
+                                } else if *b == Term::Var(bound_var)
+                                    && (a.var_mask() & bound_bit) == 0
+                                    && a.is_valid_at(depth + 2)
+                                {
+                                    Some(a)
+                                } else {
+                                    None
+                                };
+                                if let Some(r) = repl {
+                                    let r_shifted = r.shift_down_above(bound_var);
+                                    let rem: Vec<Formula> = inner_conjs
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|&(i, _)| i != idx)
+                                        .map(|(_, f)| f.substitute_and_eliminate(bound_var, &r_shifted))
+                                        .collect();
+                                    return simplify(&Formula::exists(rebuild_and(rem)), depth);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3378,8 +3435,10 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
         }
     }
 
-    // 1b. Divisibility / Remainder-Theorem refutation for `(¬)∃y1..yk. lhs = rhs`
-    if eq_is_unsat_by_divisibility(lhs, rhs, num_y, 2) {
+    // 1b. Divisibility / Remainder-Theorem & Quadratic-Reciprocity refutation for `(¬)∃y1..yk. lhs = rhs`
+    if eq_is_unsat_by_divisibility(lhs, rhs, num_y, 2)
+        || has_qr_factor_obstruction(lhs, rhs, num_y)
+    {
         return Some(if negated {
             Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
         } else {
@@ -3404,7 +3463,9 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
                 let x_term = Term::numeral(x as usize);
                 let l_sub = simplify_term(&replace_var_in_term(lhs, 0, &x_term));
                 let r_sub = simplify_term(&replace_var_in_term(rhs, 0, &x_term));
-                if eq_is_unsat_by_divisibility(&l_sub, &r_sub, num_y, 2) {
+                if eq_is_unsat_by_divisibility(&l_sub, &r_sub, num_y, 2)
+                    || has_qr_factor_obstruction(&l_sub, &r_sub, num_y)
+                {
                     obstructed = true;
                 } else if num_y == 2 {
                     let fixed = [(0u8, x as i128)];
@@ -3557,12 +3618,23 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
 
     // 3b. Piecewise (`x = 0, 1, 2 / x = u + 3`) and parity (`x = 0, 1 / 2u+2 / 2u+3`)
     // linear-elimination & symbolic polynomial witnesses for `(¬)∃y1..yk. lhs = rhs`.
-    if existential_always_solvable(lhs, rhs, num_y) {
-        return Some(if negated {
-            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
-        } else {
-            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
-        });
+    // Also handles `¬∃y1..yk. lhs = rhs` when `∃y1..yk` holds for all `x >= u0` (`u0 ∈ 1..=3`),
+    // restricting `sat(¬∃...)` to `{0..u0}` and deciding each `x < u0` directly!
+    if let Some(dec) = decide_existential_piecewise_and_bounded(lhs, rhs, num_y, negated) {
+        return Some(dec);
+    }
+
+    // 3b2. For `¬∃y1..yk. lhs = rhs`, check if `x >= 2` is UNSAT via `eq_is_unsat_by_divisibility`
+    // (including 0 / >=1 case split on a bound variable) -> `InfinitelyMany(UpperBound(2))`.
+    if negated && num_y <= 3 {
+        let x2 = Term::succ(Term::succ(Term::var(0)));
+        let l2 = simplify_term(&replace_var_in_term(lhs, 0, &x2));
+        let r2 = simplify_term(&replace_var_in_term(rhs, 0, &x2));
+        if eq_is_unsat_by_divisibility(&l2, &r2, num_y, 2) {
+            return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                MayoEvidence::UpperBound(BigUint::from(2u32)),
+            )));
+        }
     }
 
     // 3c. For `num_y == 1`: bivariate positivity + quadratic/conic discriminant obstruction
@@ -4567,13 +4639,93 @@ fn decide_ex_conj_bivar(f: &Formula) -> Option<Decision> {
     None
 }
 
+/// Proves `∀ u, v ∈ N. F(v) ≠ G(u)` for a separated equation `d(u, v) = F(v) - G(u)`
+/// (no `u * v` cross terms) when `F(v)` is strictly increasing on `N` and there is a
+/// linear shift `v_lo(u) = a * u + b` such that `0 <= v_lo(u)` and
+/// `F(v_lo(u)) < G(u) < F(v_lo(u) + 1)` for all `u >= u0` (`u0 ∈ 0..=4`),
+/// and no `u < u0` has a root `v ∈ N`.
+fn biv_unsat_monotone_sandwich_in_v(d: &SmallBivar) -> bool {
+    // Must be separated: no cross terms `i >= 1 && j >= 1`
+    if (1..5).any(|i| (1..5).any(|j| d.c[i][j] != 0)) {
+        return false;
+    }
+    // Extract F(v) = sum_{j>=1} d.c[0][j] * v^j and G(u) = -(d.c[0][0] + sum_{i>=1} d.c[i][0] * u^i)
+    // Try both signs (`d` and `-d`)
+    for sign in [1i128, -1i128] {
+        let mut f_coeffs = vec![0i128; 5];
+        for j in 1..5 {
+            f_coeffs[j] = d.c[0][j] * sign;
+        }
+        let mut f = Poly { coeffs: f_coeffs };
+        f.trim();
+        // F must be strictly increasing on N: degree >= 2, all non-constant coeffs >= 0, at least one > 0
+        if f.coeffs.len() < 3 || f.coeffs.iter().skip(1).any(|&c| c < 0) {
+            continue;
+        }
+        let mut g_coeffs = vec![0i128; 5];
+        for i in 0..5 {
+            g_coeffs[i] = -d.c[i][0] * sign;
+        }
+        let mut g = Poly { coeffs: g_coeffs };
+        g.trim();
+        if g.coeffs.len() < 2 {
+            continue;
+        }
+
+        // Compose F(a * u + b)
+        let compose_linear = |poly: &Poly, a: i128, b: i128| -> Option<Poly> {
+            let lin = Poly { coeffs: vec![b, a] };
+            let mut acc = Poly::constant(0);
+            let mut pow = Poly::constant(1);
+            for &c in &poly.coeffs {
+                if c != 0 {
+                    acc = acc.add(&pow.mul(&Poly::constant(c))?)?;
+                }
+                pow = pow.mul(&lin)?;
+            }
+            Some(acc)
+        };
+
+        for a in [1i128, 2] {
+            for b in -2i128..=2 {
+                let Some(f_lo) = compose_linear(&f, a, b) else { continue; };
+                let Some(f_hi) = compose_linear(&f, a, b + 1) else { continue; };
+                let Some(diff_lo) = g.sub(&f_lo) else { continue; };
+                let Some(diff_hi) = f_hi.sub(&g) else { continue; };
+                for u0 in 0..=4i128 {
+                    if a * u0 + b < 0 {
+                        continue;
+                    }
+                    if poly_strictly_pos_from(&diff_lo, u0) && poly_strictly_pos_from(&diff_hi, u0)
+                    {
+                        let small_unsat = (0..u0).all(|u| {
+                            d.eval_at_u(u)
+                                .and_then(|pv| pv.roots_in_nat())
+                                .is_some_and(|s| s.is_empty())
+                        });
+                        if small_unsat {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Proves `∀ u, v ∈ N, d(u, v) ≠ 0` by checking direct positivity, quadratic/conic
-/// discriminant obstruction (in either variable), or grid + shifted positivity.
+/// discriminant obstruction, monotone sandwich (in either variable), or grid + shifted positivity.
 fn biv_never_zero(d: &SmallBivar, bound: i128) -> bool {
     if d.is_strictly_pos_on_nat() || d.neg().is_some_and(|n| n.is_strictly_pos_on_nat()) {
         return true;
     }
-    if biv_unsat_quad_in_v(d) || biv_unsat_quad_in_v(&transpose_bivar(d)) {
+    let dt = transpose_bivar(d);
+    if biv_unsat_quad_in_v(d)
+        || biv_unsat_quad_in_v(&dt)
+        || biv_unsat_monotone_sandwich_in_v(d)
+        || biv_unsat_monotone_sandwich_in_v(&dt)
+    {
         return true;
     }
     for b in 1..=bound {
@@ -4818,6 +4970,186 @@ impl SmallTrivar {
     }
 }
 
+#[derive(Clone, Copy)]
+enum QrSumType {
+    /// `A^2 + 1 >= 1`: every positive factor `F` must have `F mod 8 ∈ {1, 2, 5}`.
+    SqPlus1,
+    /// `A^2 + 2 >= 2`: every positive factor `F` must have `F mod 8 ∈ {1, 2, 3, 6}`.
+    SqPlus2,
+    /// `A^2 + A + 1 >= 1` (`4*t = (2A+1)^2 + 3`): every positive factor `F` must have `F mod 6 ∈ {1, 3}`.
+    SqPlusLinearPlus1,
+    /// `A^2 + 3 >= 3`: every positive factor `F` cannot have `F mod 12 ∈ {5, 10, 11}`.
+    SqPlus3,
+}
+
+impl QrSumType {
+    fn modulus(self) -> u64 {
+        match self {
+            QrSumType::SqPlus1 | QrSumType::SqPlus2 => 8,
+            QrSumType::SqPlusLinearPlus1 => 6,
+            QrSumType::SqPlus3 => 12,
+        }
+    }
+
+    fn is_allowed_factor_mod(self, r: u64) -> bool {
+        match self {
+            QrSumType::SqPlus1 => matches!(r % 8, 1 | 2 | 5),
+            QrSumType::SqPlus2 => matches!(r % 8, 1 | 2 | 3 | 6),
+            QrSumType::SqPlusLinearPlus1 => matches!(r % 6, 1 | 3),
+            QrSumType::SqPlus3 => !matches!(r % 12, 5 | 10 | 11),
+        }
+    }
+}
+
+/// Recognize when a simplified `Term` is `A^2 + 1`, `A^2 + 2`, `A^2 + 3`, or `A^2 + A + 1`.
+fn detect_qr_sum_type(t: &Term) -> Option<QrSumType> {
+    let (k, base) = peel_succ_term(t.clone());
+    match (k, &base) {
+        (1, Term::Mul(a, b)) if a == b => Some(QrSumType::SqPlus1),
+        (2, Term::Mul(a, b)) if a == b => Some(QrSumType::SqPlus2),
+        (3, Term::Mul(a, b)) if a == b => Some(QrSumType::SqPlus3),
+        (1, Term::Mul(a, b)) => {
+            if matches!(b.as_ref(), Term::Succ(inner) if inner.as_ref() == a.as_ref())
+                || matches!(a.as_ref(), Term::Succ(inner) if inner.as_ref() == b.as_ref())
+            {
+                Some(QrSumType::SqPlusLinearPlus1)
+            } else {
+                None
+            }
+        }
+        (1, Term::Add(a, b)) => {
+            // `A + A * A` or `A * A + A`
+            if matches!(b.as_ref(), Term::Mul(p, q) if p == q && p.as_ref() == a.as_ref())
+                || matches!(a.as_ref(), Term::Mul(p, q) if p == q && p.as_ref() == b.as_ref())
+            {
+                Some(QrSumType::SqPlusLinearPlus1)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Factor out a common variable `v` from an additive term `t` if every summand is divisible by `v`,
+/// returning `Some((Var(v), quotient))` so e.g. `x + x * (x + x + x)` yields `[x, 1 + 3x]`.
+fn try_factor_out_var(t: &Term) -> Option<(Term, Term)> {
+    fn div_by_var(t: &Term, v: u8) -> Option<Term> {
+        match t {
+            Term::Var(u) if *u == v => Some(Term::numeral(1)),
+            Term::Add(a, b) => Some(Term::add(div_by_var(a, v)?, div_by_var(b, v)?)),
+            Term::Mul(a, b) => {
+                if let Some(qa) = div_by_var(a, v) {
+                    Some(Term::mul(qa, (**b).clone()))
+                } else {
+                    Some(Term::mul((**a).clone(), div_by_var(b, v)?))
+                }
+            }
+            _ => None,
+        }
+    }
+    let mask = t.var_mask();
+    for v in 0..5u8 {
+        if (mask & (1u64 << v)) != 0 {
+            if let Some(q) = div_by_var(t, v) {
+                return Some((Term::Var(v), simplify_term(&q)));
+            }
+        }
+    }
+    None
+}
+
+/// Collect multiplicative factors of `t`, also factoring out a common variable from `Add` if possible.
+fn collect_qr_factors(t: &Term) -> Vec<Term> {
+    let mut raw = Vec::new();
+    collect_factors(t.clone(), &mut raw);
+    let mut out = Vec::new();
+    for f in raw {
+        if matches!(f, Term::Add(_, _)) {
+            if let Some((vf, qf)) = try_factor_out_var(&f) {
+                out.push(vf);
+                let mut sub = Vec::new();
+                collect_factors(qf, &mut sub);
+                out.extend(sub);
+                continue;
+            }
+        }
+        out.push(f);
+    }
+    out
+}
+
+/// Quadratic Reciprocity / Jacobi-symbol obstruction decider:
+/// Proves `∀ x, y1..yk ∈ N. lhs ≠ rhs` when one side is `A^2 + 1`, `A^2 + 2`, `A^2 + 3`,
+/// or `A^2 + A + 1` and every residue tuple `(x, y1[, y2]) mod m` satisfying `lhs ≡ rhs (mod m)`
+/// forces some multiplicative factor of the other side into a QR-forbidden residue class.
+fn has_qr_factor_obstruction(lhs: &Term, rhs: &Term, num_y: usize) -> bool {
+    if num_y > 2 {
+        return false;
+    }
+    let check_one = |sum_side: &Term, prod_side: &Term| -> bool {
+        let Some(qr) = detect_qr_sum_type(sum_side) else {
+            return false;
+        };
+        let factors = collect_qr_factors(prod_side);
+        if factors.is_empty() {
+            return false;
+        }
+        let m = qr.modulus();
+        match num_y {
+            0 => {
+                for x in 0..m {
+                    let env = [x, 0, 0, 0, 0];
+                    if eval_term_mod_env(sum_side, &env, m) == eval_term_mod_env(prod_side, &env, m)
+                        && factors
+                            .iter()
+                            .all(|f| qr.is_allowed_factor_mod(eval_term_mod_env(f, &env, m)))
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            1 => {
+                for x in 0..m {
+                    for y1 in 0..m {
+                        let env = [x, y1, 0, 0, 0];
+                        if eval_term_mod_env(sum_side, &env, m)
+                            == eval_term_mod_env(prod_side, &env, m)
+                            && factors
+                                .iter()
+                                .all(|f| qr.is_allowed_factor_mod(eval_term_mod_env(f, &env, m)))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            2 => {
+                for x in 0..m {
+                    for y1 in 0..m {
+                        for y2 in 0..m {
+                            let env = [x, y1, y2, 0, 0];
+                            if eval_term_mod_env(sum_side, &env, m)
+                                == eval_term_mod_env(prod_side, &env, m)
+                                && factors.iter().all(|f| {
+                                    qr.is_allowed_factor_mod(eval_term_mod_env(f, &env, m))
+                                })
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    };
+    check_one(lhs, rhs) || check_one(rhs, lhs)
+}
+
 /// Evaluate `t` modulo `(Var(v) + s)` (i.e. substitute `Var(v) := -s`),
 /// returning `Some(c)` iff `t` collapses to an integer constant `c` independent
 /// of all other variables (exploiting `0 * anything = 0`).
@@ -4915,6 +5247,25 @@ fn eq_is_unsat_by_divisibility(lhs: &Term, rhs: &Term, num_y: usize, depth: usiz
         return false;
     }
 
+    // 0 / >=1 split on any variable `v`: if `v = 0` simplifies to ⊥ and `v := S(v)` simplifies to ⊥
+    // (e.g. `Sy1 = y2 * (x + 2 + y1 + y3)` where `y2 = 0` is ⊥ and `y2 = S(y2')` fails `term_gt`) -> UNSAT!
+    let max_v = num_y as u8;
+    for v in 0..=max_v {
+        if !term_has_var(&l, v) && !term_has_var(&r, v) {
+            continue;
+        }
+        let l0 = simplify_term(&replace_var_in_term(&l, v, &Term::zero()));
+        let r0 = simplify_term(&replace_var_in_term(&r, v, &Term::zero()));
+        if is_contradiction(&simplify_eq(l0, r0)) {
+            let v_succ = Term::succ(Term::var(v));
+            let l1 = simplify_term(&replace_var_in_term(&l, v, &v_succ));
+            let r1 = simplify_term(&replace_var_in_term(&r, v, &v_succ));
+            if is_contradiction(&simplify_eq(l1, r1)) {
+                return true;
+            }
+        }
+    }
+
     // Precompute `SmallTrivar` difference `l - r` when `num_y <= 2` so polynomial Remainder Theorem
     // can cancel like terms (e.g., `y2 + y2 * (x + 1)` at `x = -2` collapses to `0`).
     let trivar_diff = if num_y <= 2 {
@@ -4925,7 +5276,6 @@ fn eq_is_unsat_by_divisibility(lhs: &Term, rhs: &Term, num_y: usize, depth: usiz
         None
     };
 
-    let max_v = num_y as u8;
     for v in 0..=max_v {
         if !term_has_var(&l, v) && !term_has_var(&r, v) {
             continue;
@@ -5102,11 +5452,16 @@ fn symbolic_bivar_candidates() -> Vec<SmallBivar> {
         mk(&[(1, 0, 1), (0, 1, 1)]),                  // u + v
         mk(&[(1, 0, 1), (0, 1, 1), (0, 0, 1)]),       // u + v + 1
         mk(&[(1, 1, 1)]),                             // u * v
+        mk(&[(1, 1, 1), (0, 0, 1)]),                  // u * v + 1
         mk(&[(1, 1, 1), (0, 1, 1)]),                  // (u + 1) * v
+        mk(&[(1, 1, 1), (0, 1, 1), (0, 0, 1)]),       // (u + 1) * v + 1
         mk(&[(1, 1, 1), (1, 0, 1)]),                  // u * (v + 1)
+        mk(&[(1, 1, 1), (1, 0, 1), (0, 0, 1)]),       // u * (v + 1) + 1
         mk(&[(1, 1, 1), (1, 0, 1), (0, 1, 1), (0, 0, 1)]), // (u + 1) * (v + 1)
         mk(&[(2, 0, 1)]),                             // u^2
+        mk(&[(2, 0, 1), (0, 0, 1)]),                  // u^2 + 1
         mk(&[(0, 2, 1)]),                             // v^2
+        mk(&[(0, 2, 1), (0, 0, 1)]),                  // v^2 + 1
         mk(&[(1, 0, 2)]),                             // 2u
         mk(&[(0, 1, 2)]),                             // 2v
     ]
@@ -5394,13 +5749,18 @@ fn existential_solvable_on_branch(
     false
 }
 
-/// Proves `∀ x ∈ N. ∃ y1..yk ∈ N. lhs(x, y1..yk) = rhs(x, y1..yk)` via:
-/// 1. Direct single-branch symbolic/linear-elim witness (`x = u`).
-/// 2. Piecewise split: concrete `x ∈ {0, 1, 2}` + symbolic `x = u + 3`.
-/// 3. Parity split: concrete `x ∈ {0, 1}` + symbolic `x = 2u + 2` and `x = 2u + 3`.
-fn existential_always_solvable(lhs: &Term, rhs: &Term, num_y: usize) -> bool {
+/// Decides `(¬)∃y1..yk. lhs(x, y1..yk) = rhs(x, y1..yk)` when `∃y1..yk` holds for all `x >= u0`
+/// (`u0 ∈ 0..=3`) or on both parity branches `2u + 2` and `2u + 3`.
+/// When `negated == true` and `∃y1..yk` holds for all `x >= u0`, restricts `sat(¬∃...)` to `{0..u0}`
+/// and checks each `x < u0` directly!
+fn decide_existential_piecewise_and_bounded(
+    lhs: &Term,
+    rhs: &Term,
+    num_y: usize,
+    negated: bool,
+) -> Option<Decision> {
     if num_y == 0 || num_y > 3 {
-        return false;
+        return None;
     }
     let inner_vars: Vec<u8> = (1..=(num_y as u8)).collect();
     let cands = symbolic_univar_candidates();
@@ -5408,29 +5768,26 @@ fn existential_always_solvable(lhs: &Term, rhs: &Term, num_y: usize) -> bool {
     let mut x_u = SmallBivar::default();
     x_u.c[1][0] = 1;
     if existential_solvable_on_branch(lhs, rhs, &inner_vars, &x_u, &cands) {
-        return true;
+        return Some(if negated {
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+        } else {
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
+        });
     }
 
-    // Piecewise: x = 0, 1, 2 + x = u + 3
-    if existential_holds_at_concrete_x(lhs, rhs, num_y, 0, 16)
-        && existential_holds_at_concrete_x(lhs, rhs, num_y, 1, 16)
-    {
-        let mut x_u2 = SmallBivar::default();
-        x_u2.c[1][0] = 1;
-        x_u2.c[0][0] = 2;
-        if existential_solvable_on_branch(lhs, rhs, &inner_vars, &x_u2, &cands) {
-            return true;
+    // Find smallest `u0 ∈ 1..=3` such that `∃y1..yk` holds for all `x = u + u0`
+    let mut tail_u0: Option<i128> = None;
+    for u0 in 1..=3i128 {
+        let mut x_shift = SmallBivar::default();
+        x_shift.c[1][0] = 1;
+        x_shift.c[0][0] = u0;
+        if existential_solvable_on_branch(lhs, rhs, &inner_vars, &x_shift, &cands) {
+            tail_u0 = Some(u0);
+            break;
         }
-        if existential_holds_at_concrete_x(lhs, rhs, num_y, 2, 16) {
-            let mut x_u3 = SmallBivar::default();
-            x_u3.c[1][0] = 1;
-            x_u3.c[0][0] = 3;
-            if existential_solvable_on_branch(lhs, rhs, &inner_vars, &x_u3, &cands) {
-                return true;
-            }
-        }
-
-        // Parity split: x = 2u + 2 and x = 2u + 3
+    }
+    // Or parity split: `x = 2u + 2` and `x = 2u + 3` -> covers all `x >= 2`
+    if tail_u0.is_none() {
         let mut x_even = SmallBivar::default();
         x_even.c[1][0] = 2;
         x_even.c[0][0] = 2;
@@ -5440,11 +5797,54 @@ fn existential_always_solvable(lhs: &Term, rhs: &Term, num_y: usize) -> bool {
         if existential_solvable_on_branch(lhs, rhs, &inner_vars, &x_even, &cands)
             && existential_solvable_on_branch(lhs, rhs, &inner_vars, &x_odd, &cands)
         {
-            return true;
+            tail_u0 = Some(2);
         }
     }
 
-    false
+    let u0 = tail_u0?;
+    if !negated {
+        return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+            MayoEvidence::UpperBound(BigUint::from(u0 as u32)),
+        )));
+    }
+
+    // `negated == true`: only `x ∈ 0..u0` can satisfy `¬∃y1..yk. lhs = rhs`!
+    let mut sat_xs: Vec<u128> = Vec::new();
+    let mut all_decided = true;
+    for x in 0..u0 {
+        if existential_holds_at_concrete_x(lhs, rhs, num_y, x, 16) {
+            // `∃y1..yk` holds at `x`, so `¬∃` is FALSE at `x`
+            continue;
+        }
+        // Try to prove `∃y1..yk` is UNSAT at concrete `x`
+        let xt = Term::numeral(x as usize);
+        let lx = simplify_term(&replace_var_in_term(lhs, 0, &xt));
+        let rx = simplify_term(&replace_var_in_term(rhs, 0, &xt));
+        let unsat_at_x = eq_is_unsat_by_divisibility(&lx, &rx, num_y, 2)
+            || [2u64, 3, 4, 5, 7, 8]
+                .iter()
+                .any(|&m| !has_sol_mod_fixed_x(lhs, rhs, x as u64, num_y, m));
+        if unsat_at_x {
+            sat_xs.push(x as u128);
+        } else {
+            all_decided = false;
+        }
+    }
+    if sat_xs.len() >= 2 {
+        return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+            sat_xs[0],
+            sat_xs[1],
+            all_decided,
+        )));
+    }
+    if all_decided {
+        return Some(match sat_xs.len() {
+            0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+            1 => Decision::Unique(BigUint::from(sat_xs[0])),
+            _ => unreachable!(),
+        });
+    }
+    None
 }
 
 /// Checks if `∃y2..yk. lhs = rhs` is provably TRUE for all `(x, y1) ∈ N^2`
@@ -5781,6 +6181,108 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                                     });
                                 }
                             }
+                            // For `!outer_neg` (`∃y1 ∃y2 ∀y3 ∃y4. lhs = rhs`):
+                            // Intersect `solve_forced_set` for `y3 = 0, 1` to bound `x`!
+                            if !outer_neg {
+                                let mut cand_x = SolutionSet::all();
+                                for c3 in [0usize, 1] {
+                                    let r = Term::numeral(c3);
+                                    let sl = simplify_term(&lhs.substitute_and_eliminate(3, &r));
+                                    let sr = simplify_term(&rhs.substitute_and_eliminate(3, &r));
+                                    let f_inst = simplify(
+                                        &Formula::exists(Formula::exists(Formula::exists(
+                                            Formula::eq(sl, sr),
+                                        ))),
+                                        0,
+                                    );
+                                    if is_contradiction(&f_inst) {
+                                        return Some(Decision::NotUnique(
+                                            NotUniqueReason::Unsatisfiable,
+                                        ));
+                                    }
+                                    if let Some(s) = solve_forced_set(&f_inst, 0) {
+                                        cand_x = cand_x.intersect(s);
+                                        if cand_x.is_empty() {
+                                            return Some(Decision::NotUnique(
+                                                NotUniqueReason::Unsatisfiable,
+                                            ));
+                                        }
+                                    }
+                                }
+                                if let SolutionSet::Finite(xs) = cand_x {
+                                    // For each candidate `x`, check if some `(y1, y2) ∈ [0..=2]^2`
+                                    // makes `∀y3. ∃y4` linearly solvable!
+                                    let mut sat_xs = Vec::new();
+                                    let mut all_decided = true;
+                                    for x in xs {
+                                        let Ok(xi) = i128::try_from(x) else {
+                                            all_decided = false;
+                                            continue;
+                                        };
+                                        let xt = Term::numeral(x as usize);
+                                        let lx = replace_var_in_term(lhs, 0, &xt);
+                                        let rx = replace_var_in_term(rhs, 0, &xt);
+                                        let mut holds = false;
+                                        for y1 in 0..=2i128 {
+                                            for y2 in 0..=2i128 {
+                                                let fixed = [(1u8, y1), (2u8, y2)];
+                                                if let (Some(pl), Some(pr)) = (
+                                                    SmallBivar::from_2var_term(&lx, 3, 4, &fixed),
+                                                    SmallBivar::from_2var_term(&rx, 3, 4, &fixed),
+                                                ) {
+                                                    if let Some(d) = pl.sub(&pr) {
+                                                        let lin_y4 = (0..5)
+                                                            .all(|i| (2..5).all(|j| d.c[i][j] == 0));
+                                                        let const_y4 =
+                                                            (1..5).all(|i| d.c[i][1] == 0);
+                                                        if lin_y4 && const_y4 && d.c[0][1].abs() == 1
+                                                        {
+                                                            let sign = -d.c[0][1];
+                                                            let mut num = Poly {
+                                                                coeffs: (0..5)
+                                                                    .map(|i| d.c[i][0] * sign)
+                                                                    .collect(),
+                                                            };
+                                                            num.trim();
+                                                            if poly_is_nonneg_on_nat(&num) {
+                                                                holds = true;
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if holds {
+                                                break;
+                                            }
+                                        }
+                                        if holds {
+                                            sat_xs.push(x);
+                                            if sat_xs.len() >= 2 {
+                                                return Some(Decision::NotUnique(
+                                                    NotUniqueReason::MultipleSolutions(
+                                                        sat_xs[0],
+                                                        sat_xs[1],
+                                                        all_decided,
+                                                    ),
+                                                ));
+                                            }
+                                        } else {
+                                            let _ = xi;
+                                            all_decided = false;
+                                        }
+                                    }
+                                    if all_decided {
+                                        return Some(match sat_xs.len() {
+                                            0 => Decision::NotUnique(
+                                                NotUniqueReason::Unsatisfiable,
+                                            ),
+                                            1 => Decision::Unique(BigUint::from(sat_xs[0])),
+                                            _ => unreachable!(),
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -5824,8 +6326,76 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                                 MayoEvidence::UpperBound(BigUint::from(1u32)),
                             )));
                         }
-                        // 2. Instantiate `y2 := 0` or `y1 := 0` and refute `∀y. ∃y3. lhs' = rhs'`
+                        // 2. Instantiate `y2 := 0` or `y1 := 0` and refute `∀y. ∃y3. lhs' = rhs'`,
+                        //    plus intersect `solve_forced_set` for `(y1, y2) ∈ {(0,0),(1,0),(0,1),(1,1)}`!
                         if max_var == 3 {
+                            let mut cand_x = SolutionSet::all();
+                            for (c1, c2) in [(0usize, 0usize), (1, 0), (0, 1), (1, 1)] {
+                                let l_sub = simplify_term(
+                                    &lhs.substitute_and_eliminate(2, &Term::numeral(c2))
+                                        .substitute_and_eliminate(1, &Term::numeral(c1)),
+                                );
+                                let r_sub = simplify_term(
+                                    &rhs.substitute_and_eliminate(2, &Term::numeral(c2))
+                                        .substitute_and_eliminate(1, &Term::numeral(c1)),
+                                );
+                                let f_inst = simplify(&Formula::exists(Formula::eq(l_sub, r_sub)), 0);
+                                if is_contradiction(&f_inst) {
+                                    return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                                }
+                                if let Some(s) = solve_forced_set(&f_inst, 0) {
+                                    cand_x = cand_x.intersect(s);
+                                    if cand_x.is_empty() {
+                                        return Some(Decision::NotUnique(
+                                            NotUniqueReason::Unsatisfiable,
+                                        ));
+                                    }
+                                }
+                            }
+                            if let SolutionSet::Finite(xs) = cand_x {
+                                let mut sat_xs = Vec::new();
+                                let mut all_decided = true;
+                                for x in xs {
+                                    let xt = Term::numeral(x as usize);
+                                    let lx = replace_var_in_term(lhs, 0, &xt);
+                                    let rx = replace_var_in_term(rhs, 0, &xt);
+                                    if inner_exists_from_y3_always_solvable(&lx, &rx, 3) {
+                                        sat_xs.push(x);
+                                        if sat_xs.len() >= 2 {
+                                            return Some(Decision::NotUnique(
+                                                NotUniqueReason::MultipleSolutions(
+                                                    sat_xs[0],
+                                                    sat_xs[1],
+                                                    all_decided,
+                                                ),
+                                            ));
+                                        }
+                                    } else {
+                                        // Check if some small (y1, y2) ∈ [0..=3]^2 has no y3 root
+                                        let fails = (0..=3i128).any(|y1| {
+                                            (0..=3i128).any(|y2| {
+                                                let env = [x, y1 as u128, y2 as u128];
+                                                Poly::from_term(lhs, 3, &env)
+                                                    .zip(Poly::from_term(rhs, 3, &env))
+                                                    .and_then(|(a, b)| a.sub(&b))
+                                                    .and_then(|p| p.roots_in_nat())
+                                                    .is_some_and(|s| s.is_empty())
+                                            })
+                                        });
+                                        if !fails {
+                                            all_decided = false;
+                                        }
+                                    }
+                                }
+                                if all_decided {
+                                    return Some(match sat_xs.len() {
+                                        0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                                        1 => Decision::Unique(BigUint::from(sat_xs[0])),
+                                        _ => unreachable!(),
+                                    });
+                                }
+                            }
+
                             for fix_var in [1u8, 2u8] {
                                 for c_val in [0usize, 1] {
                                     let r = Term::numeral(c_val);
@@ -6123,6 +6693,66 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                 }
             }
 
+            // Rule 2b3: `∀y1. ∃y2. ∃y3. ∃y4. lhs = rhs` (`outer_neg == true && max_var == 4`)
+            if outer_neg && max_var == 4 {
+                let mut cand_x = SolutionSet::all();
+                for c1 in [0usize, 1] {
+                    let r = Term::numeral(c1);
+                    let sl = simplify_term(&lhs.substitute_and_eliminate(1, &r));
+                    let sr = simplify_term(&rhs.substitute_and_eliminate(1, &r));
+                    let f_inst = simplify(
+                        &Formula::exists(Formula::exists(Formula::exists(Formula::eq(sl, sr)))),
+                        0,
+                    );
+                    if is_contradiction(&f_inst) {
+                        return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                    }
+                    if let Some(s) = solve_forced_set(&f_inst, 0) {
+                        cand_x = cand_x.intersect(s);
+                        if cand_x.is_empty() {
+                            return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                        }
+                    }
+                }
+                if let SolutionSet::Finite(xs) = cand_x {
+                    let cands = symbolic_bivar_candidates();
+                    let mut v_p = SmallBivar::default();
+                    v_p.c[0][1] = 1;
+                    let mut sat_xs = Vec::new();
+                    let mut all_decided = true;
+                    for x in xs {
+                        let Ok(xi) = i128::try_from(x) else {
+                            all_decided = false;
+                            continue;
+                        };
+                        let mut x_p = SmallBivar::default();
+                        x_p.c[0][0] = xi;
+                        if inner_exists_solvable_on_branch(lhs, rhs, &[2, 3, 4], &x_p, &v_p, &cands)
+                        {
+                            sat_xs.push(x);
+                            if sat_xs.len() >= 2 {
+                                return Some(Decision::NotUnique(
+                                    NotUniqueReason::MultipleSolutions(
+                                        sat_xs[0],
+                                        sat_xs[1],
+                                        all_decided,
+                                    ),
+                                ));
+                            }
+                        } else {
+                            all_decided = false;
+                        }
+                    }
+                    if all_decided {
+                        return Some(match sat_xs.len() {
+                            0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                            1 => Decision::Unique(BigUint::from(sat_xs[0])),
+                            _ => unreachable!(),
+                        });
+                    }
+                }
+            }
+
             // Rule 2c: `∃y1. ¬(∃y2. ∃y3. lhs = rhs)` small-x witness search via grid + shifted positivity + mod + div
             if !outer_neg && max_var == 3 {
                 let mut first_w: Option<u128> = None;
@@ -6192,7 +6822,7 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
             // Subcase B2: `(¬)∃y1. ¬(∃y2. ¬(∃y3. P = Q))`
             if let Formula::Exists(after_y3) = after_not2.as_ref() {
                 if let Formula::Eq(lhs, rhs) = after_y3.as_ref() {
-                    // Rule 3a: Overshoot counterexample `y2 = LHS + 1` (unconditional or for `x >= 1`)
+                    // Rule 3a: Overshoot counterexample `y2 = LHS + 1` (unconditional, or after forcing y1/y3 >= 1, or for `x >= 1`)
                     let overshoot_refutes = |l: &Term, r: &Term| -> bool {
                         let l_no23 = !term_has_var(l, 2) && !term_has_var(l, 3);
                         let r_no23 = !term_has_var(r, 2) && !term_has_var(r, 3);
@@ -6200,12 +6830,36 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                             if term_ge_var(side, 2) {
                                 return true;
                             }
-                            // If `side = a * b` where one factor is `>= y2` and `other >= 1`
-                            // (so `a * b = other` cannot have the other factor = 0, hence `a * b >= y2`)
                             if term_min_val(other) >= 1 {
                                 if let Term::Mul(a, b) = side {
                                     if term_ge_var(a, 2) || term_ge_var(b, 2) {
                                         return true;
+                                    }
+                                }
+                                // If `y3 = 0` contradicts `side = other`, check `side[y3 := S(y3)] >= y2`!
+                                let s0 = simplify_term(&replace_var_in_term(side, 3, &Term::zero()));
+                                if is_contradiction(&simplify_eq(s0, other.clone())) {
+                                    let s1 = simplify_term(&replace_var_in_term(
+                                        side,
+                                        3,
+                                        &Term::succ(Term::var(3)),
+                                    ));
+                                    if term_ge_var(&s1, 2) {
+                                        return true;
+                                    }
+                                }
+                                // If `y1 = 0` contradicts `side = other`, check `side[y1 := S(y1)] >= y2`!
+                                if !term_has_var(other, 1) {
+                                    let s0 = simplify_term(&replace_var_in_term(side, 1, &Term::zero()));
+                                    if is_contradiction(&simplify_eq(s0, other.clone())) {
+                                        let s1 = simplify_term(&replace_var_in_term(
+                                            side,
+                                            1,
+                                            &Term::succ(Term::var(1)),
+                                        ));
+                                        if term_ge_var(&s1, 2) {
+                                            return true;
+                                        }
                                     }
                                 }
                             }
@@ -6272,6 +6926,36 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                         }
                     }
 
+                    // Rule 3b2: For `outer_neg == true` (`∀y1. ∃y2. ∀y3. lhs ≠ rhs`):
+                    // Concrete-`x` modular-gap witness search: if for two distinct `x ∈ 0..=8`,
+                    // there exists `m ∈ {2,3,4,5,7,8,9}` such that `∀y1 mod m. ∃y2 mod m. ∀y3 mod m. lhs ≠ rhs (mod m)`,
+                    // then both `x` satisfy the formula -> `MultipleSolutions`!
+                    if outer_neg {
+                        let mut first_w: Option<u128> = None;
+                        for x in 0..=8u64 {
+                            let holds_at_x = [2u64, 3, 4, 5, 7, 8, 9].iter().any(|&m| {
+                                let xm = x % m;
+                                (0..m).all(|y1| {
+                                    (0..m).any(|y2| {
+                                        !(0..m).any(|y3| {
+                                            let env = [xm, y1, y2, y3, 0];
+                                            eval_term_mod_env(lhs, &env, m)
+                                                == eval_term_mod_env(rhs, &env, m)
+                                        })
+                                    })
+                                })
+                            });
+                            if holds_at_x {
+                                if let Some(k1) = first_w {
+                                    return Some(Decision::NotUnique(
+                                        NotUniqueReason::MultipleSolutions(k1, x as u128, false),
+                                    ));
+                                }
+                                first_w = Some(x as u128);
+                            }
+                        }
+                    }
+
                     // Rule 3c: For `∃y1. ∀y2. ∃y3. P = Q` (`!outer_neg`):
                     if !outer_neg {
                         // (i) Exact linear-in-(y2, y3) theorem:
@@ -6318,14 +7002,12 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                                 }
                             }
                         }
-                        // Also check small-x witnesses for `∃y1. ∀y2. ∃y3. P = Q`:
-                        // If for two distinct `x`, some `y1 ∈ 0..=4` makes `∀y2. ∃y3` provably true!
-                        let mut first_w: Option<u128> = None;
-                        for x in 0..=8i128 {
+                        // Helper: prove `∃y1. ∀y2. ∃y3. lhs(x, y1, y2, y3) = rhs(x, y1, y2, y3)` holds at concrete `x`
+                        let holds_at_x = |x: i128| -> bool {
                             let x_term = Term::numeral(x as usize);
                             let lx = replace_var_in_term(lhs, 0, &x_term);
                             let rx = replace_var_in_term(rhs, 0, &x_term);
-                            let has_y1 = (0..=4i128).any(|y1| {
+                            (0..=4i128).any(|y1| {
                                 let fixed = [(1u8, y1)];
                                 let (Some(pl), Some(pr)) = (
                                     SmallBivar::from_2var_term(&lx, 2, 3, &fixed),
@@ -6362,14 +7044,204 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                                     }
                                 }
                                 false
-                            });
-                            if has_y1 {
+                            })
+                        };
+                        // Helper: prove `∃y1. ∀y2. ∃y3` FAILS at concrete `x` via fixed-`x` mod-gap
+                        let fails_at_x = |x: u64| -> bool {
+                            [2u64, 3, 4, 5, 7, 8, 9].iter().any(|&m| {
+                                let xm = x % m;
+                                (0..m).all(|y1| {
+                                    (0..m).any(|y2| {
+                                        !(0..m).any(|y3| {
+                                            let env = [xm, y1, y2, y3, 0];
+                                            eval_term_mod_env(lhs, &env, m)
+                                                == eval_term_mod_env(rhs, &env, m)
+                                        })
+                                    })
+                                })
+                            })
+                        };
+                        // If `cand_x` was narrowed to a finite set by `y2 ∈ {0, 1, 2}`, decide it directly!
+                        if let SolutionSet::Finite(xs) = cand_x {
+                            let mut sat_xs = Vec::new();
+                            let mut all_decided = true;
+                            for x in xs {
+                                let Ok(xi) = i128::try_from(x) else {
+                                    all_decided = false;
+                                    continue;
+                                };
+                                if holds_at_x(xi) {
+                                    sat_xs.push(x);
+                                    if sat_xs.len() >= 2 {
+                                        return Some(Decision::NotUnique(
+                                            NotUniqueReason::MultipleSolutions(
+                                                sat_xs[0],
+                                                sat_xs[1],
+                                                all_decided,
+                                            ),
+                                        ));
+                                    }
+                                } else if !fails_at_x(x as u64) {
+                                    all_decided = false;
+                                }
+                            }
+                            if all_decided {
+                                return Some(match sat_xs.len() {
+                                    0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                                    1 => Decision::Unique(BigUint::from(sat_xs[0])),
+                                    _ => unreachable!(),
+                                });
+                            }
+                        }
+
+                        // Also check small-x witnesses for `∃y1. ∀y2. ∃y3. P = Q`:
+                        let mut first_w: Option<u128> = None;
+                        for x in 0..=8i128 {
+                            if holds_at_x(x) {
                                 if let Some(k1) = first_w {
                                     return Some(Decision::NotUnique(
                                         NotUniqueReason::MultipleSolutions(k1, x as u128, false),
                                     ));
                                 }
                                 first_w = Some(x as u128);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Case C: `(¬)∃y1. ¬(∃y2. ∃y3. ¬(∃y4. P = Q))` (i.e. `∃y1. ∀y2. ∀y3. ∃y4. P = Q`)
+    if let Formula::Exists(after_y2) = after_not.as_ref() {
+        if let Formula::Exists(after_y3) = after_y2.as_ref() {
+            if let Formula::Not(after_not3) = after_y3.as_ref() {
+                if let Formula::Exists(after_y4) = after_not3.as_ref() {
+                    if let Formula::Eq(lhs, rhs) = after_y4.as_ref() {
+                        // 1. Global modular-gap (`m ∈ {2, 3, 4}`)
+                        for &m in &[2u64, 3, 4] {
+                            let all_gap = (0..m).all(|x| {
+                                (0..m).all(|y1| {
+                                    (0..m).any(|y2| {
+                                        (0..m).any(|y3| {
+                                            !(0..m).any(|y4| {
+                                                let env = [x, y1, y2, y3, y4];
+                                                eval_term_mod_env(lhs, &env, m)
+                                                    == eval_term_mod_env(rhs, &env, m)
+                                            })
+                                        })
+                                    })
+                                })
+                            });
+                            if all_gap {
+                                return Some(if outer_neg {
+                                    Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                                        MayoEvidence::Eliminated,
+                                    ))
+                                } else {
+                                    Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+                                });
+                            }
+                        }
+
+                        // 2. For `!outer_neg` (`∃y1. ∀y2. ∀y3. ∃y4. P = Q`):
+                        //    Instantiate `y3 = 0, 1` or `y2 = 0, 1` -> necessary `∃y1. ∀y. ∃y4. P' = Q'`!
+                        if !outer_neg {
+                            let mut cand_x = SolutionSet::all();
+                            for (fix_var, c_val) in [(3u8, 0usize), (3, 1), (2, 0), (2, 1)] {
+                                let r = Term::numeral(c_val);
+                                let sl = simplify_term(&lhs.substitute_and_eliminate(fix_var, &r));
+                                let sr = simplify_term(&rhs.substitute_and_eliminate(fix_var, &r));
+                                if let Some(sub_dec) = decide_ex_forall_ex_linear_y2_y3(&sl, &sr) {
+                                    match sub_dec {
+                                        Decision::NotUnique(NotUniqueReason::Unsatisfiable) => {
+                                            return Some(Decision::NotUnique(
+                                                NotUniqueReason::Unsatisfiable,
+                                            ));
+                                        }
+                                        Decision::Unique(x0) => {
+                                            if let Ok(xu) = u128::try_from(&x0) {
+                                                let mut s = BTreeSet::new();
+                                                s.insert(xu);
+                                                cand_x = cand_x.intersect(SolutionSet::Finite(s));
+                                                if cand_x.is_empty() {
+                                                    return Some(Decision::NotUnique(
+                                                        NotUniqueReason::Unsatisfiable,
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            // If `cand_x` is finite (e.g. `{0}` or `{1}`), verify each `x` via linear-in-`y4`!
+                            if let SolutionSet::Finite(xs) = cand_x {
+                                let mut sat_xs = Vec::new();
+                                let mut all_decided = true;
+                                for x in xs {
+                                    let xt = Term::numeral(x as usize);
+                                    let lx = replace_var_in_term(lhs, 0, &xt);
+                                    let rx = replace_var_in_term(rhs, 0, &xt);
+                                    let mut holds = false;
+                                    if term_degree_in_var(&lx, 4) <= 1
+                                        && term_degree_in_var(&rx, 4) <= 1
+                                    {
+                                        for y1 in 0..=2usize {
+                                            let yt = Term::numeral(y1);
+                                            let lxy = replace_var_in_term(&lx, 1, &yt);
+                                            let rxy = replace_var_in_term(&rx, 1, &yt);
+                                            let l0 = replace_var_in_term(&lxy, 4, &Term::zero());
+                                            let r0 = replace_var_in_term(&rxy, 4, &Term::zero());
+                                            let l1 =
+                                                replace_var_in_term(&lxy, 4, &Term::numeral(1));
+                                            let r1 =
+                                                replace_var_in_term(&rxy, 4, &Term::numeral(1));
+                                            if let (Some(pl0), Some(pr0), Some(pl1), Some(pr1)) = (
+                                                SmallBivar::from_2var_term(&l0, 2, 3, &[]),
+                                                SmallBivar::from_2var_term(&r0, 2, 3, &[]),
+                                                SmallBivar::from_2var_term(&l1, 2, 3, &[]),
+                                                SmallBivar::from_2var_term(&r1, 2, 3, &[]),
+                                            ) {
+                                                if let (Some(f0), Some(f1)) =
+                                                    (pl0.sub(&pr0), pl1.sub(&pr1))
+                                                {
+                                                    if let (Some(slope), Some(rhs_sol)) =
+                                                        (f1.sub(&f0), f0.neg())
+                                                    {
+                                                        if linear_bivar_always_solvable(
+                                                            &slope, &rhs_sol,
+                                                        ) {
+                                                            holds = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if holds {
+                                        sat_xs.push(x);
+                                        if sat_xs.len() >= 2 {
+                                            return Some(Decision::NotUnique(
+                                                NotUniqueReason::MultipleSolutions(
+                                                    sat_xs[0],
+                                                    sat_xs[1],
+                                                    all_decided,
+                                                ),
+                                            ));
+                                        }
+                                    } else {
+                                        all_decided = false;
+                                    }
+                                }
+                                if all_decided {
+                                    return Some(match sat_xs.len() {
+                                        0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                                        1 => Decision::Unique(BigUint::from(sat_xs[0])),
+                                        _ => unreachable!(),
+                                    });
+                                }
                             }
                         }
                     }
@@ -6968,15 +7840,24 @@ fn decide_forall_y1_exists_y2(lhs: &Term, rhs: &Term) -> Option<Decision> {
         Term::succ(Term::var(0)),
         Term::succ(Term::succ(Term::var(0))),
         Term::add(Term::var(0), Term::var(0)),
+        Term::succ(Term::add(Term::var(0), Term::var(0))),
     ];
     let mut candidate_set = SolutionSet::all();
 
-    for r in &samples {
+    for (idx, r) in samples.iter().enumerate() {
         let sl = lhs.substitute_and_eliminate(1, r);
         let sr = rhs.substitute_and_eliminate(1, r);
         let eq_s = simplify(&Formula::exists(Formula::eq(sl.clone(), sr.clone())), 0);
         if is_contradiction(&eq_s) {
             return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+        }
+        if idx < 4 {
+            if let Some(s) = solve_forced_set(&eq_s, 0) {
+                candidate_set = candidate_set.intersect(s);
+                if candidate_set.is_empty() {
+                    return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+                }
+            }
         }
         if eq_s.is_quantifier_free() {
             if let Some(s) = solve_qf(&eq_s, 0, &[]) {

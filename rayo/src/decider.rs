@@ -5231,22 +5231,29 @@ fn symbolic_univar_candidates() -> Vec<SmallBivar> {
         p
     };
     vec![
-        mk(&[]),                      // 0
-        mk(&[(0, 1)]),                // 1
-        mk(&[(0, 2)]),                // 2
-        mk(&[(0, 3)]),                // 3
-        mk(&[(1, 1)]),                // u
-        mk(&[(1, 1), (0, 1)]),        // u + 1
-        mk(&[(1, 1), (0, 2)]),        // u + 2
-        mk(&[(1, 1), (0, 3)]),        // u + 3
-        mk(&[(1, 2)]),                // 2u
-        mk(&[(1, 2), (0, 1)]),        // 2u + 1
-        mk(&[(1, 2), (0, 2)]),        // 2u + 2
-        mk(&[(1, 2), (0, 3)]),        // 2u + 3
-        mk(&[(2, 1)]),                // u^2
-        mk(&[(2, 1), (1, 1)]),        // u^2 + u
+        mk(&[]),                       // 0
+        mk(&[(0, 1)]),                 // 1
+        mk(&[(0, 2)]),                 // 2
+        mk(&[(0, 3)]),                 // 3
+        mk(&[(1, 1)]),                 // u
+        mk(&[(1, 1), (0, 1)]),         // u + 1
+        mk(&[(1, 1), (0, 2)]),         // u + 2
+        mk(&[(1, 1), (0, 3)]),         // u + 3
+        mk(&[(1, 2)]),                 // 2u
+        mk(&[(1, 2), (0, 1)]),         // 2u + 1
+        mk(&[(1, 2), (0, 2)]),         // 2u + 2
+        mk(&[(1, 2), (0, 3)]),         // 2u + 3
+        mk(&[(2, 1)]),                 // u^2
+        mk(&[(2, 1), (1, 1)]),         // u^2 + u
         mk(&[(2, 1), (1, 1), (0, 1)]), // u^2 + u + 1
-        mk(&[(2, 1), (0, 1)]),        // u^2 + 1
+        mk(&[(2, 1), (0, 1)]),         // u^2 + 1
+        mk(&[(2, 1), (0, 2)]),         // u^2 + 2
+        mk(&[(2, 1), (1, 2)]),         // u^2 + 2u
+        mk(&[(2, 1), (1, 2), (0, 1)]), // u^2 + 2u + 1
+        mk(&[(2, 1), (1, 2), (0, 2)]), // u^2 + 2u + 2
+        mk(&[(2, 1), (0, 3)]),         // u^2 + 3
+        mk(&[(1, 3)]),                 // 3u
+        mk(&[(1, 3), (0, 1)]),         // 3u + 1
     ]
 }
 
@@ -5717,6 +5724,68 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                 max_var += 1;
                 inner_cur = body.as_ref();
             }
+            // Case 0b: `(¬)∃y1. ∃y2. ¬(∃y3. ¬(∃y4. P = Q))` (4-quantifier overshoot in y3)
+            if let Formula::Exists(after_y3) = after_not2.as_ref() {
+                if let Formula::Not(after_not3) = after_y3.as_ref() {
+                    if let Formula::Exists(after_y4) = after_not3.as_ref() {
+                        if let Formula::Eq(lhs, rhs) = after_y4.as_ref() {
+                            let overshoot_y3 = |l: &Term, r: &Term| -> bool {
+                                let l_no34 = !term_has_var(l, 3) && !term_has_var(l, 4);
+                                let r_no34 = !term_has_var(r, 3) && !term_has_var(r, 4);
+                                let ge_or_mul = |side: &Term, other: &Term| -> bool {
+                                    if term_ge_var(side, 3) {
+                                        return true;
+                                    }
+                                    if term_min_val(other) >= 1 {
+                                        if let Term::Mul(a, b) = side {
+                                            if term_ge_var(a, 3) || term_ge_var(b, 3) {
+                                                return true;
+                                            }
+                                        }
+                                    }
+                                    false
+                                };
+                                (l_no34 && ge_or_mul(r, l)) || (r_no34 && ge_or_mul(l, r))
+                            };
+                            if overshoot_y3(lhs, rhs) {
+                                return Some(if outer_neg {
+                                    Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                                        MayoEvidence::Eliminated,
+                                    ))
+                                } else {
+                                    Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+                                });
+                            }
+                            // Global modular-gap for `∃y1 ∃y2 ∀y3 ∃y4` (`m ∈ {2, 3, 4}`)
+                            for &m in &[2u64, 3, 4] {
+                                let all_gap = (0..m).all(|x| {
+                                    (0..m).all(|y1| {
+                                        (0..m).all(|y2| {
+                                            (0..m).any(|y3| {
+                                                !(0..m).any(|y4| {
+                                                    let env = [x, y1, y2, y3, y4];
+                                                    eval_term_mod_env(lhs, &env, m)
+                                                        == eval_term_mod_env(rhs, &env, m)
+                                                })
+                                            })
+                                        })
+                                    })
+                                });
+                                if all_gap {
+                                    return Some(if outer_neg {
+                                        Decision::NotUnique(NotUniqueReason::InfinitelyMany(
+                                            MayoEvidence::Eliminated,
+                                        ))
+                                    } else {
+                                        Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if max_var >= 3 {
                 if let Formula::Eq(lhs, rhs) = inner_cur {
                     if inner_exists_from_y3_always_solvable(lhs, rhs, max_var) {
@@ -6636,15 +6705,21 @@ fn decide_ex_forall_ex_linear_y2_y3(lhs: &Term, rhs: &Term) -> Option<Decision> 
                 }
             }
 
-            // Case C: `all_nonneg_coeffs` and `y1_bounded` (covers both `x_bounded && y1_bounded` and `y1*(x+1)`)
-            let all_nonneg_coeffs = (0..5).all(|i| (0..5).all(|j| s_c3.c[i][j] >= 0));
-            if all_nonneg_coeffs {
+    // Case C: `all_nonneg_nonconst` (all coeffs except possibly `c[0][0]` are `>= 0`, with `c[0][0] >= -4`)
+    // Then `s_c3(x, y1) <= c_abs` bounds `s_c3_pos(x, y1) <= bound = c_abs + (-c[0][0]).max(0)`!
+            let all_nonneg_nonconst = (0..5).all(|i| {
+                (0..5).all(|j| (i == 0 && j == 0) || s_c3.c[i][j] >= 0)
+            }) && s_c3.c[0][0] >= -4;
+            if all_nonneg_nonconst {
+                let bound = c_abs + (-s_c3.c[0][0]).max(0);
                 let y1_bounded = (1..5).any(|j| s_c3.c[0][j] > 0)
-                    || (0..5).all(|i| s_c3.c[i][0] == 0);
+                    || (s_c3.c[0][0] >= 0 && (0..5).all(|i| s_c3.c[i][0] == 0));
+                let x_bounded = (1..5).any(|i| s_c3.c[i][0] > 0)
+                    || (s_c3.c[0][0] >= 0 && (0..5).all(|j| s_c3.c[0][j] == 0));
                 if y1_bounded {
                     let mut sat_xs: Vec<u128> = Vec::new();
                     let mut all_decided = true;
-                    for y1 in 0..=c_abs {
+                    for y1 in 0..=bound {
                         let Some(sx) = s_c3.eval_at_v(y1) else { all_decided = false; break; };
                         let Some(rx) = rhs0_poly_x(y1) else { all_decided = false; break; };
                         for &d in &pos_divs {
@@ -6663,7 +6738,6 @@ fn decide_ex_forall_ex_linear_y2_y3(lhs: &Term, rhs: &Term) -> Option<Decision> 
                                     }
                                 }
                                 Some(SolutionSet::Cofinite(_)) => {
-                                    // `s_c3(x, y1) == d` identically in `x`; check small `x` for 2+ sols
                                     for x in 0..=20u128 {
                                         if rx.eval(x).is_some_and(|v| v >= 0 && v % d == 0) {
                                             if !sat_xs.contains(&x) {
@@ -6690,6 +6764,58 @@ fn decide_ex_forall_ex_linear_y2_y3(lhs: &Term, rhs: &Term) -> Option<Decision> 
                             _ => unreachable!(),
                         });
                     }
+                } else if x_bounded {
+                    let mut sat_xs: Vec<u128> = Vec::new();
+                    let mut all_decided = true;
+                    for x in 0..=bound {
+                        let Some(sy) = s_c3.eval_at_u(x) else { all_decided = false; break; };
+                        let Some(ry) = rhs0_poly_y1(x) else { all_decided = false; break; };
+                        let mut x_ok = false;
+                        let mut x_unknown = false;
+                        for &d in &pos_divs {
+                            let Some(eq_p) = sy.sub(&Poly::constant(d)) else {
+                                x_unknown = true;
+                                break;
+                            };
+                            match eq_p.roots_in_nat() {
+                                Some(SolutionSet::Finite(rs)) => {
+                                    for y1 in rs {
+                                        if ry.eval(y1).is_some_and(|v| v >= 0 && v % d == 0) {
+                                            x_ok = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                Some(SolutionSet::Cofinite(_)) => {
+                                    if (0..=20u128).any(|y1| ry.eval(y1).is_some_and(|v| v >= 0 && v % d == 0)) {
+                                        x_ok = true;
+                                    } else {
+                                        x_unknown = true;
+                                    }
+                                }
+                                None => { x_unknown = true; }
+                            }
+                            if x_ok { break; }
+                        }
+                        if x_ok {
+                            sat_xs.push(x as u128);
+                        } else if x_unknown {
+                            all_decided = false;
+                        }
+                    }
+                    sat_xs.sort_unstable();
+                    if sat_xs.len() >= 2 {
+                        return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                            sat_xs[0], sat_xs[1], all_decided,
+                        )));
+                    }
+                    if all_decided {
+                        return Some(match sat_xs.len() {
+                            0 => Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                            1 => Decision::Unique(BigUint::from(sat_xs[0])),
+                            _ => unreachable!(),
+                        });
+                    }
                 }
             }
         }
@@ -6700,6 +6826,19 @@ fn decide_ex_forall_ex_linear_y2_y3(lhs: &Term, rhs: &Term) -> Option<Decision> 
 
 /// Sound check that a univariate polynomial `p(y) >= 0` for all `y ∈ N`.
 fn poly_is_nonneg_on_nat(p: &Poly) -> bool {
+    // Quadratic discriminant check: `c2*y^2 + c1*y + c0 >= 0` for all `y ∈ R` when `c2 > 0, c0 >= 0, c1^2 <= 4*c2*c0`
+    if p.coeffs.len() == 3 && p.coeffs[2] > 0 && p.coeffs[0] >= 0 {
+        if let (Some(b2), Some(ac4)) = (
+            p.coeffs[1].checked_mul(p.coeffs[1]),
+            p.coeffs[2]
+                .checked_mul(p.coeffs[0])
+                .and_then(|v| v.checked_mul(4)),
+        ) {
+            if b2 <= ac4 {
+                return true;
+            }
+        }
+    }
     let mut c = p.coeffs.clone();
     if c.len() >= 3 && c[1] < 0 && c[2] >= -c[1] {
         c[2] += c[1];
@@ -6741,6 +6880,30 @@ fn forall_y1_exists_y2_holds_at(lhs: &Term, rhs: &Term, x0: i128) -> bool {
                 return true;
             }
             if den <= 16 && (0..den).all(|r| num.eval(r as u128).is_some_and(|v| v % den == 0)) {
+                return true;
+            }
+        }
+    }
+
+    // 1b. Linear in y2 with `c1(y1) = ±y1` (e.g. `y1 * y2 = y1 * q(y1)`):
+    //     at `y1 = 0` we need `c0(0) == 0`; for `y1 >= 1` we need `q(y1) >= 0`.
+    if linear_in_y2 && d.c[0][1] == 0 && (2..5).all(|i| d.c[i][1] == 0) && d.c[1][1] != 0 && d.c[0][0] == 0 {
+        let a = d.c[1][1];
+        let (den, sign) = if a > 0 { (a, -1i128) } else { (-a, 1i128) };
+        let mut q_coeffs = Vec::with_capacity(4);
+        for i in 1..5 {
+            let Some(v) = d.c[i][0].checked_mul(sign) else {
+                return false;
+            };
+            q_coeffs.push(v);
+        }
+        let mut q = Poly { coeffs: q_coeffs };
+        q.trim();
+        if poly_nonneg_from(&q, 1) {
+            if den == 1 {
+                return true;
+            }
+            if den <= 12 && (0..den).all(|r| q.eval(r as u128).is_some_and(|v| v % den == 0)) {
                 return true;
             }
         }

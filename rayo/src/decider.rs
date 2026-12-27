@@ -2444,6 +2444,28 @@ fn solve_exists_linear_in_x(lhs: &Term, rhs: &Term) -> Option<Decision> {
     })
 }
 
+thread_local! {
+    static LAST_DECIDER_TAG: std::cell::Cell<&'static str> = const { std::cell::Cell::new("none") };
+}
+
+#[inline]
+fn set_tag(tag: &'static str) {
+    LAST_DECIDER_TAG.with(|c| c.set(tag));
+}
+
+/// Expose top-level equivalence-preserving simplification for differential soundness testing.
+pub fn simplify_formula(f: &Formula) -> Formula {
+    simplify(f, 0)
+}
+
+/// Decide `formula` and also return the tag of the specific sub-decider that resolved it.
+pub fn decide_with_tag(formula: &Formula, config: &DeciderConfig) -> (Decision, &'static str) {
+    set_tag("holdout");
+    let dec = decide(formula, config);
+    let tag = LAST_DECIDER_TAG.with(|c| c.get());
+    (dec, tag)
+}
+
 /// Decide whether `formula` (with free variable `x = Var(0)`) is satisfied by
 /// a unique `k ∈ N`.
 pub fn decide(formula: &Formula, config: &DeciderConfig) -> Decision {
@@ -2978,6 +3000,7 @@ fn decide_inner(
         } else {
             Decision::NotUnique(NotUniqueReason::NoFreeVar)
         };
+        set_tag("simplify");
         record_stage(STAGE_SIMPLIFY, t, true);
         return dec;
     }
@@ -3213,23 +3236,32 @@ fn decide_inner(
     // Stage 5.5: Pure-Rust modular obstruction, parametric witness,
     // alternating-quantifier deciders, and general existential instantiation.
     let t = tick();
-    if let Some(dec) = decide_existential_modular_and_parametric(&simplified)
-        .or_else(|| decide_ex_conj_bivar(&simplified))
-        .or_else(|| {
-            if depth < 2 {
-                decide_ex_subst_x_conj(&simplified, config, depth)
-            } else {
-                None
-            }
-        })
-    {
+    if let Some(dec) = decide_existential_modular_and_parametric(&simplified) {
+        if LAST_DECIDER_TAG.with(|c| c.get()) == "holdout" {
+            set_tag("ex_mod_param");
+        }
         record_stage(STAGE_EX_MOD_PARAM, t, true);
         return dec;
+    }
+    if let Some(dec) = decide_ex_conj_bivar(&simplified) {
+        set_tag("ex_conj_bivar");
+        record_stage(STAGE_EX_MOD_PARAM, t, true);
+        return dec;
+    }
+    if depth < 2 {
+        if let Some(dec) = decide_ex_subst_x_conj(&simplified, config, depth) {
+            set_tag("ex_subst_x_conj");
+            record_stage(STAGE_EX_MOD_PARAM, t, true);
+            return dec;
+        }
     }
     record_stage(STAGE_EX_MOD_PARAM, t, false);
 
     let t = tick();
     if let Some(dec) = decide_alternating_patterns(&simplified) {
+        if LAST_DECIDER_TAG.with(|c| c.get()) == "holdout" {
+            set_tag("alt_patterns");
+        }
         record_stage(STAGE_ALT_PATTERNS, t, true);
         return dec;
     }
@@ -3237,6 +3269,7 @@ fn decide_inner(
 
     let t = tick();
     if let Some(dec) = decide_by_instantiation(&simplified, config) {
+        set_tag("instantiation");
         record_stage(STAGE_INSTANTIATION, t, true);
         return dec;
     }
@@ -3427,6 +3460,7 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
             }
         }
         if !any_sol {
+            set_tag("ex_mod");
             return Some(if negated {
                 Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
             } else {
@@ -3436,9 +3470,16 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
     }
 
     // 1b. Divisibility / Remainder-Theorem & Quadratic-Reciprocity refutation for `(¬)∃y1..yk. lhs = rhs`
-    if eq_is_unsat_by_divisibility(lhs, rhs, num_y, 2)
-        || has_qr_factor_obstruction(lhs, rhs, num_y)
-    {
+    if eq_is_unsat_by_divisibility(lhs, rhs, num_y, 2) {
+        set_tag("divisibility");
+        return Some(if negated {
+            Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
+        } else {
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+        });
+    }
+    if has_qr_factor_obstruction(lhs, rhs, num_y) {
+        set_tag("qr_factor");
         return Some(if negated {
             Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
         } else {
@@ -3621,6 +3662,7 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
     // Also handles `¬∃y1..yk. lhs = rhs` when `∃y1..yk` holds for all `x >= u0` (`u0 ∈ 1..=3`),
     // restricting `sat(¬∃...)` to `{0..u0}` and deciding each `x < u0` directly!
     if let Some(dec) = decide_existential_piecewise_and_bounded(lhs, rhs, num_y, negated) {
+        set_tag("piecewise_existential");
         return Some(dec);
     }
 
@@ -3631,13 +3673,14 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
         let l2 = simplify_term(&replace_var_in_term(lhs, 0, &x2));
         let r2 = simplify_term(&replace_var_in_term(rhs, 0, &x2));
         if eq_is_unsat_by_divisibility(&l2, &r2, num_y, 2) {
+            set_tag("neg_ex_ge2_div");
             return Some(Decision::NotUnique(NotUniqueReason::InfinitelyMany(
                 MayoEvidence::UpperBound(BigUint::from(2u32)),
             )));
         }
     }
 
-    // 3c. For `num_y == 1`: bivariate positivity + quadratic/conic discriminant obstruction
+    // 3c. For `num_y == 1`: bivariate positivity + quadratic/conic discriminant + monotone sandwich
     if num_y == 1 {
         if let (Some(pl), Some(pr)) = (
             SmallBivar::from_2var_term(lhs, 0, 1, &[]),
@@ -3645,6 +3688,7 @@ fn decide_existential_modular_and_parametric(f: &Formula) -> Option<Decision> {
         ) {
             if let Some(d) = pl.sub(&pr) {
                 if biv_never_zero(&d, 3) {
+                    set_tag("biv_quad_conic_sandwich");
                     return Some(if negated {
                         Decision::NotUnique(NotUniqueReason::InfinitelyMany(
                             MayoEvidence::Eliminated,
@@ -4122,12 +4166,12 @@ fn poly_shift(p: &Poly, shift: i128) -> Option<Poly> {
     Some(acc)
 }
 
-/// Sound check that `p(u) > 0` for all `u >= u0`.
+/// Sound check that `p(u) > 0` for all `u >= u0` (equivalently `p(u) - 1 >= 0`).
 fn poly_strictly_pos_from(p: &Poly, u0: i128) -> bool {
-    let Some(ps) = poly_shift(p, u0) else {
+    let Some(p_minus_1) = p.sub(&Poly::constant(1)) else {
         return false;
     };
-    !ps.coeffs.is_empty() && ps.coeffs[0] > 0 && poly_is_nonneg_on_nat(&ps)
+    poly_nonneg_from(&p_minus_1, u0)
 }
 
 /// Sound check that `p(u) >= 0` for all `u >= u0`.
@@ -4234,8 +4278,15 @@ fn biv_quad_upper_bound_u(d: &SmallBivar) -> Option<i128> {
                             }
                         }
                         if !ok_build { break; }
-                        let target = delta.coeffs[k + idx] - cross;
-                        p_coeffs[idx] = target.div_euclid(2 * r);
+                        let Some(target) = delta.coeffs[k + idx].checked_sub(cross) else {
+                            ok_build = false;
+                            break;
+                        };
+                        let Some(denom) = 2i128.checked_mul(r) else {
+                            ok_build = false;
+                            break;
+                        };
+                        p_coeffs[idx] = target.div_euclid(denom);
                     }
                     if ok_build {
                         let base_p = Poly { coeffs: p_coeffs };
@@ -4515,7 +4566,13 @@ fn decide_ex_conj_bivar(f: &Formula) -> Option<Decision> {
                 && pi.c[0][1].abs() == 1;
             if lin_y1 {
                 let sign = -pi.c[0][1]; // y1 = sign * sum_i pi.c[i][0] * x^i
-                let mut py = Poly { coeffs: (0..5).map(|i| pi.c[i][0] * sign).collect() };
+                let Some(py_coeffs) = (0..5)
+                    .map(|i| pi.c[i][0].checked_mul(sign))
+                    .collect::<Option<Vec<i128>>>()
+                else {
+                    continue;
+                };
+                let mut py = Poly { coeffs: py_coeffs };
                 py.trim();
                 for (idx_j, pj) in eq_polys.iter().enumerate() {
                     if idx_i == idx_j {
@@ -4578,7 +4635,13 @@ fn decide_ex_conj_bivar(f: &Formula) -> Option<Decision> {
                 && pi.c[1][0].abs() == 1;
             if lin_x {
                 let sign = -pi.c[1][0]; // x = sign * sum_j pi.c[0][j] * y1^j
-                let mut px = Poly { coeffs: (0..5).map(|j| pi.c[0][j] * sign).collect() };
+                let Some(px_coeffs) = (0..5)
+                    .map(|j| pi.c[0][j].checked_mul(sign))
+                    .collect::<Option<Vec<i128>>>()
+                else {
+                    continue;
+                };
+                let mut px = Poly { coeffs: px_coeffs };
                 px.trim();
                 for (idx_j, pj) in eq_polys.iter().enumerate() {
                     if idx_i == idx_j {
@@ -4662,10 +4725,12 @@ fn biv_unsat_monotone_sandwich_in_v(d: &SmallBivar) -> bool {
         if f.coeffs.len() < 3 || f.coeffs.iter().skip(1).any(|&c| c < 0) {
             continue;
         }
-        let mut g_coeffs = vec![0i128; 5];
-        for i in 0..5 {
-            g_coeffs[i] = -d.c[i][0] * sign;
-        }
+        let Some(g_coeffs) = (0..5)
+            .map(|i| d.c[i][0].checked_neg().and_then(|v| v.checked_mul(sign)))
+            .collect::<Option<Vec<i128>>>()
+        else {
+            continue;
+        };
         let mut g = Poly { coeffs: g_coeffs };
         g.trim();
         if g.coeffs.len() < 2 {
@@ -6052,7 +6117,11 @@ fn inner_exists_from_y3_always_solvable(lhs: &Term, rhs: &Term, max_var: u8) -> 
                         div_ok = false;
                         break;
                     }
-                    quot.c[i - mi][j - mj][k - mk] = v * sign;
+                    let Some(vs) = v.checked_mul(sign) else {
+                        div_ok = false;
+                        break;
+                    };
+                    quot.c[i - mi][j - mj][k - mk] = vs;
                 }
             }
         }
@@ -6291,6 +6360,7 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
             if max_var >= 3 {
                 if let Formula::Eq(lhs, rhs) = inner_cur {
                     if inner_exists_from_y3_always_solvable(lhs, rhs, max_var) {
+                        set_tag("ex2_not_ex_eq");
                         return Some(if outer_neg {
                             Decision::NotUnique(NotUniqueReason::InfinitelyMany(
                                 MayoEvidence::Eliminated,
@@ -6445,6 +6515,7 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
             if inner_exists_linear_difference_solvable(lhs, rhs, max_var)
                 || inner_exists_always_solvable(lhs, rhs, max_var)
             {
+                set_tag("inner_exists_always_solvable");
                 return Some(if outer_neg {
                     Decision::NotUnique(NotUniqueReason::InfinitelyMany(MayoEvidence::Eliminated))
                 } else {
@@ -6815,6 +6886,7 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
             // vanishes simultaneously in `(x, y1)`!
             if let Formula::Eq(lhs, rhs) = after_not2.as_ref() {
                 if let Some(dec) = decide_ex_forall_y2_eq_identity(lhs, rhs, outer_neg) {
+                    set_tag("ex_forall_y2_identity");
                     return Some(dec);
                 }
             }
@@ -6962,6 +7034,7 @@ fn decide_alternating_patterns(f: &Formula) -> Option<Decision> {
                         // If `lhs - rhs = C3(x, y1)*y3 + C2(x, y1)*y2 + C0(x, y1)`, then
                         // `∀y2. ∃y3` forces `C3 | C2` and opposite signs (or `C2 = 0`).
                         if let Some(dec) = decide_ex_forall_ex_linear_y2_y3(lhs, rhs) {
+                            set_tag("ex_forall_ex_linear");
                             return Some(dec);
                         }
 
@@ -8727,6 +8800,17 @@ mod forced_tests {
         ));
         assert_eq!(
             decide(&f13, &cfg),
+            Decision::NotUnique(NotUniqueReason::Unsatisfiable)
+        );
+
+        // 14. Regression test for poly_strictly_pos_from double-root bug:
+        // ∃y1. S(x * x) = y1 * S(y1 * y1 * Sy1) has solution (x = 5, y1 = 2), so MUST NOT be Unsat!
+        let f14 = Formula::exists(Formula::eq(
+            s(mul(x(), x())),
+            mul(y(1), s(mul(mul(y(1), y(1)), s(y(1))))),
+        ));
+        assert_ne!(
+            decide(&f14, &cfg),
             Decision::NotUnique(NotUniqueReason::Unsatisfiable)
         );
     }

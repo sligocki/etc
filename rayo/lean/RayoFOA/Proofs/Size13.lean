@@ -87,6 +87,13 @@ theorem champ13_minSol : MinSol champ13 18 :=
 
 /-! ## Sub-Root Expansion Bridges -/
 
+private theorem subset_bound {l1 l2 : List (Formula 0)}
+    (hsub : l1.all (fun φ => l2.contains φ) = true)
+    (hb : ∀ φ ∈ l2, BoundedRM 18 18 φ) : ∀ φ ∈ l1, BoundedRM 18 18 φ := by
+  intro φ hφ
+  have hall := List.all_eq_true.mp hsub φ hφ
+  exact hb φ (List.elem_iff.mp hall)
+
 private theorem r11_6_sub_eq :
     PFormula.expandFormulaOnly (.not (.ex (.ex (.hole 10 .any)))) =
       [r11_6_0_root, r11_6_1_root, r11_6_2_root, r11_6_3_root,
@@ -100,14 +107,14 @@ private theorem r11_6_bound :
   rw [r11_6_sub_eq] at hsr
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hsr
   rcases hsr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · exact boundedRM_of_WF_done r11_6_0_wf r11_6_0_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_6_0_wf (subset_bound (by decide) r11_6_0_holdouts_bound) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r11_6_1_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_6_2_wf r11_6_2_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_6_3_wf r11_6_3_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_6_4_wf r11_6_4_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_6_2_wf (subset_bound (by decide) r11_6_2_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_6_3_wf (subset_bound (by decide) r11_6_3_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_6_4_wf (subset_bound (by decide) r11_6_4_holdouts_bound) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r11_6_5_wf (fun _ h => by cases h) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r11_6_6_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_6_7_wf r11_6_7_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_6_7_wf (subset_bound (by decide) r11_6_7_holdouts_bound) φ hmsr hfree hpr
 
 private theorem r11_sub_eq :
     PFormula.expandFormulaOnly (.not (.ex (.hole 11 .any))) =
@@ -122,16 +129,16 @@ private theorem r11_bound :
   rw [r11_sub_eq] at hsr
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hsr
   rcases hsr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · exact boundedRM_of_WF_done r11_0_wf r11_0_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_0_wf (subset_bound (by decide) r11_0_holdouts_bound) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r11_1_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_2_wf r11_2_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_3_wf r11_3_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_4_wf r11_4_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_5_wf r11_5_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_2_wf (subset_bound (by decide) r11_2_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_3_wf (subset_bound (by decide) r11_3_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_4_wf (subset_bound (by decide) r11_4_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_5_wf (subset_bound (by decide) r11_5_holdouts_bound) φ hmsr hfree hpr
   · exact r11_6_bound φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r11_7_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_8_wf r11_8_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r11_9_wf r11_9_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_8_wf (subset_bound (by decide) r11_8_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r11_9_wf (subset_bound (by decide) r11_9_holdouts_bound) φ hmsr hfree hpr
 
 private theorem r20_5_sub_eq :
     PFormula.expandFormulaOnly (.ex (.not (.ex (.hole 10 .any)))) =
@@ -148,12 +155,12 @@ private theorem r20_5_bound :
   rcases hsr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact boundedRM_of_WF_done r20_5_0_wf (fun _ h => by cases h) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r20_5_1_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r20_5_2_wf r20_5_2_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r20_5_3_wf r20_5_3_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r20_5_4_wf r20_5_4_holdouts_bound φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r20_5_5_wf r20_5_5_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r20_5_2_wf (subset_bound (by decide) r20_5_2_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r20_5_3_wf (subset_bound (by decide) r20_5_3_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r20_5_4_wf (subset_bound (by decide) r20_5_4_holdouts_bound) φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r20_5_5_wf (subset_bound (by decide) r20_5_5_holdouts_bound) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r20_5_6_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r20_5_7_wf r20_5_7_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r20_5_7_wf (subset_bound (by decide) r20_5_7_holdouts_bound) φ hmsr hfree hpr
 
 private theorem r20_sub_eq :
     PFormula.expandFormulaOnly (.ex (.not (.hole 11 .noNot))) =
@@ -176,7 +183,7 @@ private theorem r20_bound :
   · exact r20_5_bound φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r20_6_wf (fun _ h => by cases h) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r20_7_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r20_8_wf r20_8_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r20_8_wf (subset_bound (by decide) r20_8_holdouts_bound) φ hmsr hfree hpr
 
 private theorem r21_6_sub_eq :
     PFormula.expandFormulaOnly (.ex (.ex (.ex (.hole 10 .any)))) =
@@ -218,7 +225,7 @@ private theorem r21_bound :
   · exact boundedRM_of_WF_done r21_2_wf (fun _ h => by cases h) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r21_3_wf (fun _ h => by cases h) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r21_4_wf (fun _ h => by cases h) φ hmsr hfree hpr
-  · exact boundedRM_of_WF_done r21_5_wf r21_5_holdouts_bound φ hmsr hfree hpr
+  · exact boundedRM_of_WF_done r21_5_wf (subset_bound (by decide) r21_5_holdouts_bound) φ hmsr hfree hpr
   · exact r21_6_bound φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r21_7_wf (fun _ h => by cases h) φ hmsr hfree hpr
   · exact boundedRM_of_WF_done r21_8_wf (fun _ h => by cases h) φ hmsr hfree hpr
@@ -290,16 +297,16 @@ theorem rayoAndMayoFOA_13 : IsRayoFOA 13 18 ∧ IsMayoFOA 13 18 := by
     · exact boundedRM_of_WF_done r14_wf (fun _ h => by cases h) φ hmr hfree hpr
     · exact boundedRM_of_WF_done r15_wf (fun _ h => by cases h) φ hmr hfree hpr
     · exact boundedRM_of_WF_done r16_wf (fun _ h => by cases h) φ hmr hfree hpr
-    · exact boundedRM_of_WF_done r17_wf r17_holdouts_bound φ hmr hfree hpr
-    · exact boundedRM_of_WF_done r18_wf r18_holdouts_bound φ hmr hfree hpr
-    · exact boundedRM_of_WF_done r19_wf r19_holdouts_bound φ hmr hfree hpr
+    · exact boundedRM_of_WF_done r17_wf (subset_bound (by decide) r17_holdouts_bound) φ hmr hfree hpr
+    · exact boundedRM_of_WF_done r18_wf (subset_bound (by decide) r18_holdouts_bound) φ hmr hfree hpr
+    · exact boundedRM_of_WF_done r19_wf (subset_bound (by decide) r19_holdouts_bound) φ hmr hfree hpr
     · exact r20_bound φ hmr hfree hpr
     · exact r21_bound φ hmr hfree hpr
     · exact boundedRM_of_WF_done r22_wf (fun _ h => by cases h) φ hmr hfree hpr
-    · exact boundedRM_of_WF_done r23_wf r23_holdouts_bound φ hmr hfree hpr
+    · exact boundedRM_of_WF_done r23_wf (subset_bound (by decide) r23_holdouts_bound) φ hmr hfree hpr
     · exact boundedRM_of_WF_done r24_wf (fun _ h => by cases h) φ hmr hfree hpr
     · exact boundedRM_of_WF_done r25_wf (fun _ h => by cases h) φ hmr hfree hpr
-    · exact boundedRM_of_WF_done r26_wf r26_holdouts_bound φ hmr hfree hpr
+    · exact boundedRM_of_WF_done r26_wf (subset_bound (by decide) r26_holdouts_bound) φ hmr hfree hpr
     · exact boundedRM_of_WF_done r27_wf (fun _ h => by cases h) φ hmr hfree hpr
     · exact boundedRM_of_WF_done r28_wf (fun _ h => by cases h) φ hmr hfree hpr
 

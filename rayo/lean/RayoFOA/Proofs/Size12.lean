@@ -68,7 +68,7 @@ private theorem r16_holdouts_bound (hMordell : ∀ a b : Nat, a * a ≠ b * (b *
     ∀ φ ∈ r16_holdouts, BoundedRM 12 14 φ := by
   intro φ h
   simp only [r16_holdouts, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl
+  rcases h with rfl | rfl | rfl
   · exact bound12_of_unsat fun m ⟨y, hy⟩ => by
       simp only [Formula.eval, Term.eval, extendEnv] at hy
       exact hMordell m y hy
@@ -76,48 +76,27 @@ private theorem r16_holdouts_bound (hMordell : ∀ a b : Nat, a * a ≠ b * (b *
       simp only [Formula.eval, Term.eval, extendEnv] at hy
       exact hMordell y m hy
   · exact bound12_of_two_witnesses 14 79 (by omega) (by omega) ⟨2, rfl⟩ ⟨3, rfl⟩
-  · exact bound12_of_two_witnesses 14 79 (by omega) (by omega) ⟨2, rfl⟩ ⟨3, rfl⟩
 
 private theorem r10_holdouts_bound : ∀ φ ∈ r10_holdouts, BoundedRM 12 14 φ := by
   intro φ h
   simp only [r10_holdouts, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl
-  · exact bound12_of_unsat fun m hm =>
-      hm ⟨m + 2, m + 1, by simp [Formula.eval, Term.eval, extendEnv]⟩
-  · exact bound12_of_unsat fun m hm => by
-      cases m with
-      | zero => exact hm ⟨0, 0, by simp [Formula.eval, Term.eval, extendEnv]⟩
-      | succ k =>
-        refine hm ⟨4 * k + 2, 2 * (k + 1), ?_⟩
-        simp only [Formula.eval, Term.eval, extendEnv]
-        have h1 : (2 * (k + 1)) * (2 * (k + 1)) = (k + 1) * (4 * (k + 1)) := by ring
-        have h2 : 4 * k + 2 + 1 + 1 = 4 * (k + 1) := by omega
-        rw [h2]; exact h1
-  · exact bound12_of_unsat fun m hm => by
-      refine hm ⟨2 * (m + 1), ?_⟩
+  rcases h with rfl
+  exact bound12_of_unsat fun m hm => by
+    cases m with
+    | zero => exact hm ⟨0, 0, by simp [Formula.eval, Term.eval, extendEnv]⟩
+    | succ k =>
+      refine hm ⟨4 * k + 2, 2 * (k + 1), ?_⟩
       simp only [Formula.eval, Term.eval, extendEnv]
-      rw [Nat.mul_comm (2 * (m + 1)) m, ← Nat.mul_assoc, Nat.mul_comm m 2]
-      rw [Nat.mul_comm (m + 1) (m + m), Nat.two_mul]
-  · exact bound12_of_unsat fun m hm => by
-      refine hm ⟨m + m + 1, ?_⟩
-      simp only [Formula.eval, Term.eval, extendEnv]
-      exact Nat.mul_comm (m + m + 1) m
+      have h1 : (2 * (k + 1)) * (2 * (k + 1)) = (k + 1) * (4 * (k + 1)) := by ring
+      have h2 : 4 * k + 2 + 1 + 1 = 4 * (k + 1) := by omega
+      rw [h2]; exact h1
 
 private theorem r19_holdouts_bound : ∀ φ ∈ r19_holdouts, BoundedRM 12 14 φ := by
   intro φ h
   simp only [r19_holdouts, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl
-  · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
-      hy1 ⟨m + y1 + 1, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩
-  · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
-      hy1 ⟨1, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩
-  · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
-      hy1 ⟨0, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩
-  · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
-      hy1 ⟨1, by simp [Formula.eval, Term.eval, extendEnv, Nat.add_comm]⟩
-  · exact bound12_of_two_witnesses 0 1 (by omega) (by omega)
-      ⟨5, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2⟩
-      ⟨6, fun ⟨y2, hy2⟩ => by simp [Formula.eval, Term.eval, extendEnv] at hy2⟩
+  rcases h with rfl
+  exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
+    hy1 ⟨m + y1 + 1, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩
 
 private theorem r20_sub_eq :
     PFormula.expandFormulaOnly (.ex (.ex (.hole 10 .any))) =

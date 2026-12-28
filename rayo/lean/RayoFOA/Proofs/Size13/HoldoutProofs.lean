@@ -559,7 +559,7 @@ private theorem unsat_golden (y x : Nat) (h : (y + 1) * (y + 1) = x * (y + x + 1
 
 /-! ## Per-Sub-Root Holdout Bounds -/
 
-private def r23_ho_list : List (Formula 0) := [
+def r23_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.and     (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))     (RayoFOA.Formula.and       (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.var 1))       (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.and     (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))     (RayoFOA.Formula.and       (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.var 0))       (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.and     (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))     (RayoFOA.Formula.and       (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.var 0))       (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.var 1))))
@@ -596,7 +596,7 @@ theorem r23_holdouts_bound : ∀ φ ∈ r23_ho_list, BoundedRM 18 18 φ := by
   · exact bound13_of_unsat fun m ⟨y, h1, h2, h3⟩ => by
       simp only [Formula.eval, Term.eval, extendEnv] at h1 h2 h3; omega
 
-private def r26_ho_list : List (Formula 0) := [
+def r26_ho_list : List (Formula 0) := [
     RayoFOA.Formula.and   (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.var 0)))   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.not         (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))))))
 ]
 
@@ -610,7 +610,7 @@ theorem r26_holdouts_bound : ∀ φ ∈ r26_ho_list, BoundedRM 18 18 φ := by
     ⟨by simp [Formula.eval, Term.eval],
      fun ⟨y1, hno⟩ => hno ⟨y1 + 1, by simp [Formula.eval, Term.eval, extendEnv]⟩⟩
 
-private def r17_ho_list : List (Formula 0) := [
+def r17_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))     (RayoFOA.Term.mul       (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.var 0)))       (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))     (RayoFOA.Term.mul       (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.var 0)))       (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0)))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))     (RayoFOA.Term.mul       (RayoFOA.Term.succ (RayoFOA.Term.var 0))       (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
@@ -650,7 +650,7 @@ theorem r17_holdouts_bound : ∀ φ ∈ r17_ho_list, BoundedRM 18 18 φ := by
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand1 y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [3] y^2 = x(x+x+1) + 2 (mod 9)
 
-private def r18_ho_list : List (Formula 0) := [
+def r18_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))     (RayoFOA.Term.succ       (RayoFOA.Term.mul         (RayoFOA.Term.var 0)         (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))     (RayoFOA.Term.succ       (RayoFOA.Term.mul         (RayoFOA.Term.var 1)         (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
 ]
@@ -664,7 +664,7 @@ theorem r18_holdouts_bound : ∀ φ ∈ r18_ho_list, BoundedRM 18 18 φ := by
   · exact bound13_of_unsat fun x ⟨y, h⟩ => unsat_sand5 y x (by simpa [Formula.eval, Term.eval, extendEnv] using h)
   -- [13] y(y+1) = (x+1)(x^2+1): witness x = 5, y = 12 (12*13 = 156 = 6*26)
 
-private def r19_ho_list : List (Formula 0) := [
+def r19_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.succ (RayoFOA.Term.var 1)) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))     (RayoFOA.Term.mul       (RayoFOA.Term.var 0)       (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0)))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.succ (RayoFOA.Term.var 0)) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))     (RayoFOA.Term.mul       (RayoFOA.Term.var 1)       (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.eq     (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))     (RayoFOA.Term.mul       (RayoFOA.Term.succ (RayoFOA.Term.var 0))       (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.var 0)))))
@@ -708,7 +708,7 @@ theorem r19_holdouts_bound : ∀ φ ∈ r19_ho_list, BoundedRM 18 18 φ := by
       omega⟩
   -- [1] 2y^2 = x^2 + 3 (mod 8)
 
-private def r11_0_ho_list : List (Formula 0) := [
+def r11_0_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.var 1)       (RayoFOA.Term.mul         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.var 1)       (RayoFOA.Term.mul         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))         (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.var 1)       (RayoFOA.Term.mul         (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))))))
@@ -734,7 +734,7 @@ theorem r11_0_holdouts_bound : ∀ φ ∈ r11_0_ho_list, BoundedRM 18 18 φ := b
   · exact bound13_of_ds13 (by decide +kernel)
   · exact bound13_of_ds13 (by decide +kernel)
 
-private def r11_2_ho_list : List (Formula 0) := [
+def r11_2_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))       (RayoFOA.Term.mul         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))       (RayoFOA.Term.mul         (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))       (RayoFOA.Term.mul         (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))         (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
@@ -794,7 +794,7 @@ theorem r11_2_holdouts_bound : ∀ φ ∈ r11_2_ho_list, BoundedRM 18 18 φ := b
       simp only [Nat.add_mul, Nat.mul_add, Nat.mul_one, Nat.one_mul] at *
       omega⟩
 
-private def r11_3_ho_list : List (Formula 0) := [
+def r11_3_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))       (RayoFOA.Term.mul         (RayoFOA.Term.succ (RayoFOA.Term.var 1))         (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))       (RayoFOA.Term.succ         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))       (RayoFOA.Term.mul         (RayoFOA.Term.succ (RayoFOA.Term.var 1))         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
@@ -829,7 +829,7 @@ theorem r11_3_holdouts_bound : ∀ φ ∈ r11_3_ho_list, BoundedRM 18 18 φ := b
   · exact bound13_of_ds13 (by decide +kernel)
   · exact bound13_of_ds13 (by decide +kernel)
 
-private def r11_4_ho_list : List (Formula 0) := [
+def r11_4_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))       (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.var 1))))       (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.eq       (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.var 0))))       (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))))
@@ -856,7 +856,7 @@ theorem r11_4_holdouts_bound : ∀ φ ∈ r11_4_ho_list, BoundedRM 18 18 φ := b
   · exact bound13_of_ds13 (by decide +kernel)
   · exact bound13_of_ds13 (by decide +kernel)
 
-private def r11_8_ho_list : List (Formula 0) := [
+def r11_8_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.and       (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.and       (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.and       (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))       (RayoFOA.Formula.not         (RayoFOA.Formula.ex (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))))))
@@ -881,7 +881,7 @@ theorem r11_8_holdouts_bound : ∀ φ ∈ r11_8_ho_list, BoundedRM 18 18 φ := b
   · exact bound13_of_ds13 (by decide +kernel)
   · exact bound13_of_ds13 (by decide +kernel)
 
-private def r11_9_ho_list : List (Formula 0) := [
+def r11_9_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.and       (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))       (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.and       (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))       (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.succ (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.and       (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))       (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
@@ -897,7 +897,7 @@ theorem r11_9_holdouts_bound : ∀ φ ∈ r11_9_ho_list, BoundedRM 18 18 φ := b
   · exact bound13_of_ds13 (by decide +kernel)
   · exact bound13_of_ds13 (by decide +kernel)
 
-private def r11_5_ho_list : List (Formula 0) := [
+def r11_5_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.not       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.var 1)))         (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.not       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.var 1)))         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.not       (RayoFOA.Formula.and         (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.zero)))         (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))))))
@@ -957,7 +957,7 @@ theorem r11_5_holdouts_bound : ∀ φ ∈ r11_5_ho_list, BoundedRM 18 18 φ := b
   · exact bound13_of_witness 3 (by omega) fun ⟨y1, hno⟩ =>
       hno ⟨3 * y1, by simp only [Formula.eval, Term.eval, extendEnv]; omega⟩
 
-private def r11_6_0_ho_list : List (Formula 0) := [
+def r11_6_0_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.var 2)         (RayoFOA.Term.add           (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))           (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))))))
 ]
 
@@ -972,7 +972,7 @@ theorem r11_6_0_holdouts_bound : ∀ φ ∈ r11_6_0_ho_list, BoundedRM 18 18 φ 
     | y2' + 3, _ => have : 3 * 3 ≤ (y2' + 3) * (y2' + 3) := Nat.mul_le_mul (by omega) (by omega); omega
     | _, y1' + 2 => have : 2 * 3 ≤ (y1' + 2) * (y1' + 2 + 1) := Nat.mul_le_mul (by omega) (by omega); omega
 
-private def r11_6_2_ho_list : List (Formula 0) := [
+def r11_6_2_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))         (RayoFOA.Term.mul           (RayoFOA.Term.succ (RayoFOA.Term.var 1))           (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))         (RayoFOA.Term.mul           (RayoFOA.Term.succ (RayoFOA.Term.var 1))           (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 2))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))         (RayoFOA.Term.mul           (RayoFOA.Term.succ (RayoFOA.Term.var 0))           (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))))))
@@ -1047,7 +1047,7 @@ theorem r11_6_2_holdouts_bound : ∀ φ ∈ r11_6_2_ho_list, BoundedRM 18 18 φ 
   · exact bound13_of_witness 1 (by omega) fun ⟨y1, y2, h⟩ =>
       sq_ne_succ_mul_succ3b y2 y1 (by simpa [Formula.eval, Term.eval, extendEnv] using h)
 
-private def r11_6_3_ho_list : List (Formula 0) := [
+def r11_6_3_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 1)))         (RayoFOA.Term.add (RayoFOA.Term.var 2) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0)))         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 2))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.succ (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0)))         (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))))))
@@ -1099,7 +1099,7 @@ theorem r11_6_3_holdouts_bound : ∀ φ ∈ r11_6_3_ho_list, BoundedRM 18 18 φ 
         simp only [Formula.eval, Term.eval, extendEnv]
         simp only [Nat.add_mul, Nat.mul_add, Nat.mul_one, Nat.one_mul]; omega
 
-private def r11_6_4_ho_list : List (Formula 0) := [
+def r11_6_4_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.not         (RayoFOA.Formula.ex           (RayoFOA.Formula.not             (RayoFOA.Formula.and               (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))               (RayoFOA.Formula.eq (RayoFOA.Term.var 2) (RayoFOA.Term.var 3))))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.not         (RayoFOA.Formula.ex           (RayoFOA.Formula.not             (RayoFOA.Formula.eq               (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 3))               (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.not         (RayoFOA.Formula.ex           (RayoFOA.Formula.not             (RayoFOA.Formula.eq               (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 3))               (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))))))))
@@ -1121,7 +1121,7 @@ theorem r11_6_4_holdouts_bound : ∀ φ ∈ r11_6_4_ho_list, BoundedRM 18 18 φ 
   · exact bound13_of_witness 1 (by omega) fun ⟨y1, y2, hne⟩ => hne (by simp only [Formula.eval, Term.eval, extendEnv]; omega)
   · exact bound13_of_witness 0 (by omega) fun ⟨y1, y2, hne⟩ => hne (by simp only [Formula.eval, Term.eval, extendEnv]; omega)
 
-private def r11_6_7_ho_list : List (Formula 0) := [
+def r11_6_7_ho_list : List (Formula 0) := [
     RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 2)))         (RayoFOA.Formula.eq (RayoFOA.Term.var 2) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 2)))         (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))))))
   , RayoFOA.Formula.not   (RayoFOA.Formula.ex     (RayoFOA.Formula.ex       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 2)))         (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 2))))))
@@ -1150,7 +1150,7 @@ theorem r11_6_7_holdouts_bound : ∀ φ ∈ r11_6_7_ho_list, BoundedRM 18 18 φ 
       omega
   · exact bound13_of_witness 0 (by omega) fun ⟨y1, y2, h1, h2⟩ => by simp only [Formula.eval, Term.eval, extendEnv] at h1 h2; omega
 
-private def r20_8_ho_list : List (Formula 0) := [
+def r20_8_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.and       (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))       (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 2))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.and       (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 1))))       (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.and       (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.zero) (RayoFOA.Term.succ (RayoFOA.Term.var 1))))       (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
@@ -1167,7 +1167,7 @@ theorem r20_8_holdouts_bound : ∀ φ ∈ r20_8_ho_list, BoundedRM 18 18 φ := b
   · exact bound13_of_unsat fun m ⟨y, hno⟩ =>
       hno ⟨by simp [Formula.eval, Term.eval, extendEnv], ⟨y + 1, by simp [Formula.eval, Term.eval, extendEnv]⟩⟩
 
-private def r20_5_2_ho_list : List (Formula 0) := [
+def r20_5_2_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))         (RayoFOA.Term.mul           (RayoFOA.Term.var 2)           (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))         (RayoFOA.Term.add           (RayoFOA.Term.var 2)           (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))         (RayoFOA.Term.succ           (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.succ (RayoFOA.Term.var 2)))))))))
@@ -1205,7 +1205,7 @@ theorem r20_5_2_holdouts_bound : ∀ φ ∈ r20_5_2_ho_list, BoundedRM 18 18 φ 
       obtain ⟨t, ht⟩ := even_mul_mul_succ m y1
       exact hno ⟨t, by simp only [Formula.eval, Term.eval, extendEnv]; rw [ht, Nat.mul_left_comm]⟩
 
-private def r20_5_3_ho_list : List (Formula 0) := [
+def r20_5_3_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.mul (RayoFOA.Term.var 2) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))         (RayoFOA.Term.mul (RayoFOA.Term.var 2) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.mul (RayoFOA.Term.var 2) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))         (RayoFOA.Term.add (RayoFOA.Term.var 2) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 2))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.eq         (RayoFOA.Term.mul (RayoFOA.Term.var 2) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))         (RayoFOA.Term.add (RayoFOA.Term.var 2) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))
@@ -1241,7 +1241,7 @@ theorem r20_5_3_holdouts_bound : ∀ φ ∈ r20_5_3_ho_list, BoundedRM 18 18 φ 
   · exact bound13_of_ds13 (by decide +kernel)
   · exact bound13_of_ds13 (by decide +kernel)
 
-private def r20_5_4_ho_list : List (Formula 0) := [
+def r20_5_4_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.not         (RayoFOA.Formula.and           (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))           (RayoFOA.Formula.ex (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1))))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.not         (RayoFOA.Formula.and           (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.var 2))           (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.not         (RayoFOA.Formula.ex           (RayoFOA.Formula.not             (RayoFOA.Formula.eq               (RayoFOA.Term.var 1)               (RayoFOA.Term.mul (RayoFOA.Term.var 3) (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 2)))))))))
@@ -1267,7 +1267,7 @@ theorem r20_5_4_holdouts_bound : ∀ φ ∈ r20_5_4_ho_list, BoundedRM 18 18 φ 
       | zero => simp at hy3
       | succ m' => have : 1 * (y3 + (y1 + 2)) ≤ (m' + 1) * (y3 + (y1 + 2)) := Nat.mul_le_mul_right _ (by omega); omega⟩
 
-private def r20_5_7_ho_list : List (Formula 0) := [
+def r20_5_7_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 2)))         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 1) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 2)))         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.succ (RayoFOA.Term.var 1)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.and         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))         (RayoFOA.Formula.not (RayoFOA.Formula.eq (RayoFOA.Term.var 2) (RayoFOA.Term.succ (RayoFOA.Term.var 0)))))))
@@ -1283,7 +1283,7 @@ theorem r20_5_7_holdouts_bound : ∀ φ ∈ r20_5_7_ho_list, BoundedRM 18 18 φ 
   · exact bound13_of_unsat fun m ⟨y1, hno⟩ => hno ⟨y1 + m + 2, by simp only [Formula.eval, Term.eval, extendEnv]; omega, by simp only [Formula.eval, Term.eval, extendEnv]; omega⟩
   · exact bound13_of_unsat fun m ⟨y1, hno⟩ => hno ⟨y1 + m + 2, by simp only [Formula.eval, Term.eval, extendEnv]; omega, by simp only [Formula.eval, Term.eval, extendEnv]; omega⟩
 
-private def r20_5_5_ho_list : List (Formula 0) := [
+def r20_5_5_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq           (RayoFOA.Term.mul (RayoFOA.Term.var 2) (RayoFOA.Term.var 3))           (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq           (RayoFOA.Term.mul (RayoFOA.Term.var 2) (RayoFOA.Term.var 3))           (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.add (RayoFOA.Term.var 0) (RayoFOA.Term.var 1)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.not     (RayoFOA.Formula.ex       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq           (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 0))           (RayoFOA.Term.add (RayoFOA.Term.var 3) (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 2)))))))
@@ -1345,7 +1345,7 @@ theorem r20_5_5_holdouts_bound : ∀ φ ∈ r20_5_5_ho_list, BoundedRM 18 18 φ 
   · exact bound13_of_unsat fun m ⟨y1, hno⟩ => hno ⟨2, y1 + m, by simp only [Formula.eval, Term.eval, extendEnv]; omega⟩
   · exact bound13_of_unsat fun m ⟨y1, hno⟩ => hno ⟨2, y1 + m, by simp only [Formula.eval, Term.eval, extendEnv]; omega⟩
 
-private def r21_5_ho_list : List (Formula 0) := [
+def r21_5_ho_list : List (Formula 0) := [
     RayoFOA.Formula.ex   (RayoFOA.Formula.ex     (RayoFOA.Formula.not       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq           (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 3))           (RayoFOA.Term.mul (RayoFOA.Term.var 3) (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.var 2)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.ex     (RayoFOA.Formula.not       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq           (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 3))           (RayoFOA.Term.mul (RayoFOA.Term.var 3) (RayoFOA.Term.add (RayoFOA.Term.var 1) (RayoFOA.Term.var 2)))))))
   , RayoFOA.Formula.ex   (RayoFOA.Formula.ex     (RayoFOA.Formula.not       (RayoFOA.Formula.ex         (RayoFOA.Formula.eq           (RayoFOA.Term.mul (RayoFOA.Term.var 0) (RayoFOA.Term.var 3))           (RayoFOA.Term.mul (RayoFOA.Term.var 1) (RayoFOA.Term.mul (RayoFOA.Term.var 2) (RayoFOA.Term.var 3)))))))

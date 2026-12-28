@@ -2655,11 +2655,47 @@ private theorem Formula.usesVarAt_swapAt_1 {d : Nat} (k : Nat) (hk : k + 1 < d +
   | and a b iha ihb => simp [Formula.swapAt, Formula.usesVarAt, iha k hk, ihb k hk]
   | ex f ih => exact ih (k + 1) (by omega)
 
-private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
+/-- Left-nesting associativity weight: strictly decreases under `((a+b)+c) ↦ (a+(b+c))` and `((a*b)*c) ↦ (a*(b*c))`,
+    and is invariant under variable swapping (`swapAt`). -/
+def Term.assocWeight {d : Nat} : Term d → Nat
+  | .zero | .var _ => 0
+  | .succ t => t.assocWeight
+  | .add a b => a.size + a.assocWeight + b.assocWeight
+  | .mul a b => a.size + a.assocWeight + b.assocWeight
+
+def Formula.assocWeight : {d : Nat} → Formula d → Nat
+  | _, .eq a b => a.assocWeight + b.assocWeight
+  | _, .not f => f.assocWeight
+  | _, .and a b => a.assocWeight + b.assocWeight
+  | _, .ex f => f.assocWeight
+
+private theorem Term.assocWeight_swapAt {d : Nat} (k : Nat) (hk : k + 1 < d + 1) (t : Term d) :
+    (t.swapAt k hk).assocWeight = t.assocWeight := by
+  induction t with
+  | zero => rfl
+  | var _ =>
+    simp only [Term.swapAt]
+    split
+    · rfl
+    · split <;> rfl
+  | succ t ih => exact ih
+  | add a b iha ihb => simp [Term.swapAt, Term.assocWeight, Term.size_swapAt, iha, ihb]
+  | mul a b iha ihb => simp [Term.swapAt, Term.assocWeight, Term.size_swapAt, iha, ihb]
+
+private theorem Formula.assocWeight_swapAt {d : Nat} (k : Nat) (hk : k + 1 < d + 1) (f : Formula d) :
+    (f.swapAt k hk).assocWeight = f.assocWeight := by
+  induction f generalizing k with
+  | eq a b => simp [Formula.swapAt, Formula.assocWeight, Term.assocWeight_swapAt]
+  | not f ih => exact ih k hk
+  | and a b iha ihb => simp [Formula.swapAt, Formula.assocWeight, iha k hk, ihb k hk]
+  | ex f ih => exact ih (k + 1) (by omega)
+
+theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
     (hmem : f ∈ enumPrunedFormulas d s) (hswap : f.hasSwapPrunable = true) :
     (∃ f' : Formula d, f'.size < s ∧ ∀ env, f'.eval env ↔ f.eval env) ∨
     (∃ f' ∈ enumPrunedFormulas d s,
       f'.cmp f = .lt ∧
+      f'.assocWeight = f.assocWeight ∧
       (∀ env, f'.eval env ↔ f.eval env) ∧
       (∀ j, f'.usesVarAt j = f.usesVarAt j) ∧
       f'.isNot = f.isNot ∧
@@ -2687,10 +2723,10 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
         · simp at hcond
         · rename_i hnnot
           simp only [List.mem_singleton] at hcond; subst hcond
-          rcases ih s' (by omega) g hg hswap with ⟨g', hsz', hev⟩ | ⟨g', hg', hcmp, hev, huse, hisNot, _, _⟩
+          rcases ih s' (by omega) g hg hswap with ⟨g', hsz', hev⟩ | ⟨g', hg', hcmp, haw, hev, huse, hisNot, _, _⟩
           · exact Or.inl ⟨.not g', by simp [Formula.size]; omega, fun env => by simp [Formula.eval, hev env]⟩
           · have hnn' : g'.isNot = false := by rw [hisNot]; exact Bool.eq_false_iff.mpr hnnot
-            refine Or.inr ⟨.not g', ?_, hcmp, fun env => by simp [Formula.eval, hev env],
+            refine Or.inr ⟨.not g', ?_, hcmp, haw, fun env => by simp [Formula.eval, hev env],
                     fun j => huse j, rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
             rw [enumPrunedFormulas_step]
             simp only [List.mem_append, List.mem_flatMap]
@@ -2747,27 +2783,28 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                 simp only [List.mem_append, List.mem_flatMap]
                 left; right
                 exact ⟨body', hbody'_mem, by simp [hbody'_use0]; exact hpair.1.2⟩
-              refine Or.inr ⟨.ex (.ex body'), ?_, hpair.2, fun env => Formula.eval_ex_ex_swap01 body env,
+              refine Or.inr ⟨.ex (.ex body'), ?_, hpair.2, Formula.assocWeight_swapAt 0 (by omega) body,
+                      fun env => Formula.eval_ex_ex_swap01 body env,
                       fun j => Formula.usesVarAt_swapAt_ge (j + 2) 0 (by omega) (by omega) body,
                       rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
               rw [enumPrunedFormulas_step]
               simp only [List.mem_append, List.mem_flatMap]
               left; right
               exact ⟨.ex body', hex_body'_mem, by simp [Formula.usesVarAt, hbody'_use1, Formula.isSplittableAnd]⟩
-            · rcases ih s' (by omega) (.ex body) hg hswap with ⟨g', hsz', hev⟩ | ⟨g', hg', hcmp, hev, huse, _, _, hsp⟩
+            · rcases ih s' (by omega) (.ex body) hg hswap with ⟨g', hsz', hev⟩ | ⟨g', hg', hcmp, haw, hev, huse, _, _, hsp⟩
               · exact Or.inl ⟨.ex g', by simp [Formula.size]; omega,
                   fun env => exists_congr (fun v => hev (extendEnv v env))⟩
-              · refine Or.inr ⟨.ex g', ?_, hcmp, fun env => exists_congr (fun v => hev (extendEnv v env)),
+              · refine Or.inr ⟨.ex g', ?_, hcmp, haw, fun env => exists_congr (fun v => hev (extendEnv v env)),
                         fun j => huse (j + 1), rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
                 rw [enumPrunedFormulas_step]
                 simp only [List.mem_append, List.mem_flatMap]
                 left; right
                 exact ⟨g', hg', by dsimp at hsp; rw [huse 0, hsp]; simp [hgood]⟩
           | eq _ _ | not _ =>
-            rcases ih s' (by omega) _ hg hswap with ⟨g', hsz', hev⟩ | ⟨g', hg', hcmp, hev, huse, _, _, hsp⟩
+            rcases ih s' (by omega) _ hg hswap with ⟨g', hsz', hev⟩ | ⟨g', hg', hcmp, haw, hev, huse, _, _, hsp⟩
             · exact Or.inl ⟨.ex g', by simp [Formula.size]; omega,
                 fun env => exists_congr (fun v => hev (extendEnv v env))⟩
-            · refine Or.inr ⟨.ex g', ?_, hcmp, fun env => exists_congr (fun v => hev (extendEnv v env)),
+            · refine Or.inr ⟨.ex g', ?_, hcmp, haw, fun env => exists_congr (fun v => hev (extendEnv v env)),
                       fun j => huse (j + 1), rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
               rw [enumPrunedFormulas_step]
               simp only [List.mem_append, List.mem_flatMap]
@@ -2817,7 +2854,7 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
               exact hns
             simp only [Formula.hasSwapPrunable, Bool.or_eq_true] at hswap
             rcases hswap with hswa | hswb
-            · rcases ih sa (by omega) a ha hswa with ⟨a1, hsza, heva⟩ | ⟨a1, ha1, hcmpa, heva, husea, _, htza, _⟩
+            · rcases ih sa (by omega) a ha hswa with ⟨a1, hsza, heva⟩ | ⟨a1, ha1, hcmpa, hawa, heva, husea, _, htza, _⟩
               · exact Or.inl ⟨.ex (.and a1 b),
                   by simp [Formula.size, enumPrunedFormulas_size_eq hb]; omega,
                   fun env => exists_congr (fun v => and_congr (heva (extendEnv v env)) Iff.rfl)⟩
@@ -2844,13 +2881,14 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                     rw [this]; exact hord1
                   simp [hord1']
                 refine Or.inr ⟨.ex (.and a1 b), ?_, by simp [Formula.cmp, hcmpa],
+                        by simp [Formula.assocWeight, hawa],
                         fun env => exists_congr (fun v => and_congr (heva (extendEnv v env)) Iff.rfl),
                         fun j => by simp [Formula.usesVarAt, husea (j + 1)], rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
                 rw [enumPrunedFormulas_step]
                 simp only [List.mem_append, List.mem_flatMap]
                 left; right
                 exact ⟨.and a1 b, hand1, by simp [Formula.usesVarAt, Formula.isSplittableAnd, husea 0, hns_ab.1, hns_ab.2]⟩
-            · rcases ih sb (by omega) b hb hswb with ⟨b1, hszb, hevb⟩ | ⟨b1, hb1, hcmpb, hevb, huseb, _, htzb, _⟩
+            · rcases ih sb (by omega) b hb hswb with ⟨b1, hszb, hevb⟩ | ⟨b1, hb1, hcmpb, hawb, hevb, huseb, _, htzb, _⟩
               · exact Or.inl ⟨.ex (.and a b1),
                   by simp [Formula.size, enumPrunedFormulas_size_eq ha]; omega,
                   fun env => exists_congr (fun v => and_congr Iff.rfl (hevb (extendEnv v env)))⟩
@@ -2871,6 +2909,7 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                     have : sa < s'' - sa := by omega
                     simp [this]
                   refine Or.inr ⟨.ex (.and a b1), ?_, by simp [Formula.cmp, Formula.cmp_refl, hcmpb],
+                          by simp [Formula.assocWeight, hawb],
                           fun env => exists_congr (fun v => and_congr Iff.rfl (hevb (extendEnv v env))),
                           fun j => by simp [Formula.usesVarAt, huseb (j + 1)], rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
                   rw [enumPrunedFormulas_step]
@@ -2896,6 +2935,7 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                         simp only [hnb1, Bool.false_eq_true, ↓reduceIte]
                         simp [hlt_ab1]
                     refine Or.inr ⟨.ex (.and a b1), ?_, by simp [Formula.cmp, Formula.cmp_refl, hcmpb],
+                            by simp [Formula.assocWeight, hawb],
                             fun env => exists_congr (fun v => and_congr Iff.rfl (hevb (extendEnv v env))),
                             fun j => by simp [Formula.usesVarAt, huseb (j + 1)], rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
                     rw [enumPrunedFormulas_step]
@@ -2917,6 +2957,7 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                       simp only [hna, Bool.false_eq_true, ↓reduceIte]
                       simp [hlt_b1a]
                     refine Or.inr ⟨.ex (.and b1 a), ?_, by simp [Formula.cmp, hlt_b1a],
+                            by simp [Formula.assocWeight, hawb, Nat.add_comm],
                             fun env => exists_congr (fun v => by
                               simp only [Formula.eval]; rw [hevb (extendEnv v env)]; exact and_comm),
                             fun j => by simp [Formula.usesVarAt, huseb (j + 1), Bool.or_comm], rfl, rfl, by cases d <;> simp [Formula.isSplittableAnd]⟩
@@ -2940,10 +2981,11 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
               simp only [Formula.hasSwapPrunable, Bool.or_eq_true] at hswap
               simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at hord2
               rcases hswap with hswa | hswb
-              · rcases ih sa (by omega) a ha hswa with ⟨a1, hsza, heva⟩ | ⟨a1, ha1, hcmpa, heva, husea, _, htza, _⟩
+              · rcases ih sa (by omega) a ha hswa with ⟨a1, hsza, heva⟩ | ⟨a1, ha1, hcmpa, hawa, heva, husea, _, htza, _⟩
                 · exact Or.inl ⟨.and a1 b, by simp [Formula.size, enumPrunedFormulas_size_eq hb]; omega,
                     fun env => by simp [Formula.eval, heva env]⟩
                 · refine Or.inr ⟨.and a1 b, ?_, by simp [Formula.cmp, hcmpa],
+                          by simp [Formula.assocWeight, hawa],
                           fun env => by simp [Formula.eval, heva env],
                           fun j => by simp [Formula.usesVarAt, husea j], rfl, rfl,
                           by cases d <;> simp [Formula.isSplittableAnd, husea 0]⟩
@@ -2962,11 +3004,12 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                     · exact Or.inl hlt
                     · exact Or.inr (Formula.cmp_trans a1 a b hcmpa hcab)
                   simp [hord1]
-              · rcases ih (s' - sa) (by omega) b hb hswb with ⟨b1, hszb, hevb⟩ | ⟨b1, hb1, hcmpb, hevb, huseb, _, htzb, _⟩
+              · rcases ih (s' - sa) (by omega) b hb hswb with ⟨b1, hszb, hevb⟩ | ⟨b1, hb1, hcmpb, hawb, hevb, huseb, _, htzb, _⟩
                 · exact Or.inl ⟨.and a b1, by simp [Formula.size, enumPrunedFormulas_size_eq ha]; omega,
                     fun env => by simp [Formula.eval, hevb env]⟩
                 · by_cases hlt : sa < s' - sa
                   · refine Or.inr ⟨.and a b1, ?_, by simp [Formula.cmp, Formula.cmp_refl, hcmpb],
+                            by simp [Formula.assocWeight, hawb],
                             fun env => by simp [Formula.eval, hevb env],
                             fun j => by simp [Formula.usesVarAt, huseb j], rfl, rfl,
                             by cases d <;> simp [Formula.isSplittableAnd, huseb 0]⟩
@@ -2986,6 +3029,7 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                         by have := b.size_ge_three; have := enumPrunedFormulas_size_eq ha; omega,
                         fun env => by simp only [Formula.eval]; rw [← hevb env]; exact ⟨fun h => ⟨h, h⟩, fun h => h.1⟩⟩
                     · refine Or.inr ⟨.and a b1, ?_, by simp [Formula.cmp, Formula.cmp_refl, hcmpb],
+                              by simp [Formula.assocWeight, hawb],
                               fun env => by simp [Formula.eval, hevb env],
                               fun j => by simp [Formula.usesVarAt, huseb j], rfl, rfl,
                               by cases d <;> simp [Formula.isSplittableAnd, huseb 0]⟩
@@ -3000,6 +3044,7 @@ private theorem Formula.exists_lt_of_hasSwapPrunable {d s : Nat} (f : Formula d)
                       simp only [hnb1, Bool.false_eq_true, ↓reduceIte]
                       simp [hlt_ab1]
                     · refine Or.inr ⟨.and b1 a, ?_, by simp [Formula.cmp, hlt_b1a],
+                              by simp [Formula.assocWeight, hawb, Nat.add_comm],
                               fun env => by simp only [Formula.eval]; rw [hevb env]; exact and_comm,
                               fun j => by simp [Formula.usesVarAt, huseb j, Bool.or_comm], rfl, rfl,
                               by cases d <;> simp [Formula.isSplittableAnd, huseb 0, Bool.or_comm]⟩
@@ -3044,7 +3089,7 @@ theorem enumPrunedSafeExact_step (n : Nat) (φ : Formula 0) (h_size : φ.size = 
         have hψ₀_fmem : ψ₀ ∈ enumPrunedFormulas 0 n := by
           simp only [enumPrunedExact, List.mem_filter] at hψ₀_mem; exact hψ₀_mem.1
         rcases Formula.exists_lt_of_hasSwapPrunable ψ₀ hψ₀_fmem hsw with
-          ⟨ψ', hsz', hev⟩ | ⟨ψ', hψ'_fmem, hcmp, hev, _, _, _, _⟩
+          ⟨ψ', hsz', hev⟩ | ⟨ψ', hψ'_fmem, hcmp, _, hev, _, _, _, _⟩
         · have huniq' : UniqueSol ψ' m :=
             ⟨(hev (fun _ => m)).mpr hψ₀_uniq.1, fun m' hm' => hψ₀_uniq.2 m' ((hev (fun _ => m')).mp hm')⟩
           exact Or.inl ⟨ψ'.size, hsz', ψ', rfl, huniq'⟩
@@ -3099,7 +3144,7 @@ theorem enumPrunedSafeExact_step_equiv (n : Nat) (φ : Formula 0) (h_size : φ.s
           have hψ₀_fmem : ψ₀ ∈ enumPrunedFormulas 0 n := by
             simp only [enumPrunedExact, List.mem_filter] at hψ₀_mem; exact hψ₀_mem.1
           rcases Formula.exists_lt_of_hasSwapPrunable ψ₀ hψ₀_fmem hsw with
-            ⟨ψ', hsz'', hev''⟩ | ⟨ψ', hψ'_fmem, hcmp, hev'', _, _, _, _⟩
+            ⟨ψ', hsz'', hev''⟩ | ⟨ψ', hψ'_fmem, hcmp, _, hev'', _, _, _, _⟩
           · exact Or.inr (Or.inl ⟨ψ'.size, hsz'', ψ', rfl,
               fun m => (hev'' (fun _ => m)).trans (hψ₀_eq m)⟩)
           · have hψ'_eq : ∀ m, Sat ψ' m ↔ Sat φ m := fun m => (hev'' (fun _ => m)).trans (hψ₀_eq m)

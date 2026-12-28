@@ -74,7 +74,7 @@ def dsFull_pi2 (k : Nat) : List Decider :=
   , notExNotExParamDecider, forallExUnsatDecider, forallExBoundDecider k
   , forallExDom2Decider, forallExDiv2DomDecider, forallExOvershootAndModDecider
   , forallExNeqWitnessDecider, forall2ExInstDecider k, forall1Ex2InstDecider
-  , forall1Ex1GenInstDecider k, forall2ExNeqDecider, forall2ExSymInstDecider
+  , forall2ExNeqDecider, forall2ExSymInstDecider
   , forall1Ex1NotAndDecider, forall1Ex1QuadUnsatDecider
   , forall1Ex1Forall1NeqDecider, forall1Ex1ConstWitnessDecider
   , forall1Ex1NotEqEqUnsatDecider, forall1Ex1Forall1UnsatDecider

@@ -1,4 +1,4 @@
-import RayoFOA.Proofs.Mordell
+import RayoFOA.NumberTheory.Mordell
 import Mathlib.NumberTheory.LegendreSymbol.QuadraticReciprocity
 import RayoFOA.Proofs.Size14.Chunk4a1c
 import RayoFOA.Proofs.Size14.Chunk4a2b

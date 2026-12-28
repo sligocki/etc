@@ -2,7 +2,7 @@ import Mathlib.NumberTheory.LegendreSymbol.QuadraticReciprocity
 import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.LinearCombination
 import Mathlib.Tactic.Ring
-import RayoFOA.Proofs.Mordell
+import RayoFOA.NumberTheory.Mordell
 
 /-!
 # Elementary Diophantine Helper Lemmas for Size 14 `Chunk5Proofs`

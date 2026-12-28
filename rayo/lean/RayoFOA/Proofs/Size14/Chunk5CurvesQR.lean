@@ -1,4 +1,4 @@
-import RayoFOA.Proofs.Size14.Chunk5Helpers
+import RayoFOA.NumberTheory.Helpers
 
 /-!
 # Size 14 Chunk 5 Quadratic-Reciprocity Elliptic Curve Proofs (12 unique, 40 holdouts, 0 `sorry`)

@@ -1,5 +1,5 @@
 import RayoFOA.Deciders.Size14Extra
-import RayoFOA.Proofs.Size14.Chunk5Helpers
+import RayoFOA.NumberTheory.Helpers
 
 /-!
 # Size 15 Extra Deciders

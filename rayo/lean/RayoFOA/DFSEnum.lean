@@ -193,6 +193,7 @@ private theorem Term.cmpTag_le_of_cmp_ne_gt {d : Nat} (a b : Term d)
 /-- Pruning constraint attached to a `PTerm` hole. -/
 inductive TermKind where
   | any     -- any pruned term
+  | noSucc  -- not `.succ _` (right side of `S(a) = b`)
   | addArg  -- not `.zero`, not `.succ _`
   | mulArg  -- not `.zero`, not `.succ .zero`
   deriving DecidableEq, Repr
@@ -200,6 +201,7 @@ inductive TermKind where
 /-- Semantic meaning of `TermKind`. -/
 def TermKind.Allows {d : Nat} : TermKind → Term d → Prop
   | .any,    _ => True
+  | .noSucc, t => t.isSucc = false
   | .addArg, t => t.isZero = false ∧ t.isSucc = false
   | .mulArg, t => t.isZero = false ∧ t.isOne = false
 
@@ -256,12 +258,14 @@ def expandMulPairs (d rem : Nat) : List (PTerm d) :=
 def PTerm.expandHole (d : Nat) : Nat → TermKind → Nat → List (PTerm d)
   | 0, _, _ => []
   | 1, k, minTag =>
-    let z := if k == .any && minTag == 0 then [.zero] else []
+    let allowZero := k == .any || k == .noSucc
+    let z := if allowZero && minTag == 0 then [.zero] else []
     let vs := if minTag ≤ 1 then (List.finRange (d + 1)).map .var else []
     z ++ vs
   | s' + 2, k, minTag =>
+    let forbidSucc := k == .noSucc || k == .addArg
     let succs : List (PTerm d) :=
-      if k == .addArg || minTag > 2 then []
+      if forbidSucc || minTag > 2 then []
       else if k == .mulArg && s' == 0 then
         (List.finRange (d + 1)).map fun i => .succ (.var i)
       else [.succ (.hole (s' + 1) .any)]
@@ -343,12 +347,14 @@ def PFormula.stepExpand : {d : Nat} → PFormula d → Sum (Formula d) (List (PF
       match pb with
       | .hole sb kb =>
         let minTag := if a.size == sb then a.cmpTag else 0
-        .inr ((PTerm.expandHole d sb kb minTag).map fun b' => .eq pa b')
+        let kb' := if a.isSucc && kb == .any then .noSucc else kb
+        .inr ((PTerm.expandHole d sb kb' minTag).map fun b' => .eq pa b')
       | _ =>
         match pb.stepExpand with
         | .inr cs => .inr (cs.map fun b' => .eq pa b')
         | .inl b  =>
-          if (a.isZero && b.isZero) || a.size < b.size || (a.size == b.size && a.cmp b == .lt) then
+          if !(a.isSucc && b.isSucc) &&
+             ((a.isZero && b.isZero) || a.size < b.size || (a.size == b.size && a.cmp b == .lt)) then
             .inl (.eq a b)
           else .inr []
   | _, .not pf =>
@@ -455,7 +461,9 @@ def splitByPrefix : Nat → List (PFormula 0) → List (PFormula 0)
 /-- Coarse arithmetic-hierarchy tag of a top-level `Formula 0` by its outer prefix. -/
 inductive HierClass where
   | delta0   -- `eq`, `not(eq)`
-  | sigma1   -- `ex(eq)`, `ex(ex(eq))`, `ex(not(eq))`, `ex(and)`
+  | exEq     -- `ex(eq _ _)` (1-quant Diophantine)
+  | exExEq   -- `ex(ex(eq _ _))` (2-quant Diophantine)
+  | exOther  -- `ex(not(eq _ _))`, `ex(and _ _)`
   | pi1      -- `not(ex(eq))`, `not(ex(ex(eq)))`, `not(ex(not(eq)))`, `not(ex(and))`
   | sigma2   -- `ex(not(ex _))`, `ex(ex(not(ex _)))`
   | pi2      -- `not(ex(not(ex _)))`
@@ -465,22 +473,22 @@ inductive HierClass where
 
 /-- Classify a `Formula 0` into its coarse arithmetic-hierarchy bucket in O(1) time. -/
 def Formula.hierClass : Formula 0 → HierClass
-  | .eq _ _                 => .delta0
-  | .not (.eq _ _)          => .delta0
-  | .and _ _                => .boolComb
-  | .not (.and _ _)         => .boolComb
-  | .ex (.eq _ _)           => .sigma1
-  | .ex (.ex (.eq _ _))     => .sigma1
-  | .ex (.not (.eq _ _))    => .sigma1
-  | .ex (.and _ _)          => .sigma1
-  | .not (.ex (.eq _ _))    => .pi1
-  | .not (.ex (.ex (.eq _ _))) => .pi1
+  | .eq _ _                     => .delta0
+  | .not (.eq _ _)              => .delta0
+  | .and _ _                    => .boolComb
+  | .not (.and _ _)             => .boolComb
+  | .ex (.eq _ _)               => .exEq
+  | .ex (.ex (.eq _ _))         => .exExEq
+  | .ex (.not (.eq _ _))        => .exOther
+  | .ex (.and _ _)              => .exOther
+  | .not (.ex (.eq _ _))        => .pi1
+  | .not (.ex (.ex (.eq _ _)))  => .pi1
   | .not (.ex (.not (.eq _ _))) => .pi1
-  | .not (.ex (.and _ _))   => .pi1
-  | .ex (.not (.ex _))      => .sigma2
-  | .ex (.ex (.not (.ex _))) => .sigma2
-  | .not (.ex (.not (.ex _))) => .pi2
-  | _                       => .higher
+  | .not (.ex (.and _ _))       => .pi1
+  | .ex (.not (.ex _))          => .sigma2
+  | .ex (.ex (.not (.ex _)))    => .sigma2
+  | .not (.ex (.not (.ex _)))   => .pi2
+  | _                           => .higher
 
 /-- Bundle a family of hierarchy-specific decider lists into a single sound `Decider`
     that dispatches each leaf in O(1) time to only the relevant sub-pipeline. -/
@@ -502,11 +510,47 @@ def PTerm.Matches {d : Nat} : PTerm d → Term d → Prop
     pa.Matches a ∧ pb.Matches b ∧ (a.size < b.size ∨ (a.size = b.size ∧ a.cmp b ≠ .gt))
   | _, _ => False
 
-/-- `p.Matches φ` means `φ` is a pruned formula covered by partial formula `p`. -/
+/-- Returns `true` if `φ` contains a matching-successor equality `S(a) = S(b)`. -/
+def Formula.hasSuccEqSucc : {d : Nat} → Formula d → Bool
+  | _, .eq (.succ _) (.succ _) => true
+  | _, .eq _ _ => false
+  | _, .not f => f.hasSuccEqSucc
+  | _, .ex f => f.hasSuccEqSucc
+  | _, .and a b => a.hasSuccEqSucc || b.hasSuccEqSucc
+
+/-- Any formula containing `S(a) = S(b)` is equivalent to a strictly smaller formula. -/
+theorem Formula.exists_smaller_of_hasSuccEqSucc :
+    ∀ {d : Nat} (φ : Formula d), φ.hasSuccEqSucc = true →
+      ∃ ψ : Formula d, ψ.size < φ.size ∧ ∀ env, ψ.eval env ↔ φ.eval env
+  | _, .eq (.succ a) (.succ b), _ =>
+    ⟨.eq a b, by simp [Formula.size, Term.size]; omega,
+      fun env => by simp [Formula.eval, Term.eval]⟩
+  | _, .eq .zero _, h | _, .eq (.var _) _, h | _, .eq (.add _ _) _, h | _, .eq (.mul _ _) _, h
+  | _, .eq (.succ _) .zero, h | _, .eq (.succ _) (.var _), h
+  | _, .eq (.succ _) (.add _ _), h | _, .eq (.succ _) (.mul _ _), h => by
+    simp [Formula.hasSuccEqSucc] at h
+  | _, .not f, h => by
+    obtain ⟨f', hsz, hev⟩ := Formula.exists_smaller_of_hasSuccEqSucc f h
+    exact ⟨.not f', by simp [Formula.size]; omega, fun env => not_congr (hev env)⟩
+  | _, .ex f, h => by
+    obtain ⟨f', hsz, hev⟩ := Formula.exists_smaller_of_hasSuccEqSucc f h
+    exact ⟨.ex f', by simp [Formula.size]; omega,
+      fun env => exists_congr fun v => hev (extendEnv v env)⟩
+  | _, .and a b, h => by
+    simp only [Formula.hasSuccEqSucc, Bool.or_eq_true] at h
+    rcases h with ha | hb
+    · obtain ⟨a', hsz, hev⟩ := Formula.exists_smaller_of_hasSuccEqSucc a ha
+      exact ⟨.and a' b, by simp [Formula.size]; omega,
+        fun env => and_congr (hev env) Iff.rfl⟩
+    · obtain ⟨b', hsz, hev⟩ := Formula.exists_smaller_of_hasSuccEqSucc b hb
+      exact ⟨.and a b', by simp [Formula.size]; omega,
+        fun env => and_congr Iff.rfl (hev env)⟩
+
+/-- `p.Matches φ` means `φ` is a pruned formula (without `S(a) = S(b)`) covered by `p`. -/
 def PFormula.Matches : {d : Nat} → PFormula d → Formula d → Prop
-  | d, .hole s k, φ => φ ∈ enumPrunedFormulas d s ∧ k.Allows φ
+  | d, .hole s k, φ => φ ∈ enumPrunedFormulas d s ∧ k.Allows φ ∧ φ.hasSuccEqSucc = false
   | _, .eq pa pb, .eq a b =>
-    pa.Matches a ∧ pb.Matches b ∧
+    pa.Matches a ∧ pb.Matches b ∧ !(a.isSucc && b.isSucc) = true ∧
     ((a.isZero = true ∧ b.isZero = true) ∨ a.size < b.size ∨ (a.size = b.size ∧ a.cmp b = .lt))
   | _, .not pf, .not f => pf.Matches f ∧ f.isNot = false
   | _, .and pa pb, .and a b =>
@@ -535,9 +579,10 @@ private theorem PTerm.expandHole_complete {d s : Nat} {k : TermKind} {minTag : N
       List.getElem?_cons_succ, List.getElem?_cons_zero, Option.getD_some,
       List.mem_cons, List.mem_map] at ht
     rcases ht with rfl | ⟨i, hi, rfl⟩
-    · have hkany : k = .any := by
+    · have hkany : (k == .any || k == .noSucc) = true := by
         cases k with
         | any => rfl
+        | noSucc => rfl
         | addArg => exact absurd hk.1 (by simp [Term.isZero])
         | mulArg => exact absurd hk.1 (by simp [Term.isZero])
       have hmt : minTag = 0 := by simp [Term.cmpTag] at htag; omega
@@ -551,22 +596,24 @@ private theorem PTerm.expandHole_complete {d s : Nat} {k : TermKind} {minTag : N
     rw [dfs_enumPrunedTerms_step] at ht
     simp only [List.mem_append, List.mem_map, List.mem_flatMap, List.mem_range] at ht
     rcases ht with ⟨u, hu, rfl⟩ | ⟨sa, hsa, a, ha, hrest⟩
-    · have hkna : k ≠ .addArg := by
-        intro heq; subst heq; exact absurd hk.2 (by simp [Term.isSucc])
+    · have hforb : (k == .noSucc || k == .addArg) = false := by
+        cases k with
+        | any => rfl
+        | noSucc => exact absurd hk (by simp [TermKind.Allows, Term.isSucc])
+        | addArg => exact absurd hk.2 (by simp [Term.isSucc])
+        | mulArg => rfl
       have hmt : ¬ (minTag > 2) := by simp [Term.cmpTag] at htag; omega
       cases hs0 : (s' == 0) with
       | false =>
         refine ⟨.succ (.hole (s' + 1) .any), ?_, ⟨hu, trivial⟩⟩
-        have hkna_b : (k == .addArg) = false := beq_eq_false_iff_ne.mpr hkna
-        simp [PTerm.expandHole, hkna_b, hmt, hs0]
+        simp [PTerm.expandHole, hforb, hmt, hs0]
       | true =>
         have hs0' : s' = 0 := beq_iff_eq.mp hs0
         subst hs0'
         cases hkm : (k == .mulArg) with
         | false =>
           refine ⟨.succ (.hole 1 .any), ?_, ⟨hu, trivial⟩⟩
-          have hkna_b : (k == .addArg) = false := beq_eq_false_iff_ne.mpr hkna
-          simp [PTerm.expandHole, hkna_b, hmt, hkm]
+          simp [PTerm.expandHole, hforb, hmt, hkm]
         | true =>
           have hkm' : k = .mulArg := beq_iff_eq.mp hkm
           subst hkm'
@@ -740,8 +787,12 @@ theorem PTerm.stepExpand_complete {d : Nat} (p : PTerm d) :
           .mul pa' pb, List.mem_map.mpr ⟨pa', hpa', rfl⟩, ⟨hma', hmb, hord⟩⟩
     | _ => simp [PTerm.Matches] at ht
 
+private theorem not_both_succ_of_hasSuccEqSucc_false {d : Nat} {a b : Term d}
+    (h : (Formula.eq a b).hasSuccEqSucc = false) : !(a.isSucc && b.isSucc) = true := by
+  cases a <;> cases b <;> simp [Formula.hasSuccEqSucc, Term.isSucc] at h ⊢
+
 private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Formula d}
-    (hφ : φ ∈ enumPrunedFormulas d s) (hk : k.Allows φ) :
+    (hφ : φ ∈ enumPrunedFormulas d s) (hk : k.Allows φ) (hns : φ.hasSuccEqSucc = false) :
     ∃ p' ∈ PFormula.expandHole d s k, p'.Matches φ := by
   have hge3 : 3 ≤ s := by
     have := φ.size_ge_three
@@ -759,7 +810,7 @@ private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Fo
         simp only [List.mem_singleton] at htaut; subst htaut
         have hknt : k ≠ .noTaut := by
           intro h; subst h; exact absurd hk (by simp [FormKind.Allows, Formula.isTautZero])
-        refine ⟨.eq .zero .zero, ?_, ⟨trivial, trivial, Or.inl ⟨rfl, rfl⟩⟩⟩
+        refine ⟨.eq .zero .zero, ?_, ⟨trivial, trivial, rfl, Or.inl ⟨rfl, rfl⟩⟩⟩
         have hknt_b : (k != .noTaut) = true := bne_iff_ne.mpr hknt
         simp [PFormula.expandHole, hs2, hknt_b]
       · simp at htaut
@@ -770,6 +821,7 @@ private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Fo
         have ha_sz := dfs_enumPrunedTerms_size_eq sa d ha
         have hb_sz := dfs_enumPrunedTerms_size_eq (s'' + 2 - sa) d hb
         have hsa_ne0 : sa ≠ 0 := by intro h0; subst h0; simp [enumPrunedTerms, enumPrunedTermsTable] at ha
+        have hns' := not_both_succ_of_hasSuccEqSucc_false hns
         have hord' : (a.isZero = true ∧ b.isZero = true) ∨ a.size < b.size ∨
             (a.size = b.size ∧ a.cmp b = .lt) := by
           rw [ha_sz, hb_sz]
@@ -780,7 +832,7 @@ private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Fo
             · exact Or.inr (Or.inl hlt)
             · exact Or.inr (Or.inr ⟨by omega, hcmp⟩)
         refine ⟨.eq (.hole sa .any) (.hole (s'' + 2 - sa) .any), ?_,
-          by exact ⟨⟨ha, trivial⟩, ⟨hb, trivial⟩, hord'⟩⟩
+          by exact ⟨⟨ha, trivial⟩, ⟨hb, trivial⟩, hns', hord'⟩⟩
         simp only [PFormula.expandHole, List.mem_append, List.mem_flatMap, List.mem_range]
         left; left; left; right
         refine ⟨sa, hsa, ?_⟩
@@ -797,7 +849,7 @@ private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Fo
         have hf_ge3 : 3 ≤ s'' + 2 := by
           have := f.size_ge_three; have := dfs_enumPrunedFormulas_size_eq (s'' + 2) d hf; omega
         have hfn' : f.isNot = false := Bool.eq_false_iff.mpr hfn
-        refine ⟨.not (.hole (s'' + 2) .noNot), ?_, by exact ⟨⟨hf, hfn'⟩, hfn'⟩⟩
+        refine ⟨.not (.hole (s'' + 2) .noNot), ?_, by exact ⟨⟨hf, hfn', hns⟩, hfn'⟩⟩
         have hkn_b : (k != .noNot) = true := bne_iff_ne.mpr hkn
         simp [PFormula.expandHole, hkn_b, hf_ge3]
     · rcases hex with ⟨f, hf, hrest⟩
@@ -807,7 +859,7 @@ private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Fo
         have hf_ge3 : 3 ≤ s'' + 2 := by
           have := f.size_ge_three; have := dfs_enumPrunedFormulas_size_eq (s'' + 2) (d + 1) hf; omega
         simp only [Bool.and_eq_true, Bool.not_eq_true'] at hgood
-        refine ⟨.ex (.hole (s'' + 2) .any), ?_, by exact ⟨⟨hf, trivial⟩, hgood.1, hgood.2⟩⟩
+        refine ⟨.ex (.hole (s'' + 2) .any), ?_, by exact ⟨⟨hf, trivial, hns⟩, hgood.1, hgood.2⟩⟩
         simp [PFormula.expandHole, hf_ge3]
       · simp at hrest
     · rcases hand with ⟨sa, hsa, a, ha, hrest⟩
@@ -822,6 +874,7 @@ private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Fo
           split at hrest2
           · rename_i hord
             simp only [List.mem_singleton] at hrest2; subst hrest2
+            simp only [Formula.hasSuccEqSucc, Bool.or_eq_false_iff] at hns
             have ha_sz := dfs_enumPrunedFormulas_size_eq sa d ha
             have hb_sz := dfs_enumPrunedFormulas_size_eq (s'' + 2 - sa) d hb
             have hsa_ge3 : ¬ (sa < 3) := by have := a.size_ge_three; omega
@@ -836,7 +889,7 @@ private theorem PFormula.expandHole_complete {d s : Nat} {k : FormKind} {φ : Fo
                 · exact Or.inl hlt
                 · exact Or.inr ⟨by omega, hcmp⟩
             refine ⟨.and (.hole sa .noTaut) (.hole (s'' + 2 - sa) .noTaut), ?_,
-              by exact ⟨⟨ha, hna'⟩, ⟨hb, hnb'⟩, hna', hnb', hord'⟩⟩
+              by exact ⟨⟨ha, hna', hns.1⟩, ⟨hb, hnb', hns.2⟩, hna', hnb', hord'⟩⟩
             simp only [PFormula.expandHole, List.mem_append, List.mem_flatMap, List.mem_range]
             right
             exact ⟨sa, hsa, by simp [hsa_ge3]⟩
@@ -846,12 +899,12 @@ theorem PFormula.stepExpand_complete :
     ∀ {d : Nat} (p : PFormula d) {φ : Formula d}, p.Matches φ →
       (p.stepExpand = .inl φ) ∨
       (∃ cs, p.stepExpand = .inr cs ∧ ∃ p' ∈ cs, p'.Matches φ)
-  | d, .hole s k, φ, ⟨hφ, hk⟩ =>
-    Or.inr ⟨PFormula.expandHole d s k, rfl, PFormula.expandHole_complete hφ hk⟩
+  | d, .hole s k, φ, ⟨hφ, hk, hns⟩ =>
+    Or.inr ⟨PFormula.expandHole d s k, rfl, PFormula.expandHole_complete hφ hk hns⟩
   | d, .eq pa pb, φ, h => by
     cases φ with
     | eq a b =>
-      rcases h with ⟨hma, hmb, hord⟩
+      rcases h with ⟨hma, hmb, hns, hord⟩
       rcases PTerm.stepExpand_complete pa hma with ha1 | ⟨csa, ha2, pa', hpa', hma'⟩
       · cases pb with
         | hole sb kb =>
@@ -866,26 +919,33 @@ theorem PFormula.stepExpand_complete :
               · omega
               · exact Term.cmpTag_le_of_cmp_ne_gt a b (by simp [hcmp])
             · exact Nat.zero_le _
-          obtain ⟨pb', hpb', hmb'⟩ := PTerm.expandHole_complete hb_mem hb_allow htag
-          exact Or.inr ⟨(PTerm.expandHole d sb kb (if a.size == sb then a.cmpTag else 0)).map (PFormula.eq pa),
+          have hb_allow' : (if a.isSucc && kb == .any then TermKind.noSucc else kb).Allows b := by
+            split
+            · rename_i hcond
+              simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+              simp only [TermKind.Allows]
+              simp only [hcond.1, Bool.true_and, Bool.not_eq_true'] at hns
+              exact hns
+            · exact hb_allow
+          obtain ⟨pb', hpb', hmb'⟩ := PTerm.expandHole_complete hb_mem hb_allow' htag
+          exact Or.inr ⟨(PTerm.expandHole d sb (if a.isSucc && kb == .any then .noSucc else kb)
+              (if a.size == sb then a.cmpTag else 0)).map (PFormula.eq pa),
             by simp [PFormula.stepExpand, ha1],
-            .eq pa pb', List.mem_map.mpr ⟨pb', hpb', rfl⟩, ⟨hma, hmb', hord⟩⟩
+            .eq pa pb', List.mem_map.mpr ⟨pb', hpb', rfl⟩, ⟨hma, hmb', hns, hord⟩⟩
         | zero | var _ | succ _ | add _ _ | mul _ _ =>
           rcases PTerm.stepExpand_complete _ hmb with hb1 | ⟨csb, hb2, pb', hpb', hmb'⟩
-          · have hcond : ((a.isZero && b.isZero) || decide (a.size < b.size) ||
-                (a.size == b.size && (a.cmp b == .lt))) = true := by
-              rcases hord with ⟨hz1, hz2⟩ | hlt | ⟨heq, hcmp⟩
-              · simp [hz1, hz2]
-              · simp [hlt]
-              · simp [heq, hcmp]
-            refine Or.inl ?_
+          · refine Or.inl ?_
             rw [PFormula.stepExpand, ha1, hb1]
-            simp [hcond]
+            simp at hns
+            rcases hord with ⟨hz1, hz2⟩ | hlt | ⟨heq, hcmp⟩
+            · simp [hns, hz1, hz2]
+            · simp [hns, hlt]
+            · simp [hns, heq, hcmp]
           · refine Or.inr ⟨csb.map (PFormula.eq pa), ?_,
-              .eq pa pb', List.mem_map.mpr ⟨pb', hpb', rfl⟩, ⟨hma, hmb', hord⟩⟩
+              .eq pa pb', List.mem_map.mpr ⟨pb', hpb', rfl⟩, ⟨hma, hmb', hns, hord⟩⟩
             rw [PFormula.stepExpand, ha1, hb2]
       · exact Or.inr ⟨csa.map fun a' => .eq a' pb, by simp [PFormula.stepExpand, ha2],
-          .eq pa' pb, List.mem_map.mpr ⟨pa', hpa', rfl⟩, ⟨hma', hmb, hord⟩⟩
+          .eq pa' pb, List.mem_map.mpr ⟨pa', hpa', rfl⟩, ⟨hma', hmb, hns, hord⟩⟩
     | _ => simp [PFormula.Matches] at h
   | _, .not pf, φ, h => by
     cases φ with
@@ -954,7 +1014,7 @@ theorem PFormula.stepExpand_complete :
 theorem PFormula.expandFormulaOnly_complete :
     ∀ {d : Nat} (p : PFormula d) {φ : Formula d}, p.Matches φ →
       ∃ p' ∈ p.expandFormulaOnly, p'.Matches φ
-  | _, .hole _ _, _, h => PFormula.expandHole_complete h.1 h.2
+  | _, .hole _ _, _, h => PFormula.expandHole_complete h.1 h.2.1 h.2.2
   | _, .not pf, φ, h => by
     cases φ with
     | not f =>
@@ -1159,7 +1219,15 @@ theorem isRayoAndMayoFOA_of_dfs (n kRayo kMayo : Nat)
     · have hψ : UniqueSol ψ m :=
         ⟨(heq m).mpr hm.1, fun m' hm' => hm.2 m' ((heq m').mp hm')⟩
       simp only [enumPrunedSafeExact, enumPrunedExact, List.mem_filter] at hψmem
-      exact (h_root ψ ⟨hψmem.1.1, trivial⟩ hψmem.1.2 hψmem.2).1 m hψ
+      cases hns : ψ.hasSuccEqSucc with
+      | true =>
+        obtain ⟨ψ', hsz', hev'⟩ := Formula.exists_smaller_of_hasSuccEqSucc ψ hns
+        have hψsz : ψ.size = n := dfs_enumPrunedFormulas_size_eq n 0 hψmem.1.1
+        have hψ' : UniqueSol ψ' m :=
+          ⟨(hev' (fun _ => m)).mpr hψ.1, fun m' hm' => hψ.2 m' ((hev' (fun _ => m')).mp hm')⟩
+        exact h_prevR ψ'.size (by omega) ψ' rfl m hψ'
+      | false =>
+        exact (h_root ψ ⟨hψmem.1.1, trivial, hns⟩ hψmem.1.2 hψmem.2).1 m hψ
   · refine ⟨⟨champMayo, h_sizeM, h_champM⟩, ?_⟩
     intro φ hφsz m hm
     rcases enumPrunedSafeExact_step_equiv n φ hφsz with hconst | ⟨s', hs', ψ, hψsz, heq⟩ | ⟨ψ, hψmem, heq⟩
@@ -1169,6 +1237,13 @@ theorem isRayoAndMayoFOA_of_dfs (n kRayo kMayo : Nat)
       exact h_prevM s' hs' ψ hψsz m hψ
     · have hψ : MinSol ψ m := minSol_of_equiv (fun x => (heq x).symm) hm
       simp only [enumPrunedSafeExact, enumPrunedExact, List.mem_filter] at hψmem
-      exact (h_root ψ ⟨hψmem.1.1, trivial⟩ hψmem.1.2 hψmem.2).2 m hψ
+      cases hns : ψ.hasSuccEqSucc with
+      | true =>
+        obtain ⟨ψ', hsz', hev'⟩ := Formula.exists_smaller_of_hasSuccEqSucc ψ hns
+        have hψsz : ψ.size = n := dfs_enumPrunedFormulas_size_eq n 0 hψmem.1.1
+        have hψ' : MinSol ψ' m := minSol_of_equiv (fun x => (hev' (fun _ => x)).symm) hψ
+        exact h_prevM ψ'.size (by omega) ψ' rfl m hψ'
+      | false =>
+        exact (h_root ψ ⟨hψmem.1.1, trivial, hns⟩ hψmem.1.2 hψmem.2).2 m hψ
 
 end RayoFOA

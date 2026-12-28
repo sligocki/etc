@@ -16,8 +16,8 @@ import RayoFOA.NumberTheory.Mordell
 - `Rayo_FOA(12) = 12`: champion `x = SSS0 * SSSS0` (AST size 12, unique solution 12).
 - `Mayo_FOA(12) = 14`: champion `∃y1. x + 2 = y1 * (y1 * (y1 * y1))` (AST size 12, minimum solution 14).
 
-Uses `DFSEnum` (`splitByPrefix 2`, `e = 12`) + `dsFull 12` across 6 parallel hierarchy modules
-(`Delta0And`, `ExEq`, `NotEx`, `ExNot`, `ExExA`, `ExExB`), leaving only 14 holdouts total
+Uses `DFSEnum` (`splitByPrefix 2`) + `dsFull 12` across 6 parallel hierarchy modules
+(`Delta0And`, `ExEq`, `NotEx`, `ExNot`, `ExExA`, `ExExB`), leaving only 13 holdouts total
 (discharging the Mordell curve `y² = x³ + 2` via `RayoFOA.NumberTheory.Mordell`).
 -/
 
@@ -106,11 +106,9 @@ private theorem r10_holdouts_bound : ∀ φ ∈ r10_holdouts, BoundedRM 12 14 φ
 private theorem r19_holdouts_bound : ∀ φ ∈ r19_holdouts, BoundedRM 12 14 φ := by
   intro φ h
   simp only [r19_holdouts, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl
+  rcases h with rfl | rfl | rfl | rfl | rfl
   · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
       hy1 ⟨m + y1 + 1, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩
-  · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
-      hy1 ⟨m, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩
   · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
       hy1 ⟨1, by simp [Formula.eval, Term.eval, extendEnv, Nat.mul_comm]⟩
   · exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>

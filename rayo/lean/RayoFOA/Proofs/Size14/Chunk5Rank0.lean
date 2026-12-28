@@ -1,6 +1,6 @@
 import Mathlib.NumberTheory.Zsqrtd.GaussianInt
 import Mathlib.Algebra.GCDMonoid.Basic
-import RayoFOA.Proofs.Size14.Chunk5Helpers
+import RayoFOA.NumberTheory.Helpers
 
 /-!
 # Size 14 Chunk 5 Rank-0 Elliptic Curve Proofs (0 `sorry`)

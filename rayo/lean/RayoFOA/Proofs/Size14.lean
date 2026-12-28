@@ -49,7 +49,7 @@ import RayoFOA.Proofs.Size14.Chunk4bProofs
 import RayoFOA.Proofs.Size14.Chunk5CurvesA
 import RayoFOA.Proofs.Size14.Chunk5CurvesQR
 import RayoFOA.Proofs.Size14.Chunk5Defs
-import RayoFOA.Proofs.Size14.Chunk5Helpers
+import RayoFOA.NumberTheory.Helpers
 import RayoFOA.Proofs.Size14.Chunk5Proofs
 import RayoFOA.Proofs.Size14.Chunk5Rank0
 import RayoFOA.Proofs.Size14.Chunk5_1_v0_add

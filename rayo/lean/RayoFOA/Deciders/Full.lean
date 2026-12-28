@@ -505,7 +505,7 @@ def dsFull_exEq (k : Nat) : List Decider :=
 def dsFull_exExEq (k : Nat) : List Decider :=
   [ fastEx2FullDecider, freeVarDecider, mulFactorDivDecider, unitSuccDecider
   , exExPosDecider, exExPosXSplitDecider, exSuccDivSelfDecider
-  , quadSandwichDecider, multiVarModDecider, fastExWitnessDecider
+  , quadSandwichDecider, qrFactorDecider, multiVarModDecider, fastExWitnessDecider
   , pnfDecider, evalExactDecider 3 12 k, dsS15 ]
 
 /-- Other `Σ₁` (`ex(not(eq _ _))`, `ex(and _ _)`) decider pipeline. -/
@@ -532,7 +532,7 @@ def dsFull_pi1 (k : Nat) : List Decider :=
   , notExEqFactorXUnsatDecider, notExExMonoRhsWitnessDecider
   , forall1AndFirstBoundDecider, exSubstXConjDecider
   , higherDecider, higherExtDecider, higherLinearElimDecider
-  , forallExUnsatDecider, forallExBoundDecider k
+  , forallExUnsatDecider, forallExBoundDecider k, qrFactorDecider
   , evalExactDecider 3 12 k, dsS15 ]
 
 /-- `Σ₂` (`ex(not(ex _))`, `ex(ex(not(ex _)))`) decider pipeline. -/

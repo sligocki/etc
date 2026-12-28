@@ -17,8 +17,8 @@ import RayoFOA.NumberTheory.Mordell
 - `Mayo_FOA(12) = 14`: champion `∃y1. x + 2 = y1 * (y1 * (y1 * y1))` (AST size 12, minimum solution 14).
 
 Uses `DFSEnum` (`splitByPrefix 2`) + `dsFull 12` across 6 parallel hierarchy modules
-(`Delta0And`, `ExEq`, `NotEx`, `ExNot`, `ExExA`, `ExExB`), leaving only 13 holdouts total
-(discharging the Mordell curve `y² = x³ + 2` via `RayoFOA.NumberTheory.Mordell`).
+(`Delta0And`, `ExEq`, `NotEx`, `ExNot`, `ExExA`, `ExExB`), leaving only 3 holdouts total
+(discharging the Mordell curve `y² = x³ + 2` via `RayoFOA.NumberTheory.Mordell` and `x + 2 = y⁴`).
 -/
 
 namespace RayoFOA
@@ -77,26 +77,11 @@ private theorem r16_holdouts_bound (hMordell : ∀ a b : Nat, a * a ≠ b * (b *
       exact hMordell y m hy
   · exact bound12_of_two_witnesses 14 79 (by omega) (by omega) ⟨2, rfl⟩ ⟨3, rfl⟩
 
-private theorem r10_holdouts_bound : ∀ φ ∈ r10_holdouts, BoundedRM 12 14 φ := by
-  intro φ h
-  simp only [r10_holdouts, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl
-  exact bound12_of_unsat fun m hm => by
-    cases m with
-    | zero => exact hm ⟨0, 0, by simp [Formula.eval, Term.eval, extendEnv]⟩
-    | succ k =>
-      refine hm ⟨4 * k + 2, 2 * (k + 1), ?_⟩
-      simp only [Formula.eval, Term.eval, extendEnv]
-      have h1 : (2 * (k + 1)) * (2 * (k + 1)) = (k + 1) * (4 * (k + 1)) := by ring
-      have h2 : 4 * k + 2 + 1 + 1 = 4 * (k + 1) := by omega
-      rw [h2]; exact h1
+private theorem r10_holdouts_bound : ∀ φ ∈ r10_holdouts, BoundedRM 12 14 φ :=
+  fun _ h => by cases h
 
-private theorem r19_holdouts_bound : ∀ φ ∈ r19_holdouts, BoundedRM 12 14 φ := by
-  intro φ h
-  simp only [r19_holdouts, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl
-  exact bound12_of_unsat fun m ⟨y1, hy1⟩ =>
-    hy1 ⟨m + y1 + 1, by simp [Formula.eval, Term.eval, extendEnv]; omega⟩
+private theorem r19_holdouts_bound : ∀ φ ∈ r19_holdouts, BoundedRM 12 14 φ :=
+  fun _ h => by cases h
 
 private theorem r20_sub_eq :
     PFormula.expandFormulaOnly (.ex (.ex (.hole 10 .any))) =

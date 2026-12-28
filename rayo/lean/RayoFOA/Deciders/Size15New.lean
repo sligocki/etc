@@ -40,19 +40,19 @@ private theorem eval_lift0Term {d : Nat} (t : Term d) (v : Nat) (env : Fin (d + 
   | add a b iha ihb => simp [lift0Term, Term.eval, iha, ihb]
   | mul a b iha ihb => simp [lift0Term, Term.eval, iha, ihb]
 
-private def insEnv {d : Nat} (k : Nat) (hk : k ≤ d) (v : Nat) (env : Fin (d + 1) → Nat) :
+def insEnv {d : Nat} (k : Nat) (hk : k ≤ d) (v : Nat) (env : Fin (d + 1) → Nat) :
     Fin (d + 2) → Nat :=
   fun i =>
     if _ : i.val = k then v
     else if _ : i.val < k then env ⟨i.val, by omega⟩
     else env ⟨i.val - 1, by omega⟩
 
-private theorem insEnv_zero {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
+theorem insEnv_zero {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
     insEnv 0 (Nat.zero_le d) v env = extendEnv v env := by
   funext ⟨iv, hi⟩
   cases iv <;> simp [insEnv, extendEnv]
 
-private theorem insEnv_succ_extend {d : Nat} (k : Nat) (hk : k ≤ d) (w v : Nat)
+theorem insEnv_succ_extend {d : Nat} (k : Nat) (hk : k ≤ d) (w v : Nat)
     (env : Fin (d + 1) → Nat) :
     insEnv (k + 1) (Nat.succ_le_succ hk) v (extendEnv w env) =
       extendEnv w (insEnv k hk v env) := by
@@ -74,7 +74,7 @@ private theorem insEnv_succ_extend {d : Nat} (k : Nat) (hk : k ≤ d) (w v : Nat
         | succ m =>
           simp only [h1, h1', h2, h2', ↓reduceDIte, Nat.add_sub_cancel]
 
-private def substTermAt {d : Nat} (k : Nat) (hk : k ≤ d) (r : Term d) : Term (d + 1) → Term d
+def substTermAt {d : Nat} (k : Nat) (hk : k ≤ d) (r : Term d) : Term (d + 1) → Term d
   | .zero => .zero
   | .var i =>
     if _ : i.val = k then r
@@ -84,7 +84,7 @@ private def substTermAt {d : Nat} (k : Nat) (hk : k ≤ d) (r : Term d) : Term (
   | .add a b => .add (substTermAt k hk r a) (substTermAt k hk r b)
   | .mul a b => .mul (substTermAt k hk r a) (substTermAt k hk r b)
 
-private theorem eval_substTermAt {d : Nat} (k : Nat) (hk : k ≤ d) (r : Term d) (t : Term (d + 1))
+theorem eval_substTermAt {d : Nat} (k : Nat) (hk : k ≤ d) (r : Term d) (t : Term (d + 1))
     (env : Fin (d + 1) → Nat) :
     (substTermAt k hk r t).eval env = t.eval (insEnv k hk (r.eval env) env) := by
   induction t with
@@ -123,13 +123,13 @@ private theorem eval_substFormAt :
     rw [eval_substFormAt (k + 1) (Nat.succ_le_succ hk) (lift0Term r) f (extendEnv w env)]
     rw [eval_lift0Term r w env, insEnv_succ_extend k hk w (r.eval env) env]
 
-private def subst0T {d : Nat} (r : Term d) (t : Term (d + 1)) : Term d :=
+def subst0T {d : Nat} (r : Term d) (t : Term (d + 1)) : Term d :=
   substTermAt 0 (Nat.zero_le d) r t
 
 private def subst0F {d : Nat} (r : Term d) (f : Formula (d + 1)) : Formula d :=
   substFormAt 0 (Nat.zero_le d) r f
 
-private theorem eval_subst0T {d : Nat} (r : Term d) (t : Term (d + 1)) (env : Fin (d + 1) → Nat) :
+theorem eval_subst0T {d : Nat} (r : Term d) (t : Term (d + 1)) (env : Fin (d + 1) → Nat) :
     (subst0T r t).eval env = t.eval (extendEnv (r.eval env) env) := by
   rw [subst0T, eval_substTermAt, insEnv_zero]
 
@@ -495,7 +495,7 @@ private theorem provesNotExistsVar0_sound {d : Nat} (env : Fin (d + 1) → Nat) 
       rintro ⟨y, hy⟩
       exact checkAllFalseLe_sound env _ B h y (var0UpperBound_sound 16 env 8 _ B hb y hy) hy
 
-private def findNatOpt (n : Nat) (p : Nat → Bool) : Option Nat :=
+def findNatOpt (n : Nat) (p : Nat → Bool) : Option Nat :=
   match n with
   | 0 => none
   | m + 1 =>
@@ -503,7 +503,7 @@ private def findNatOpt (n : Nat) (p : Nat → Bool) : Option Nat :=
     | some k => some k
     | none => if p m then some m else none
 
-private theorem findNatOpt_sound (n : Nat) (p : Nat → Bool) {k : Nat}
+theorem findNatOpt_sound (n : Nat) (p : Nat → Bool) {k : Nat}
     (h : findNatOpt n p = some k) : p k = true := by
   induction n with
   | zero => simp [findNatOpt] at h
@@ -1192,8 +1192,8 @@ private theorem verdictExNotExPolyIdent_sound (φ : Formula 0) :
 
 /-! ## 4. Deep Recursive Simplifier (`deepSimplifyDecider`) -/
 
-private def tautF {d : Nat} : Formula d := .eq .zero .zero
-private def contraF {d : Nat} : Formula d := .not (.eq .zero .zero)
+def tautF {d : Nat} : Formula d := .eq .zero .zero
+def contraF {d : Nat} : Formula d := .not (.eq .zero .zero)
 
 private def isStrictPos {d : Nat} : Term d → Bool
   | .zero | .var _ => false
@@ -1506,7 +1506,7 @@ private theorem extractExSubst_some_eval {d : Nat} {fuel : Nat} {f rest : Formul
   · intro hr; exact ⟨t.eval env, (hs (t.eval env)).mpr ⟨rfl, hr⟩⟩
   · rintro ⟨v, hf⟩; obtain ⟨rfl, hr⟩ := (hs v).mp hf; exact hr
 
-private def simplifyF : Nat → {d : Nat} → Formula d → Formula d
+def simplifyF : Nat → {d : Nat} → Formula d → Formula d
   | 0, _, f => f
   | fuel + 1, _, .eq a b => simpEq 6 (simpTerm a) (simpTerm b)
   | fuel + 1, d, .not f =>
@@ -1573,7 +1573,7 @@ private def simplifyF : Nat → {d : Nat} → Formula d → Formula d
         if (instTerms d).any fun t => simplifyF fuel (subst0F t sb) == tautF then tautF
         else .ex sb
 
-private theorem simplifyF_eval :
+theorem simplifyF_eval :
     ∀ (fuel : Nat) {d : Nat} (f : Formula d) (env : Fin (d + 1) → Nat),
       (simplifyF fuel f).eval env ↔ f.eval env
   | 0, _, _, _ => Iff.rfl
@@ -1818,7 +1818,7 @@ private theorem simplifyF_eval :
                   fun _ => trivial⟩
               · simp only [Formula.eval]; exact exists_congr ihb
 
-private theorem verdict_holds_of_equiv {φ φ' : Formula 0} (heq : ∀ m, Sat φ' m ↔ Sat φ m)
+theorem verdict_holds_of_equiv {φ φ' : Formula 0} (heq : ∀ m, Sat φ' m ↔ Sat φ m)
     {v : Verdict} (hv : v.Holds φ') : v.Holds φ := by
   cases v with
   | unknown => trivial
@@ -1832,14 +1832,14 @@ private theorem verdict_holds_of_equiv {φ φ' : Formula 0} (heq : ∀ m, Sat φ
 
 /-! ## 5. General Depth-Polymorphic Modular Obstruction (`deepModDecider`) -/
 
-private def evalMod {d : Nat} (m : Nat) (env : Fin (d + 1) → Nat) : Term d → Nat
+def evalMod {d : Nat} (m : Nat) (env : Fin (d + 1) → Nat) : Term d → Nat
   | .zero => 0
   | .var i => env i % m
   | .succ t => (evalMod m env t + 1) % m
   | .add a b => (evalMod m env a + evalMod m env b) % m
   | .mul a b => (evalMod m env a * evalMod m env b) % m
 
-private theorem evalMod_sound {d : Nat} (m : Nat) (env : Fin (d + 1) → Nat) (t : Term d) :
+theorem evalMod_sound {d : Nat} (m : Nat) (env : Fin (d + 1) → Nat) (t : Term d) :
     evalMod m env t = t.eval env % m := by
   induction t with
   | zero => simp [evalMod, Term.eval]
@@ -1848,7 +1848,7 @@ private theorem evalMod_sound {d : Nat} (m : Nat) (env : Fin (d + 1) → Nat) (t
   | add a b iha ihb => simp [evalMod, Term.eval, iha, ihb, Nat.add_mod]
   | mul a b iha ihb => simp [evalMod, Term.eval, iha, ihb, Nat.mul_mod]
 
-private theorem evalMod_ext {d : Nat} (m : Nat) (env1 env2 : Fin (d + 1) → Nat) (t : Term d)
+theorem evalMod_ext {d : Nat} (m : Nat) (env1 env2 : Fin (d + 1) → Nat) (t : Term d)
     (heq : ∀ i, env1 i % m = env2 i % m) :
     evalMod m env1 t = evalMod m env2 t := by
   induction t with
@@ -2619,14 +2619,14 @@ private theorem baseUpperBound_sound (φ : Formula 0) :
 private def univInstTerms0 : List (Term 0) :=
   [.zero, .succ .zero, .succ (.succ .zero), .var ⟨0, by omega⟩, .succ (.var ⟨0, by omega⟩)]
 
-private def findFirstOpt {α β : Type} (f : α → Option β) : List α → Option β
+def findFirstOpt {α β : Type} (f : α → Option β) : List α → Option β
   | [] => none
   | a :: as =>
     match f a with
     | some b => some b
     | none => findFirstOpt f as
 
-private theorem findFirstOpt_sound {α β : Type} (f : α → Option β) (l : List α) {b : β}
+theorem findFirstOpt_sound {α β : Type} (f : α → Option β) (l : List α) {b : β}
     (h : findFirstOpt f l = some b) : ∃ a ∈ l, f a = some b := by
   induction l with
   | nil => simp [findFirstOpt] at h
@@ -3341,33 +3341,33 @@ private theorem verdictRemDivisibility_sound (φ : Formula 0) :
 
 /-! ## 11. Trivariate Polynomial Identity (`triPolyIdentDecider`) -/
 
-private abbrev TriPoly := List BivPoly
+abbrev TriPoly := List BivPoly
 
-private def triEval : TriPoly → Int → Int → Int → Int
+def triEval : TriPoly → Int → Int → Int → Int
   | [], _, _, _ => 0
   | p :: ps, x, y1, y2 => BivPoly.eval p x y1 + y2 * triEval ps x y1 y2
 
-private def triAdd : TriPoly → TriPoly → TriPoly
+def triAdd : TriPoly → TriPoly → TriPoly
   | [], q => q
   | p, [] => p
   | a :: ps, b :: qs => BivPoly.add a b :: triAdd ps qs
 
-private def triNeg : TriPoly → TriPoly
+def triNeg : TriPoly → TriPoly
   | [] => []
   | p :: ps => BivPoly.neg p :: triNeg ps
 
-private def triSub (p q : TriPoly) : TriPoly :=
+def triSub (p q : TriPoly) : TriPoly :=
   triAdd p (triNeg q)
 
 private def triScaleBiv (c : BivPoly) : TriPoly → TriPoly
   | [] => []
   | p :: ps => BivPoly.mul c p :: triScaleBiv c ps
 
-private def triMul : TriPoly → TriPoly → TriPoly
+def triMul : TriPoly → TriPoly → TriPoly
   | [], _ => []
   | a :: ps, q => triAdd (triScaleBiv a q) ([] :: triMul ps q)
 
-private theorem triEval_add (p q : TriPoly) (x y1 y2 : Int) :
+theorem triEval_add (p q : TriPoly) (x y1 y2 : Int) :
     triEval (triAdd p q) x y1 y2 = triEval p x y1 y2 + triEval q x y1 y2 := by
   induction p generalizing q with
   | nil => simp [triAdd, triEval]
@@ -3377,14 +3377,14 @@ private theorem triEval_add (p q : TriPoly) (x y1 y2 : Int) :
     | cons b qs =>
       simp only [triAdd, triEval, BivPoly.eval_add, ih qs, Int.mul_add]; omega
 
-private theorem triEval_neg (p : TriPoly) (x y1 y2 : Int) :
+theorem triEval_neg (p : TriPoly) (x y1 y2 : Int) :
     triEval (triNeg p) x y1 y2 = -triEval p x y1 y2 := by
   induction p with
   | nil => simp [triNeg, triEval]
   | cons a ps ih =>
     simp only [triNeg, triEval, BivPoly.eval_neg, ih, Int.mul_neg]; omega
 
-private theorem triEval_sub (p q : TriPoly) (x y1 y2 : Int) :
+theorem triEval_sub (p q : TriPoly) (x y1 y2 : Int) :
     triEval (triSub p q) x y1 y2 = triEval p x y1 y2 - triEval q x y1 y2 := by
   simp only [triSub, triEval_add, triEval_neg]; omega
 
@@ -3396,7 +3396,7 @@ private theorem triEval_scaleBiv (c : BivPoly) (p : TriPoly) (x y1 y2 : Int) :
     simp only [triScaleBiv, triEval, BivPoly.eval_mul, ih]
     rw [Int.mul_add, ← Int.mul_assoc, Int.mul_comm y2 (BivPoly.eval c x y1), Int.mul_assoc]
 
-private theorem triEval_mul (p q : TriPoly) (x y1 y2 : Int) :
+theorem triEval_mul (p q : TriPoly) (x y1 y2 : Int) :
     triEval (triMul p q) x y1 y2 = triEval p x y1 y2 * triEval q x y1 y2 := by
   induction p with
   | nil => simp [triMul, triEval]
@@ -3405,7 +3405,7 @@ private theorem triEval_mul (p q : TriPoly) (x y1 y2 : Int) :
     rw [BivPoly.eval, Int.zero_add, Int.add_mul, Int.mul_assoc]
 
 /-- Convert `Term 2` (`var 0 = y2, var 1 = y1, var 2 = x`) to a `TriPoly`. -/
-private def termToTriPoly : Term 2 → TriPoly
+def termToTriPoly : Term 2 → TriPoly
   | .zero => []
   | .var ⟨0, _⟩ => [[], [[1]]]         -- y2
   | .var ⟨1, _⟩ => [[[], [1]]]         -- y1
@@ -3414,7 +3414,7 @@ private def termToTriPoly : Term 2 → TriPoly
   | .add a b => triAdd (termToTriPoly a) (termToTriPoly b)
   | .mul a b => triMul (termToTriPoly a) (termToTriPoly b)
 
-private theorem eval_termToTriPoly (t : Term 2) (x y1 y2 : Nat) :
+theorem eval_termToTriPoly (t : Term 2) (x y1 y2 : Nat) :
     triEval (termToTriPoly t) (x : Int) (y1 : Int) (y2 : Int) =
       (t.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) : Int) := by
   induction t with
@@ -3563,7 +3563,7 @@ private theorem verdictTriPolyIdent_sound (φ : Formula 0) : (verdictTriPolyIden
 
 /-- Convert `Term (d + 2)` into a `BivPoly` in `(var 1, var 0)` (`(y1, y2)`),
     evaluating all outer vars `i.val ≥ 2` using `env : Fin (d + 1) → Nat`. -/
-private def termToBivPolyAt {d : Nat} (env : Fin (d + 1) → Nat) : Term (d + 2) → BivPoly
+def termToBivPolyAt {d : Nat} (env : Fin (d + 1) → Nat) : Term (d + 2) → BivPoly
   | .zero => []
   | .var i =>
     match i with
@@ -3574,7 +3574,7 @@ private def termToBivPolyAt {d : Nat} (env : Fin (d + 1) → Nat) : Term (d + 2)
   | .add a b => BivPoly.add (termToBivPolyAt env a) (termToBivPolyAt env b)
   | .mul a b => BivPoly.mul (termToBivPolyAt env a) (termToBivPolyAt env b)
 
-private theorem eval_termToBivPolyAt {d : Nat} (env : Fin (d + 1) → Nat) (t : Term (d + 2)) (y1 y2 : Nat) :
+theorem eval_termToBivPolyAt {d : Nat} (env : Fin (d + 1) → Nat) (t : Term (d + 2)) (y1 y2 : Nat) :
     BivPoly.eval (termToBivPolyAt env t) (y1 : Int) (y2 : Int) =
       (t.eval (extendEnv y2 (extendEnv y1 env)) : Int) := by
   induction t with
@@ -3594,7 +3594,7 @@ private theorem eval_termToBivPolyAt {d : Nat} (env : Fin (d + 1) → Nat) (t : 
     simp only [termToBivPolyAt, BivPoly.eval_mul, iha, ihb, Term.eval, Int.natCast_mul]
 
 /-- Prove `∀ z : Nat, Poly.eval p z ≠ 0` using Cauchy root bound (`≤ 16`) + finite check. -/
-private def polyNoNatRoot (p : Poly) : Bool :=
+def polyNoNatRoot (p : Poly) : Bool :=
   let pt := Poly.trim p
   match pt with
   | [] => false
@@ -3602,7 +3602,7 @@ private def polyNoNatRoot (p : Poly) : Bool :=
     let B := Poly.bound pt
     B ≤ 16 && allLt (B + 1) (fun z => Poly.eval pt (z : Int) != 0)
 
-private theorem polyNoNatRoot_sound (p : Poly) (h : polyNoNatRoot p = true) (z : Nat) :
+theorem polyNoNatRoot_sound (p : Poly) (h : polyNoNatRoot p = true) (z : Nat) :
     Poly.eval p (z : Int) ≠ 0 := by
   unfold polyNoNatRoot at h
   generalize hp : Poly.trim p = pt at h
@@ -3630,7 +3630,7 @@ private def bivPosConst : BivPoly → Bool
     | [] => false
     | c :: cs => decide (0 < c) && Poly.allNonNeg cs && ps.all Poly.allNonNeg
 
-private theorem poly_eval_nonneg_of_allNonNeg (p : Poly) (h : Poly.allNonNeg p = true) (x : Nat) :
+theorem poly_eval_nonneg_of_allNonNeg (p : Poly) (h : Poly.allNonNeg p = true) (x : Nat) :
     0 ≤ Poly.eval p (x : Int) := by
   induction p with
   | nil => simp [Poly.eval]
@@ -3640,7 +3640,7 @@ private theorem poly_eval_nonneg_of_allNonNeg (p : Poly) (h : Poly.allNonNeg p =
     have hmul : 0 ≤ (x : Int) * Poly.eval cs (x : Int) := Int.mul_nonneg (Int.natCast_nonneg x) hcs
     simp only [Poly.eval]; omega
 
-private theorem biv_eval_nonneg_of_all (ps : BivPoly) (h : ps.all Poly.allNonNeg = true) (x y : Nat) :
+theorem biv_eval_nonneg_of_all (ps : BivPoly) (h : ps.all Poly.allNonNeg = true) (x y : Nat) :
     0 ≤ BivPoly.eval ps (x : Int) (y : Int) := by
   induction ps with
   | nil => simp [BivPoly.eval]
@@ -3842,7 +3842,7 @@ private theorem bivMonotoneNoSol_sound (p : BivPoly) (h : bivMonotoneNoSol p = t
         exact h2 hz
       · cases h
 
-private def bivNoNatSol (diff : BivPoly) : Bool :=
+def bivNoNatSol (diff : BivPoly) : Bool :=
   bivPosConst diff || bivPosConst (BivPoly.neg diff) ||
   bivMonotoneNoSol diff || bivMonotoneNoSol (BivPoly.neg diff) ||
   ([0, 1, 2, 3].any fun s =>
@@ -3854,7 +3854,7 @@ private def bivNoNatSol (diff : BivPoly) : Bool :=
     | some B2 => B2 ≤ 12 && allLt (B2 + 1) (fun y2 => polyNoNatRoot (bivEvalY (y2 : Int) diff))
     | none => false)
 
-private theorem bivNoNatSol_sound (diff : BivPoly) (h : bivNoNatSol diff = true) (y1 y2 : Nat) :
+theorem bivNoNatSol_sound (diff : BivPoly) (h : bivNoNatSol diff = true) (y1 y2 : Nat) :
     BivPoly.eval diff (y1 : Int) (y2 : Int) ≠ 0 := by
   unfold bivNoNatSol at h
   simp only [Bool.or_eq_true] at h
@@ -4339,17 +4339,17 @@ private theorem verdictAltFixedXWitness_sound (φ : Formula 0) :
   | _ => trivial
 
 /-- Replace `var k` with `S(var k)` in a term. -/
-private def shiftVarAtTerm {d : Nat} (k : Nat) : Term d → Term d
+def shiftVarAtTerm {d : Nat} (k : Nat) : Term d → Term d
   | .zero => .zero
   | .var i => if i.val == k then .succ (.var i) else .var i
   | .succ t => .succ (shiftVarAtTerm k t)
   | .add a b => .add (shiftVarAtTerm k a) (shiftVarAtTerm k b)
   | .mul a b => .mul (shiftVarAtTerm k a) (shiftVarAtTerm k b)
 
-private def shiftVarAtEnv {d : Nat} (k : Nat) (env : Fin (d + 1) → Nat) : Fin (d + 1) → Nat :=
+def shiftVarAtEnv {d : Nat} (k : Nat) (env : Fin (d + 1) → Nat) : Fin (d + 1) → Nat :=
   fun i => if i.val == k then env i + 1 else env i
 
-private theorem eval_shiftVarAtTerm {d : Nat} (k : Nat) (t : Term d) (env : Fin (d + 1) → Nat) :
+theorem eval_shiftVarAtTerm {d : Nat} (k : Nat) (t : Term d) (env : Fin (d + 1) → Nat) :
     (shiftVarAtTerm k t).eval env = t.eval (shiftVarAtEnv k env) := by
   induction t with
   | zero => rfl
@@ -4358,14 +4358,14 @@ private theorem eval_shiftVarAtTerm {d : Nat} (k : Nat) (t : Term d) (env : Fin 
   | add a b iha ihb => simp [shiftVarAtTerm, Term.eval, iha, ihb]
   | mul a b iha ihb => simp [shiftVarAtTerm, Term.eval, iha, ihb]
 
-private theorem shiftVarAtEnv_succ_extend {d : Nat} (k : Nat) (v : Nat) (env : Fin (d + 1) → Nat) :
+theorem shiftVarAtEnv_succ_extend {d : Nat} (k : Nat) (v : Nat) (env : Fin (d + 1) → Nat) :
     shiftVarAtEnv (k + 1) (extendEnv v env) = extendEnv v (shiftVarAtEnv k env) := by
   funext ⟨iv, hi⟩
   cases iv with
   | zero => simp [shiftVarAtEnv, extendEnv]
   | succ j => simp [shiftVarAtEnv, extendEnv]
 
-private theorem shiftVarAtEnv_zero_extend {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
+theorem shiftVarAtEnv_zero_extend {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
     shiftVarAtEnv 0 (extendEnv v env) = extendEnv (v + 1) env := by
   funext ⟨iv, hi⟩
   cases iv with
@@ -4483,17 +4483,17 @@ private theorem triPosConst_sound (p : TriPoly) (h : triPosConst p = true) (x y1
     simp only [triEval]; omega
 
 /-- Evaluate a `TriPoly` at fixed `x = x0`, yielding a `BivPoly` in `(y1, y2)`. -/
-private def triEvalX (x0 : Int) : TriPoly → BivPoly
+def triEvalX (x0 : Int) : TriPoly → BivPoly
   | [] => []
   | b :: bs => bivEvalX x0 b :: triEvalX x0 bs
 
-private theorem eval_triEvalX (x0 : Int) (p : TriPoly) (y1 y2 : Int) :
+theorem eval_triEvalX (x0 : Int) (p : TriPoly) (y1 y2 : Int) :
     BivPoly.eval (triEvalX x0 p) y1 y2 = triEval p x0 y1 y2 := by
   induction p with
   | nil => rfl
   | cons b bs ih => simp [triEvalX, BivPoly.eval, eval_bivEvalX, triEval, ih]
 
-private theorem triEval_sub_dvd_x (p : TriPoly) (x1 x2 y1 y2 : Int) :
+theorem triEval_sub_dvd_x (p : TriPoly) (x1 x2 y1 y2 : Int) :
     (x1 - x2) ∣ (triEval p x1 y1 y2 - triEval p x2 y1 y2) := by
   induction p with
   | nil => simp [triEval]
@@ -4572,11 +4572,11 @@ private theorem bivEitherPos_sound (a b : Term 1) (h : bivEitherPos a b = true) 
   · have := bivPosConst_sound _ h1 x y; omega
   · have := bivPosConst_sound _ h2 x y; rw [BivPoly.eval_neg] at this; omega
 
-private def triEitherPos (a b : Term 2) : Bool :=
+def triEitherPos (a b : Term 2) : Bool :=
   let d := triSub (termToTriPoly a) (termToTriPoly b)
   triPosConst d || triPosConst (triNeg d)
 
-private theorem triEitherPos_sound (a b : Term 2) (h : triEitherPos a b = true) (x y1 y2 : Nat) :
+theorem triEitherPos_sound (a b : Term 2) (h : triEitherPos a b = true) (x y1 y2 : Nat) :
     a.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) ≠
     b.eval (extendEnv y2 (extendEnv y1 (fun _ => x))) := by
   simp only [triEitherPos, Bool.or_eq_true] at h
@@ -4805,7 +4805,7 @@ private theorem verdictExEqExExExtra_sound (φ : Formula 0) :
 
 /-! ## 15. Iteration 9: Nonzero-Coeff Disjunction/Alternation, `y≠x` Split, `x=t` Subst, Monomial-Div Linear-Solve -/
 
-private def termToTriPolyAt {d : Nat} (env : Fin (d + 1) → Nat) : Term (d + 3) → TriPoly
+def termToTriPolyAt {d : Nat} (env : Fin (d + 1) → Nat) : Term (d + 3) → TriPoly
   | .zero => []
   | .var i =>
     match i with
@@ -4817,7 +4817,7 @@ private def termToTriPolyAt {d : Nat} (env : Fin (d + 1) → Nat) : Term (d + 3)
   | .add a b => triAdd (termToTriPolyAt env a) (termToTriPolyAt env b)
   | .mul a b => triMul (termToTriPolyAt env a) (termToTriPolyAt env b)
 
-private theorem eval_termToTriPolyAt {d : Nat} (env : Fin (d + 1) → Nat) (t : Term (d + 3))
+theorem eval_termToTriPolyAt {d : Nat} (env : Fin (d + 1) → Nat) (t : Term (d + 3))
     (u v w : Nat) :
     triEval (termToTriPolyAt env t) (u : Int) (v : Int) (w : Int) =
     (t.eval (extendEnv w (extendEnv v (extendEnv u env))) : Int) := by
@@ -4928,17 +4928,17 @@ private theorem exists_nat_both_ne_of_triHasNonZeroCoeff (a1 b1 a2 b2 : Term 2)
     exact hnz hz
 
 /-- Replace `var k` with `Term.zero` in a term. -/
-private def zeroVarAtTerm {d : Nat} (k : Nat) : Term d → Term d
+def zeroVarAtTerm {d : Nat} (k : Nat) : Term d → Term d
   | .zero => .zero
   | .var i => if i.val == k then .zero else .var i
   | .succ t => .succ (zeroVarAtTerm k t)
   | .add a b => .add (zeroVarAtTerm k a) (zeroVarAtTerm k b)
   | .mul a b => .mul (zeroVarAtTerm k a) (zeroVarAtTerm k b)
 
-private def zeroVarAtEnv {d : Nat} (k : Nat) (env : Fin (d + 1) → Nat) : Fin (d + 1) → Nat :=
+def zeroVarAtEnv {d : Nat} (k : Nat) (env : Fin (d + 1) → Nat) : Fin (d + 1) → Nat :=
   fun i => if i.val == k then 0 else env i
 
-private theorem eval_zeroVarAtTerm {d : Nat} (k : Nat) (t : Term d) (env : Fin (d + 1) → Nat) :
+theorem eval_zeroVarAtTerm {d : Nat} (k : Nat) (t : Term d) (env : Fin (d + 1) → Nat) :
     (zeroVarAtTerm k t).eval env = t.eval (zeroVarAtEnv k env) := by
   induction t with
   | zero => rfl
@@ -4949,14 +4949,14 @@ private theorem eval_zeroVarAtTerm {d : Nat} (k : Nat) (t : Term d) (env : Fin (
   | add a b iha ihb => simp [zeroVarAtTerm, Term.eval, iha, ihb]
   | mul a b iha ihb => simp [zeroVarAtTerm, Term.eval, iha, ihb]
 
-private theorem zeroVarAtEnv_succ_extend {d : Nat} (k : Nat) (v : Nat) (env : Fin (d + 1) → Nat) :
+theorem zeroVarAtEnv_succ_extend {d : Nat} (k : Nat) (v : Nat) (env : Fin (d + 1) → Nat) :
     zeroVarAtEnv (k + 1) (extendEnv v env) = extendEnv v (zeroVarAtEnv k env) := by
   funext ⟨iv, hi⟩
   cases iv with
   | zero => rfl
   | succ j => simp [zeroVarAtEnv, extendEnv]
 
-private theorem zeroVarAtEnv_zero_extend {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
+theorem zeroVarAtEnv_zero_extend {d : Nat} (v : Nat) (env : Fin (d + 1) → Nat) :
     zeroVarAtEnv 0 (extendEnv v env) = extendEnv 0 env := by
   funext ⟨iv, hi⟩
   cases iv with
@@ -5252,7 +5252,7 @@ private theorem eval_lowerDropVar2 (t : Term 2) (t' : Term 1) (h : lowerDropVar2
 
 /-- Check if a 2-var equation `a = b` (`Term 1`) has no `(y1, y2) : Nat × Nat` solution
     via `bivNoNatSol`, 2×2 `0/≥1` case split, or mod `m ∈ [2, 3, 4, 5, 6, 8]`. -/
-private def bivEqAlwaysFalse (a b : Term 1) : Bool :=
+def bivEqAlwaysFalse (a b : Term 1) : Bool :=
   let check := fun (p q : Term 1) => bivNoNatSol (BivPoly.sub p.toBivPoly q.toBivPoly)
   check a b ||
   (check (zeroVarAtTerm 0 a) (zeroVarAtTerm 0 b) &&
@@ -5264,7 +5264,7 @@ private def bivEqAlwaysFalse (a b : Term 1) : Bool :=
     (List.range m).all fun r2 =>
       evalMod m (extendEnv r2 (fun _ => r1)) a != evalMod m (extendEnv r2 (fun _ => r1)) b)
 
-private theorem bivEqAlwaysFalse_sound (a b : Term 1) (h : bivEqAlwaysFalse a b = true)
+theorem bivEqAlwaysFalse_sound (a b : Term 1) (h : bivEqAlwaysFalse a b = true)
     (y1 y2 : Nat) :
     a.eval (extendEnv y2 (fun _ => y1)) ≠ b.eval (extendEnv y2 (fun _ => y1)) := by
   unfold bivEqAlwaysFalse at h
@@ -5534,10 +5534,10 @@ private theorem eval_bivExtractUnitMonom (p : BivPoly) (i j : Nat) (s : Int)
         simp only [BivPoly.eval, ha, has0, pow_zero]; ring
       · cases h
 
-private def bivIsZero (p : BivPoly) : Bool :=
+def bivIsZero (p : BivPoly) : Bool :=
   p.all (fun q => Poly.trim q == [])
 
-private theorem bivIsZero_sound (p : BivPoly) (h : bivIsZero p = true) (x y : Int) :
+theorem bivIsZero_sound (p : BivPoly) (h : bivIsZero p = true) (x y : Int) :
     BivPoly.eval p x y = 0 :=
   biv_eval_zero_of_all_trim_nil p h x y
 
@@ -5717,7 +5717,7 @@ private theorem hasLinEx2SolSplit_sound (a b : Term 3) (h : hasLinEx2SolSplit a 
       rw [hfe] at heq; exact ⟨y2, y3, heq⟩
 
 /-- 1D Monomial-division linear solver for `BivPoly` (`∃ y : Nat, BivPoly.eval diff x y = 0`). -/
-private def bivLinearSolExists (diff : BivPoly) : Bool :=
+def bivLinearSolExists (diff : BivPoly) : Bool :=
   match diff with
   | [] => true
   | [c0] => Poly.trim c0 == []
@@ -5734,7 +5734,7 @@ private def bivLinearSolExists (diff : BivPoly) : Bool :=
           let r := if s == 1 then Poly.neg q else q
           Poly.allNonNeg r
 
-private theorem bivLinearSolExists_sound (diff : BivPoly) (h : bivLinearSolExists diff = true)
+theorem bivLinearSolExists_sound (diff : BivPoly) (h : bivLinearSolExists diff = true)
     (x : Nat) : ∃ y : Nat, BivPoly.eval diff (x : Int) (y : Int) = 0 := by
   match diff with
   | [] => exact ⟨0, rfl⟩
@@ -5812,11 +5812,11 @@ private theorem hasLinNotEx2Sol_sound (a b : Term 2) (h : hasLinNotEx2Sol a b = 
       eval_subst0T, eval_subst0T] at hy1
     exact ⟨y1, c.eval (extendEnv y1 (fun _ : Fin 1 => x)), Int.ofNat.inj (Int.sub_eq_zero.mp hy1)⟩
 
-private def shiftVarAtTermN {d : Nat} (k : Nat) : Nat → Term d → Term d
+def shiftVarAtTermN {d : Nat} (k : Nat) : Nat → Term d → Term d
   | 0, t => t
   | n + 1, t => shiftVarAtTermN k n (shiftVarAtTerm k t)
 
-private theorem eval_shiftVarAtTermN_2 (n : Nat) (t : Term 2) (x y1 y2 : Nat) :
+theorem eval_shiftVarAtTermN_2 (n : Nat) (t : Term 2) (x y1 y2 : Nat) :
     (shiftVarAtTermN 2 n t).eval (extendEnv y2 (extendEnv y1 (fun _ => x))) =
     t.eval (extendEnv y2 (extendEnv y1 (fun _ => x + n))) := by
   induction n generalizing t x with
@@ -6199,9 +6199,9 @@ private theorem eval_triExtractUnitMonom (p : TriPoly) (i j k : Nat) (s : Int)
         simp only [triEval, ha, has0, pow_zero]; ring
       · cases h
 
-private def triIsZero (p : TriPoly) : Bool := p.all bivIsZero
+def triIsZero (p : TriPoly) : Bool := p.all bivIsZero
 
-private theorem triIsZero_sound (p : TriPoly) (h : triIsZero p = true) (x y1 y2 : Int) :
+theorem triIsZero_sound (p : TriPoly) (h : triIsZero p = true) (x y1 y2 : Int) :
     triEval p x y1 y2 = 0 :=
   tri_eval_zero_of_all_bivIsZero p h x y1 y2
 
@@ -6214,10 +6214,10 @@ private theorem quad_eval_zero_of_all_triIsZero (ps : QuadPoly)
     simp only [List.all_cons, Bool.and_eq_true] at h
     simp [quadEval, triIsZero_sound p h.1 x y1 y2, ih h.2]
 
-private def triAllNonNeg (p : TriPoly) : Bool :=
+def triAllNonNeg (p : TriPoly) : Bool :=
   p.all (fun b => b.all Poly.allNonNeg)
 
-private theorem tri_eval_nonneg_of_all (p : TriPoly) (h : triAllNonNeg p = true) (x y1 y2 : Nat) :
+theorem tri_eval_nonneg_of_all (p : TriPoly) (h : triAllNonNeg p = true) (x y1 y2 : Nat) :
     0 ≤ triEval p (x : Int) (y1 : Int) (y2 : Int) := by
   induction p with
   | nil => simp [triEval]
@@ -6526,7 +6526,7 @@ private theorem checkExExForallEqUnsat_sound (a b : Term 3)
     exact hne h0
 
 /-- Check if `∃ y2 y3. a = b` (`Term 2`) is UNSAT via `triEitherPos` or `0/≥1` splits. -/
-private def exExEqAlwaysFalse (a b : Term 2) : Bool :=
+def exExEqAlwaysFalse (a b : Term 2) : Bool :=
   triEitherPos a b ||
   (triEitherPos (zeroVarAtTerm 2 a) (zeroVarAtTerm 2 b) &&
    triEitherPos (shiftVarAtTerm 2 a) (shiftVarAtTerm 2 b)) ||
@@ -6540,7 +6540,7 @@ private def exExEqAlwaysFalse (a b : Term 2) : Bool :=
    triEitherPos (shiftVarAtTerm 2 (shiftVarAtTerm 0 (shiftVarAtTerm 1 a)))
                 (shiftVarAtTerm 2 (shiftVarAtTerm 0 (shiftVarAtTerm 1 b))))
 
-private theorem exExEqAlwaysFalse_sound (a b : Term 2) (h : exExEqAlwaysFalse a b = true)
+theorem exExEqAlwaysFalse_sound (a b : Term 2) (h : exExEqAlwaysFalse a b = true)
     (x y2 y3 : Nat) :
     a.eval (extendEnv y3 (extendEnv y2 (fun _ => x))) ≠
     b.eval (extendEnv y3 (extendEnv y2 (fun _ => x))) := by
@@ -6747,10 +6747,10 @@ private theorem verdictSize15Iter10_sound (φ : Formula 0) : (verdictSize15Iter1
     | _ => trivial
   | _ => trivial
 
-private def orElseV (v1 : Verdict) (v2 : Unit → Verdict) : Verdict :=
+def orElseV (v1 : Verdict) (v2 : Unit → Verdict) : Verdict :=
   if v1 != .unknown then v1 else v2 ()
 
-private theorem orElseV_sound {φ : Formula 0} {v1 : Verdict} {v2 : Unit → Verdict}
+theorem orElseV_sound {φ : Formula 0} {v1 : Verdict} {v2 : Unit → Verdict}
     (h1 : v1.Holds φ) (h2 : (v2 ()).Holds φ) : (orElseV v1 v2).Holds φ := by
   unfold orElseV; split <;> assumption
 

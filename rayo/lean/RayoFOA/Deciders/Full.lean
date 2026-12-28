@@ -1,5 +1,6 @@
 import RayoFOA.DFSEnum
 import RayoFOA.Deciders.Size15New
+import RayoFOA.Deciders.Size15Round2
 
 /-!
 # Unified Hierarchy-Dispatched Full Decider Pipeline (`RayoFOA.Deciders.Full`)
@@ -478,6 +479,9 @@ def fastEx4FullDecider : Decider :=
 private def dsS15 : Decider :=
   deepSimplifyDecider fastEx1FullDecider fastEx2FullDecider
 
+private def dsS15R2 : Decider :=
+  size15Round2Decider fastEx1FullDecider fastEx2FullDecider
+
 /-! ## Per-Hierarchy Specialized Decider Lists -/
 
 /-- Fast quantifier-free (`Δ₀`: `eq`, `not(eq)`) decider pipeline. -/
@@ -489,7 +493,7 @@ def dsFull_boolComb (k : Nat) : List Decider :=
   [ freeVarDecider, evalDecider 2 3, polyQFDecider, pnfDecider
   , topAndRefuteDecider, topAndSubRefuteDecider k, conjDecider k
   , conjSubstDecider, conjSubst2Decider, conjCancelSubstDecider
-  , evalExactDecider 3 12 k, dsS15 ]
+  , evalExactDecider 3 12 k, dsS15, dsS15R2 ]
 
 /-- 1-quantifier Diophantine (`ex(eq _ _)`) decider pipeline:
     runs closure-free `fastEx1FullDecider` (small witnesses + O(size) linear lower/upper bound UNSAT) FIRST. -/
@@ -498,7 +502,7 @@ def dsFull_exEq (k : Nat) : List Decider :=
   , fastExWitnessDecider, unitSuccDecider, bivModExtDecider, bivDivRefuteDecider
   , mulFactorDivDecider, succEqVarMulPairDecider, exSuccDivSelfDecider, quadSandwichDecider
   , conicDiscDecider, symPolyWitnessUnsatDecider, qrFactorDecider
-  , monotoneSandwichDecider, pnfDecider, exLinY1WitnessDecider k, evalExactDecider 3 12 k, dsS15 ]
+  , monotoneSandwichDecider, pnfDecider, exLinY1WitnessDecider k, evalExactDecider 3 12 k, dsS15, dsS15R2 ]
 
 /-- 2-quantifier Diophantine (`ex(ex(eq _ _))`) decider pipeline:
     runs closure-free `fastEx2FullDecider` FIRST (decides >90% in microseconds!). -/
@@ -506,7 +510,7 @@ def dsFull_exExEq (k : Nat) : List Decider :=
   [ fastEx2FullDecider, freeVarDecider, mulFactorDivDecider, unitSuccDecider
   , exExPosDecider, exExPosXSplitDecider, exSuccDivSelfDecider
   , quadSandwichDecider, qrFactorDecider, multiVarModDecider, fastExWitnessDecider
-  , pnfDecider, evalExactDecider 3 12 k, dsS15 ]
+  , pnfDecider, evalExactDecider 3 12 k, dsS15, dsS15R2 ]
 
 /-- Other `Σ₁` (`ex(not(eq _ _))`, `ex(and _ _)`) decider pipeline. -/
 def dsFull_exOther (k : Nat) : List Decider :=
@@ -517,7 +521,7 @@ def dsFull_exOther (k : Nat) : List Decider :=
   , exNotEqForceTwoZeroUnsatDecider, exSubstXConjDecider, polyPosDecider
   , diophDecider k, unitSuccDecider, bivModDecider, bivModExtDecider
   , bivDivRefuteDecider, exBivBoundDecider k, multiVarModDecider, exLinY1WitnessDecider k
-  , evalExactDecider 3 12 k, dsS15 ]
+  , evalExactDecider 3 12 k, dsS15, dsS15R2 ]
 
 /-- `Π₁` (`not(ex(eq))`, `not(ex(ex(eq)))`, `not(ex(not(eq)))`, `not(ex(and))`) pipeline. -/
 def dsFull_pi1 (k : Nat) : List Decider :=
@@ -533,7 +537,7 @@ def dsFull_pi1 (k : Nat) : List Decider :=
   , forall1AndFirstBoundDecider, exSubstXConjDecider
   , higherDecider, higherExtDecider, higherLinearElimDecider
   , forallExUnsatDecider, forallExBoundDecider k, qrFactorDecider
-  , evalExactDecider 3 12 k, dsS15 ]
+  , evalExactDecider 3 12 k, dsS15, dsS15R2 ]
 
 /-- `Σ₂` (`ex(not(ex _))`, `ex(ex(not(ex _)))`) decider pipeline. -/
 def dsFull_sigma2 (k : Nat) : List Decider :=
@@ -547,7 +551,7 @@ def dsFull_sigma2 (k : Nat) : List Decider :=
   , exNotExExEqSymUnsatDecider, exNotExEqCommonFactorDecider
   , exForall2AndEqUnsatDecider, exNotExExAndNotEqEqUnsatDecider
   , exForallExSplitUnsatDecider, higherDecider, higherExtDecider
-  , higherLinearElimDecider, evalExactDecider 3 12 k, dsS15 ]
+  , higherLinearElimDecider, evalExactDecider 3 12 k, dsS15, dsS15R2 ]
 
 /-- `Π₂` (`not(ex(not(ex _)))`) decider pipeline. -/
 def dsFull_pi2 (k : Nat) : List Decider :=
@@ -560,13 +564,13 @@ def dsFull_pi2 (k : Nat) : List Decider :=
   , forall1Ex1Forall1NeqDecider, forall1Ex1ConstWitnessDecider
   , forall1Ex1NotEqEqUnsatDecider, forall1Ex1Forall1UnsatDecider
   , fourQuantOvershootModDecider, higherDecider, higherExtDecider
-  , higherLinearElimDecider, evalExactDecider 3 12 k, dsS15 ]
+  , higherLinearElimDecider, evalExactDecider 3 12 k, dsS15, dsS15R2 ]
 
 /-- Deeper quantifier prefixes (`3+` quantifiers / mixed alternations). -/
 def dsFull_higher (k : Nat) : List Decider :=
   [ fastEx3FullDecider, fastEx4FullDecider, fastEx2FullDecider
   , freeVarDecider, evalDecider 2 3, fastExWitnessDecider, pnfDecider ] ++
-  ds14Fast k ++ ds15Extra ++ [dsS15]
+  ds14Fast k ++ ds15Extra ++ [dsS15, dsS15R2]
 
 /-- Arithmetic-hierarchy dispatch table for the full decider set. -/
 def fullHierTable (k : Nat) : HierClass → List Decider

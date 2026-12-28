@@ -1,10 +1,13 @@
 import RayoFOA.Defs
 import RayoFOA.Enum
 import RayoFOA.PrunedEnum
+import RayoFOA.DFSEnum
 import RayoFOA.Deciders.Verdict
 import RayoFOA.Deciders.Pipeline
 import RayoFOA.Deciders.Standard
+import RayoFOA.Deciders.Full
 import RayoFOA.Proofs.Small
 import RayoFOA.Proofs.Size9
 import RayoFOA.Proofs.Size10
+import RayoFOA.Proofs.Size11
 import RayoFOA.Results

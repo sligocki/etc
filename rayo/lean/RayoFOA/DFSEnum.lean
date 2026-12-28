@@ -1089,6 +1089,14 @@ theorem SearchState.stepsIter_WF {ds : List Decider} {k kRayo kMayo : Nat}
   | m + 1, ⟨_ :: _, _⟩, hwf =>
     SearchState.stepsIter_WF hkR hkM e m (SearchState.steps_WF hkR hkM e hwf)
 
+/-- Chain a single checkpoint equality `st.steps ds .both k e = st'` into `SearchState.WF`. -/
+theorem SearchState.wf_of_step_eq {ds : List Decider} {k kRayo kMayo e : Nat}
+    (hkR : k ≤ kRayo) (hkM : k ≤ kMayo) {root : PFormula 0} {st st' : SearchState}
+    (hwf : SearchState.WF kRayo kMayo root st)
+    (heq : st.steps ds .both k e = st') :
+    SearchState.WF kRayo kMayo root st' :=
+  heq ▸ SearchState.steps_WF hkR hkM e hwf
+
 /-- Conclude `BoundedRM` for every safe-pruned formula matching `root` once `st.pending = []`
     and every holdout in `st.holdouts` is proven bounded. -/
 theorem boundedRM_of_WF_done {kRayo kMayo : Nat} {root : PFormula 0} {ho : List (Formula 0)}

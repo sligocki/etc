@@ -13,6 +13,7 @@ use num_bigint::{BigInt, BigUint};
 use num_traits::{Signed, Zero};
 
 use crate::formula::{Formula, Term};
+use crate::lean_deciders;
 use crate::vampire_solver;
 use crate::z3_solver;
 
@@ -3031,6 +3032,16 @@ fn decide_inner(
                 record_stage(STAGE_EX_LIN_Y, t, true);
                 return set.into_decision();
             }
+            if let Some((cof, s)) = lean_deciders::solve_exists_quad_bivar_exact(lhs, rhs) {
+                set_tag("quad_bivar_exact");
+                let set = if cof {
+                    SolutionSet::Cofinite(s)
+                } else {
+                    SolutionSet::Finite(s)
+                };
+                record_stage(STAGE_EX_LIN_Y, t, true);
+                return set.into_decision();
+            }
             record_stage(STAGE_EX_LIN_Y, t, false);
 
             let t = tick();
@@ -3039,6 +3050,34 @@ fn decide_inner(
                 return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
             }
             record_stage(STAGE_MOD_2VAR, t, false);
+        } else if let Formula::And(c1, c2) = body.as_ref() {
+            let pair = match (c1.as_ref(), c2.as_ref()) {
+                (Formula::Not(n), Formula::Eq(a2, b2)) => match n.as_ref() {
+                    Formula::Eq(a1, b1) => Some((a1, b1, a2, b2)),
+                    _ => None,
+                },
+                (Formula::Eq(a2, b2), Formula::Not(n)) => match n.as_ref() {
+                    Formula::Eq(a1, b1) => Some((a1, b1, a2, b2)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((a1, b1, a2, b2)) = pair {
+                let t = tick();
+                if let Some((cof, s)) =
+                    lean_deciders::solve_exists_neq_and_eq_lin_y_exact(a1, b1, a2, b2)
+                {
+                    set_tag("ex_neq_eq_lin_y");
+                    let set = if cof {
+                        SolutionSet::Cofinite(s)
+                    } else {
+                        SolutionSet::Finite(s)
+                    };
+                    record_stage(STAGE_EX_LIN_Y, t, true);
+                    return set.into_decision();
+                }
+                record_stage(STAGE_EX_LIN_Y, t, false);
+            }
         }
     }
     if let Formula::Not(inner) = &simplified {
@@ -3049,7 +3088,45 @@ fn decide_inner(
                     record_stage(STAGE_EX_LIN_Y, t, true);
                     return set.complement().into_decision();
                 }
+                if let Some((cof, s)) = lean_deciders::solve_exists_quad_bivar_exact(lhs, rhs) {
+                    set_tag("quad_bivar_exact");
+                    let set = if cof {
+                        SolutionSet::Cofinite(s)
+                    } else {
+                        SolutionSet::Finite(s)
+                    };
+                    record_stage(STAGE_EX_LIN_Y, t, true);
+                    return set.complement().into_decision();
+                }
                 record_stage(STAGE_EX_LIN_Y, t, false);
+            } else if let Formula::And(c1, c2) = body.as_ref() {
+                let pair = match (c1.as_ref(), c2.as_ref()) {
+                    (Formula::Not(n), Formula::Eq(a2, b2)) => match n.as_ref() {
+                        Formula::Eq(a1, b1) => Some((a1, b1, a2, b2)),
+                        _ => None,
+                    },
+                    (Formula::Eq(a2, b2), Formula::Not(n)) => match n.as_ref() {
+                        Formula::Eq(a1, b1) => Some((a1, b1, a2, b2)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((a1, b1, a2, b2)) = pair {
+                    let t = tick();
+                    if let Some((cof, s)) =
+                        lean_deciders::solve_exists_neq_and_eq_lin_y_exact(a1, b1, a2, b2)
+                    {
+                        set_tag("not_ex_neq_eq_lin_y");
+                        let set = if cof {
+                            SolutionSet::Cofinite(s)
+                        } else {
+                            SolutionSet::Finite(s)
+                        };
+                        record_stage(STAGE_EX_LIN_Y, t, true);
+                        return set.complement().into_decision();
+                    }
+                    record_stage(STAGE_EX_LIN_Y, t, false);
+                }
             }
         }
     }
@@ -3071,6 +3148,7 @@ fn decide_inner(
     {
         let mut candidate_set = SolutionSet::all();
         let mut remaining = Vec::new();
+        let mut neg_congs: Vec<(u128, u128)> = Vec::new();
         for c in conjuncts {
             if c.is_quantifier_free() {
                 if let Some(s) = solve_qf(c, 0, &[]) {
@@ -3081,8 +3159,64 @@ fn decide_inner(
                     }
                     continue;
                 }
+            } else if let Formula::Exists(body) = c {
+                if let Formula::Eq(lhs, rhs) = body.as_ref() {
+                    if let Some(s) = solve_exists_linear_in_y_set(lhs, rhs) {
+                        candidate_set = candidate_set.intersect(s);
+                        if candidate_set.is_empty() {
+                            set_tag("conj_ex_lin_y");
+                            record_stage(STAGE_CONJ_FILTER, t, true);
+                            return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+                        }
+                        continue;
+                    }
+                    if let Some((cof, s)) = lean_deciders::solve_exists_quad_bivar_exact(lhs, rhs) {
+                        let ss = if cof {
+                            SolutionSet::Cofinite(s)
+                        } else {
+                            SolutionSet::Finite(s)
+                        };
+                        candidate_set = candidate_set.intersect(ss);
+                        if candidate_set.is_empty() {
+                            set_tag("conj_ex_quad");
+                            record_stage(STAGE_CONJ_FILTER, t, true);
+                            return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+                        }
+                        continue;
+                    }
+                }
             } else if let Formula::Not(inner) = c {
                 if let Formula::Exists(body) = inner.as_ref() {
+                    if let Some(cr) = lean_deciders::extract_neg_congruence_x(c) {
+                        neg_congs.push(cr);
+                    }
+                    if let Formula::Eq(lhs, rhs) = body.as_ref() {
+                        if let Some(s) = solve_exists_linear_in_y_set(lhs, rhs) {
+                            candidate_set = candidate_set.intersect(s.complement());
+                            if candidate_set.is_empty() {
+                                set_tag("conj_not_ex_lin_y");
+                                record_stage(STAGE_CONJ_FILTER, t, true);
+                                return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+                            }
+                            continue;
+                        }
+                        if let Some((cof, s)) =
+                            lean_deciders::solve_exists_quad_bivar_exact(lhs, rhs)
+                        {
+                            let ss = if cof {
+                                SolutionSet::Cofinite(s)
+                            } else {
+                                SolutionSet::Finite(s)
+                            };
+                            candidate_set = candidate_set.intersect(ss.complement());
+                            if candidate_set.is_empty() {
+                                set_tag("conj_not_ex_quad");
+                                record_stage(STAGE_CONJ_FILTER, t, true);
+                                return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+                            }
+                            continue;
+                        }
+                    }
                     let univ_set = universal_instantiation_candidates(body);
                     candidate_set = candidate_set.intersect(univ_set);
                     if candidate_set.is_empty() {
@@ -3092,6 +3226,27 @@ fn decide_inner(
                 }
             }
             remaining.push(c);
+        }
+
+        // Exact congruence-negation modular filter: `¬(∃y1. c*y1 + r = x) ∧ ∃y1. a(x,y1) = b(x,y1)`
+        if !neg_congs.is_empty() {
+            for &q in &remaining {
+                if let Formula::Exists(body) = q {
+                    if let Formula::Eq(a, b) = body.as_ref() {
+                        for &(c_mod, r_off) in &neg_congs {
+                            if lean_deciders::exists_eq_forces_congruence_x(a, b, c_mod, r_off) {
+                                let small: BTreeSet<u128> = (0..r_off).collect();
+                                candidate_set = candidate_set.intersect(SolutionSet::Finite(small));
+                                if candidate_set.is_empty() {
+                                    set_tag("conj_neg_cong_mod");
+                                    record_stage(STAGE_CONJ_FILTER, t, true);
+                                    return Decision::NotUnique(NotUniqueReason::Unsatisfiable);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if let SolutionSet::Finite(candidates) = candidate_set {
@@ -3262,6 +3417,11 @@ fn decide_inner(
         if LAST_DECIDER_TAG.with(|c| c.get()) == "holdout" {
             set_tag("alt_patterns");
         }
+        record_stage(STAGE_ALT_PATTERNS, t, true);
+        return dec;
+    }
+    if let Some((dec, tag)) = lean_deciders::decide_lean_ported(&simplified) {
+        set_tag(tag);
         record_stage(STAGE_ALT_PATTERNS, t, true);
         return dec;
     }

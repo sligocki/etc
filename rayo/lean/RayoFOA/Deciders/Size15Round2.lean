@@ -34,11 +34,11 @@ private theorem polyAsConst_sound (p : Poly) (c : Int) (h : polyAsConst p = some
     · cases h
 
 /-- Check if a `BivPoly` is identically a constant `c`. -/
-private def bivAsConst : BivPoly → Option Int
+def bivAsConst : BivPoly → Option Int
   | [] => some 0
   | p :: ps => if bivIsZero ps then polyAsConst p else none
 
-private theorem bivAsConst_sound (p : BivPoly) (c : Int) (h : bivAsConst p = some c) (x y : Int) :
+theorem bivAsConst_sound (p : BivPoly) (c : Int) (h : bivAsConst p = some c) (x y : Int) :
     BivPoly.eval p x y = c := by
   cases p with
   | nil => cases h; rfl
@@ -52,11 +52,11 @@ private theorem bivAsConst_sound (p : BivPoly) (c : Int) (h : bivAsConst p = som
     · cases h
 
 /-- Evaluate `BivPoly` at `y = y0`, returning a `Poly` in `x`. -/
-private def bivEvalY (y0 : Int) : BivPoly → Poly
+def bivEvalY (y0 : Int) : BivPoly → Poly
   | [] => []
   | p :: ps => Poly.add p (Poly.scale y0 (bivEvalY y0 ps))
 
-private theorem eval_bivEvalY (y0 : Int) (p : BivPoly) (x : Int) :
+theorem eval_bivEvalY (y0 : Int) (p : BivPoly) (x : Int) :
     Poly.eval (bivEvalY y0 p) x = BivPoly.eval p x y0 := by
   induction p with
   | nil => rfl
@@ -64,11 +64,11 @@ private theorem eval_bivEvalY (y0 : Int) (p : BivPoly) (x : Int) :
     simp only [bivEvalY, Poly.eval_add, Poly.eval_scale, BivPoly.eval, ih]
 
 /-- Evaluate `BivPoly` at `x = x0`, returning a `Poly` in `y`. -/
-private def bivEvalX (x0 : Int) : BivPoly → Poly
+def bivEvalX (x0 : Int) : BivPoly → Poly
   | [] => []
   | p :: ps => Poly.eval p x0 :: bivEvalX x0 ps
 
-private theorem eval_bivEvalX (x0 : Int) (p : BivPoly) (y : Int) :
+theorem eval_bivEvalX (x0 : Int) (p : BivPoly) (y : Int) :
     Poly.eval (bivEvalX x0 p) y = BivPoly.eval p x0 y := by
   induction p with
   | nil => rfl
@@ -322,10 +322,10 @@ private theorem bivPolyModUnsat_sound (diff : BivPoly) (h : bivPolyModUnsat diff
   rw [hz, Int.zero_emod] at hcongr
   exact hne hcongr.symm
 
-private def bivStrongUnsat (diff : BivPoly) : Bool :=
+def bivStrongUnsat (diff : BivPoly) : Bool :=
   bivNoNatSol diff || bivDivUnsat diff || bivPolyModUnsat diff
 
-private theorem bivStrongUnsat_sound (diff : BivPoly) (h : bivStrongUnsat diff = true) (x y : Nat) :
+theorem bivStrongUnsat_sound (diff : BivPoly) (h : bivStrongUnsat diff = true) (x y : Nat) :
     BivPoly.eval diff (x : Int) (y : Int) ≠ 0 := by
   unfold bivStrongUnsat at h
   simp only [Bool.or_eq_true] at h
@@ -335,7 +335,7 @@ private theorem bivStrongUnsat_sound (diff : BivPoly) (h : bivStrongUnsat diff =
   · exact bivPolyModUnsat_sound diff h3 x y
 
 /-- Exact Remainder-Theorem divisor enumeration refutation for `TriPoly` (`diff(x, y1, y2) = 0`). -/
-private def triDivUnsat (diff : TriPoly) : Bool :=
+def triDivUnsat (diff : TriPoly) : Bool :=
   (([0, 1, 2, 3] : List Nat).any fun s =>
     match bivAsConst (triEvalY2 (-(s : Int)) diff) with
     | some c =>
@@ -355,7 +355,7 @@ private def triDivUnsat (diff : TriPoly) : Bool :=
       n > 0 && n ≤ 64 && allDivisorsGe n s (fun x => bivStrongUnsat (triEvalX (x : Int) diff))
     | none => false)
 
-private theorem triDivUnsat_sound (diff : TriPoly) (h : triDivUnsat diff = true) (x y1 y2 : Nat) :
+theorem triDivUnsat_sound (diff : TriPoly) (h : triDivUnsat diff = true) (x y1 y2 : Nat) :
     triEval diff (x : Int) (y1 : Int) (y2 : Int) ≠ 0 := by
   intro hz
   unfold triDivUnsat at h
@@ -617,20 +617,20 @@ private theorem polyPosConst_sound (p : Poly) (h : polyPosConst p = true) (u : N
     have hm : 0 ≤ (u : Int) * Poly.eval cs (u : Int) := Int.mul_nonneg (Int.natCast_nonneg u) hcs
     simp only [Poly.eval]; omega
 
-private def polyPosFrom (u0 : Nat) (p : Poly) : Bool :=
+def polyPosFrom (u0 : Nat) (p : Poly) : Bool :=
   polyPosConst (polyShift u0 p)
 
-private theorem polyPosFrom_sound (u0 : Nat) (p : Poly) (h : polyPosFrom u0 p = true)
+theorem polyPosFrom_sound (u0 : Nat) (p : Poly) (h : polyPosFrom u0 p = true)
     (u : Nat) (hu : u0 ≤ u) : 0 < Poly.eval p (u : Int) := by
   have hp := polyPosConst_sound _ h (u - u0)
   rw [eval_polyShift] at hp
   have he : ((u - u0 : Nat) : Int) + (u0 : Int) = (u : Int) := by omega
   rw [he] at hp; exact hp
 
-private def polyNonNegFrom (u0 : Nat) (p : Poly) : Bool :=
+def polyNonNegFrom (u0 : Nat) (p : Poly) : Bool :=
   Poly.allNonNeg (polyShift u0 p)
 
-private theorem polyNonNegFrom_sound (u0 : Nat) (p : Poly) (h : polyNonNegFrom u0 p = true)
+theorem polyNonNegFrom_sound (u0 : Nat) (p : Poly) (h : polyNonNegFrom u0 p = true)
     (u : Nat) (hu : u0 ≤ u) : 0 ≤ Poly.eval p (u : Int) := by
   have hp := poly_eval_nonneg_of_allNonNeg _ h (u - u0)
   rw [eval_polyShift] at hp
@@ -944,7 +944,7 @@ private theorem extractQuadBiv_sound (d : BivPoly) (c b a : Poly)
     · cases h
 
 /-- Return `some u0` (`u0 ∈ 0..4`) proving `∀ u ≥ u0, ∀ v : Nat, BivPoly.eval d u v ≠ 0`. -/
-private def bivQuadUpperBoundU (d : BivPoly) : Option Nat :=
+def bivQuadUpperBoundU (d : BivPoly) : Option Nat :=
   match extractQuadBiv d with
   | none => none
   | some (c, b, a) =>
@@ -952,7 +952,7 @@ private def bivQuadUpperBoundU (d : BivPoly) : Option Nat :=
     if polyDeltaNonSqMod delta then some 0
     else findNatOpt 5 (fun u0 => checkDeltaSandwichAt delta b u0)
 
-private theorem bivQuadUpperBoundU_sound (d : BivPoly) (u0 : Nat)
+theorem bivQuadUpperBoundU_sound (d : BivPoly) (u0 : Nat)
     (h : bivQuadUpperBoundU d = some u0) (u v : Nat) (hu : u0 ≤ u) :
     BivPoly.eval d (u : Int) (v : Int) ≠ 0 := by
   unfold bivQuadUpperBoundU at h
@@ -2270,10 +2270,10 @@ private theorem eval_rewriteF2 (fuel : Nat) {d : Nat} (φ : Formula d) (env : Fi
       simp only [rewriteF2, Formula.eval]
       exact exists_congr (fun y => ih _ (extendEnv y env))
 
-private def simplifyF2 (φ : Formula 0) : Formula 0 :=
+def simplifyF2 (φ : Formula 0) : Formula 0 :=
   simplifyF 8 (rewriteF2 6 (simplifyF 8 (rewriteF2 6 (simplifyF 8 φ))))
 
-private theorem simplifyF2_eval (φ : Formula 0) (m : Nat) :
+theorem simplifyF2_eval (φ : Formula 0) (m : Nat) :
     Sat (simplifyF2 φ) m ↔ Sat φ m := by
   unfold simplifyF2 Sat
   rw [simplifyF_eval, eval_rewriteF2, simplifyF_eval, eval_rewriteF2, simplifyF_eval]
@@ -2513,7 +2513,7 @@ private theorem eval_bivTranspose (d : BivPoly) (x y : Int) :
   unfold bivTranspose; rw [eval_bivTranspose_go]; simp
 
 /-- Check if `BivPoly` `d` has no `(u, v) ∈ Nat^2` root via `bivQuadUpperBoundU` in either var. -/
-private def bivQuadUnsat (d : BivPoly) : Bool :=
+def bivQuadUnsat (d : BivPoly) : Bool :=
   (match bivQuadUpperBoundU d with
    | some u0 => (List.range u0).all (fun u => polyNoNatRoot (bivEvalX (u : Int) d))
    | none => false) ||
@@ -2522,7 +2522,7 @@ private def bivQuadUnsat (d : BivPoly) : Bool :=
    | some v0 => (List.range v0).all (fun v => polyNoNatRoot (bivEvalX (v : Int) dt))
    | none => false)
 
-private theorem bivQuadUnsat_sound (d : BivPoly) (h : bivQuadUnsat d = true) (u v : Nat) :
+theorem bivQuadUnsat_sound (d : BivPoly) (h : bivQuadUnsat d = true) (u v : Nat) :
     BivPoly.eval d (u : Int) (v : Int) ≠ 0 := by
   intro hz
   unfold bivQuadUnsat at h
@@ -3158,7 +3158,7 @@ private theorem eval_bivExtractUnitMonomR2 (p : BivPoly) (i j : Nat) (s : Int)
         exact ⟨hs1, by simp only [BivPoly.eval, ha, has0, pow_zero]; ring⟩
       · cases h
 
-private def triMonomLinSolExists (diff : TriPoly) : Bool :=
+def triMonomLinSolExists (diff : TriPoly) : Bool :=
   match diff with
   | [] => true
   | [c0] => bivIsZero c0
@@ -3175,7 +3175,7 @@ private def triMonomLinSolExists (diff : TriPoly) : Bool :=
           let r := if s == 1 then BivPoly.neg q else q
           r.all Poly.allNonNeg
 
-private theorem triMonomLinSolExists_sound (diff : TriPoly) (h : triMonomLinSolExists diff = true)
+theorem triMonomLinSolExists_sound (diff : TriPoly) (h : triMonomLinSolExists diff = true)
     (x y1 : Nat) : ∃ w : Nat, triEval diff (x : Int) (y1 : Int) (w : Int) = 0 := by
   match diff with
   | [] => exact ⟨0, rfl⟩
@@ -3750,11 +3750,11 @@ private theorem r18NotExNotEx_sound (a b : Term 2) :
           exact bivQuadUpperBoundU_sound _ (u0' + 1) hq x y2 (by omega) hz
 
 /-- Check if `Poly.eval p y ≠ 0` for all `y : Nat` via modular obstruction (`m ∈ [2..16]`). -/
-private def polyModUnsat (p : Poly) : Bool :=
+def polyModUnsat (p : Poly) : Bool :=
   ([2, 3, 4, 5, 7, 8, 9, 11, 13, 16] : List Nat).any fun m =>
     (List.range m).all fun r => Poly.eval p (r : Int) % (m : Int) != 0
 
-private theorem polyModUnsat_sound (p : Poly) (h : polyModUnsat p = true) (y : Nat) :
+theorem polyModUnsat_sound (p : Poly) (h : polyModUnsat p = true) (y : Nat) :
     Poly.eval p (y : Int) ≠ 0 := by
   unfold polyModUnsat at h
   simp only [List.any_eq_true, List.all_eq_true, List.mem_range, bne_iff_ne, ne_eq] at h
@@ -3912,10 +3912,10 @@ private theorem verdictRound18_sound (φ : Formula 0) : (verdictRound18 φ).Hold
 
 /-! ## Round 19: Parametric `¬∃EQ` & `¬∃∃EQ` (Exact Poly Div), `∃¬∃EQ` Monom-Div `x≥1`/`y1≥1`, `∃¬∃∃EQ` `x`-Split + Expanded Cands, Small Witness Search -/
 
-private def polyNonNegNat (q : Poly) : Bool :=
+def polyNonNegNat (q : Poly) : Bool :=
   decide (0 ≤ Poly.eval q 0) && decide (0 ≤ Poly.eval q 1) && polyNonNegFrom 2 q
 
-private theorem polyNonNegNat_sound (q : Poly) (h : polyNonNegNat q = true) (x : Nat) :
+theorem polyNonNegNat_sound (q : Poly) (h : polyNonNegNat q = true) (x : Nat) :
     0 ≤ Poly.eval q (x : Int) := by
   unfold polyNonNegNat at h
   simp only [Bool.and_eq_true, decide_eq_true_eq] at h
@@ -3927,11 +3927,11 @@ private theorem polyNonNegNat_sound (q : Poly) (h : polyNonNegNat q = true) (x :
     | succ x'' => exact polyNonNegFrom_sound 2 q h.2 (x'' + 2) (by omega)
 
 /-- Evaluate `BivPoly` at `y = p(x)`, returning a `Poly` in `x`. -/
-private def bivEvalYPoly (p : Poly) : BivPoly → Poly
+def bivEvalYPoly (p : Poly) : BivPoly → Poly
   | [] => []
   | c :: cs => Poly.add c (Poly.mul p (bivEvalYPoly p cs))
 
-private theorem eval_bivEvalYPoly (p : Poly) (b : BivPoly) (x : Int) :
+theorem eval_bivEvalYPoly (p : Poly) (b : BivPoly) (x : Int) :
     Poly.eval (bivEvalYPoly p b) x = BivPoly.eval b x (Poly.eval p x) := by
   induction b with
   | nil => rfl
@@ -3939,11 +3939,11 @@ private theorem eval_bivEvalYPoly (p : Poly) (b : BivPoly) (x : Int) :
     simp only [bivEvalYPoly, Poly.eval_add, Poly.eval_mul, BivPoly.eval, ih]
 
 /-- Evaluate `TriPoly` at `y2 = p2(x)`, returning a `BivPoly` in `(x, y1)`. -/
-private def triEvalY2Poly (p2 : Poly) : TriPoly → BivPoly
+def triEvalY2Poly (p2 : Poly) : TriPoly → BivPoly
   | [] => []
   | b :: bs => BivPoly.add b (BivPoly.mul [p2] (triEvalY2Poly p2 bs))
 
-private theorem eval_triEvalY2Poly (p2 : Poly) (t : TriPoly) (x y1 : Int) :
+theorem eval_triEvalY2Poly (p2 : Poly) (t : TriPoly) (x y1 : Int) :
     BivPoly.eval (triEvalY2Poly p2 t) x y1 = triEval t x y1 (Poly.eval p2 x) := by
   induction t with
   | nil => rfl
@@ -3951,11 +3951,11 @@ private theorem eval_triEvalY2Poly (p2 : Poly) (t : TriPoly) (x y1 : Int) :
     simp only [triEvalY2Poly, BivPoly.eval_add, BivPoly.eval_mul, BivPoly.eval, triEval, ih, mul_zero, add_zero]
 
 /-- Evaluate `TriPoly` at `y1 = p1(x)`, returning a `BivPoly` in `(x, y2)`. -/
-private def triEvalY1Poly (p1 : Poly) : TriPoly → BivPoly
+def triEvalY1Poly (p1 : Poly) : TriPoly → BivPoly
   | [] => []
   | b :: bs => bivEvalYPoly p1 b :: triEvalY1Poly p1 bs
 
-private theorem eval_triEvalY1Poly (p1 : Poly) (t : TriPoly) (x y2 : Int) :
+theorem eval_triEvalY1Poly (p1 : Poly) (t : TriPoly) (x y2 : Int) :
     BivPoly.eval (triEvalY1Poly p1 t) x y2 = triEval t x (Poly.eval p1 x) y2 := by
   induction t with
   | nil => rfl
@@ -3978,7 +3978,7 @@ private def polyDivRevFuel : Nat → List Int → Int → List Int → List Int
       q :: polyDivRevFuel fuel ns' dLead dRest
 
 /-- Compute candidate quotient `q` such that `c0 + c1 * q = 0` (verified separately). -/
-private def polyDivNegExact (c0 c1 : Poly) : Option Poly :=
+def polyDivNegExact (c0 c1 : Poly) : Option Poly :=
   let num := (Poly.trim (Poly.neg c0)).reverse
   let den := (Poly.trim c1).reverse
   match den with
@@ -3988,7 +3988,7 @@ private def polyDivNegExact (c0 c1 : Poly) : Option Poly :=
     let q := Poly.trim qRev.reverse
     if Poly.trim (Poly.add c0 (Poly.mul c1 q)) == [] then some q else none
 
-private theorem polyDivNegExact_sound (c0 c1 q : Poly) (h : polyDivNegExact c0 c1 = some q) (x : Int) :
+theorem polyDivNegExact_sound (c0 c1 q : Poly) (h : polyDivNegExact c0 c1 = some q) (x : Int) :
     Poly.eval c0 x + Poly.eval q x * Poly.eval c1 x = 0 := by
   unfold polyDivNegExact at h
   dsimp only at h
@@ -4005,7 +4005,7 @@ private theorem polyDivNegExact_sound (c0 c1 q : Poly) (h : polyDivNegExact c0 c
       linarith
     · cases h
 
-private def polyCandsR19 : List Poly :=
+def polyCandsR19 : List Poly :=
   [ [], [1], [2], [3], [4],
     [0, 1], [1, 1], [2, 1], [3, 1], [4, 1],
     [0, 2], [1, 2], [2, 2], [3, 2],
@@ -4172,9 +4172,9 @@ private theorem r19NotExEx_sound (a b : Term 2) :
       exact hno ⟨y1, y2, Int.ofNat.inj (Int.sub_eq_zero.mp hy2)⟩
   · trivial
 
-private def bivShiftX1 : BivPoly → BivPoly := List.map polyShiftOne
+def bivShiftX1 : BivPoly → BivPoly := List.map polyShiftOne
 
-private theorem eval_bivShiftX1 (b : BivPoly) (x y : Int) :
+theorem eval_bivShiftX1 (b : BivPoly) (x y : Int) :
     BivPoly.eval (bivShiftX1 b) x y = BivPoly.eval b (x + 1) y := by
   induction b with
   | nil => rfl
@@ -4182,13 +4182,13 @@ private theorem eval_bivShiftX1 (b : BivPoly) (x y : Int) :
     simp only [bivShiftX1, List.map, BivPoly.eval, eval_polyShiftOne]
     exact congrArg (fun t => Poly.eval p (x + 1) + y * t) ih
 
-private def bivShiftY1 : BivPoly → BivPoly
+def bivShiftY1 : BivPoly → BivPoly
   | [] => []
   | p :: ps =>
     let s := bivShiftY1 ps
     BivPoly.add [p] (BivPoly.add s ([] :: s))
 
-private theorem eval_bivShiftY1 (b : BivPoly) (x y : Int) :
+theorem eval_bivShiftY1 (b : BivPoly) (x y : Int) :
     BivPoly.eval (bivShiftY1 b) x y = BivPoly.eval b x (y + 1) := by
   induction b with
   | nil => rfl
@@ -4615,7 +4615,7 @@ private theorem verdictRound19_sound (φ : Formula 0) : (verdictRound19 φ).Hold
 
 /-! ## Round 20: Even-Coeff Monomial Div, Parity-Split `∃¬∃∃EQ`, `¬∃∃¬∃*` Witnesses/Identities, `∃∃(EQ∧*)` Unsat -/
 
-private def bivNonNegNat (b : BivPoly) : Bool :=
+def bivNonNegNat (b : BivPoly) : Bool :=
   b.all polyNonNegNat ||
   (polyNonNegNat (bivEvalY 0 b) && polyNonNegNat (bivEvalY 1 b) &&
    (bivShiftY1 (bivShiftY1 b)).all polyNonNegNat)
@@ -4632,7 +4632,7 @@ private theorem bivNonNegNat_all_sound (b : BivPoly) (h : b.all polyNonNegNat = 
     have hy : (0 : Int) ≤ (y : Int) := Int.natCast_nonneg y
     nlinarith
 
-private theorem bivNonNegNat_sound (b : BivPoly) (h : bivNonNegNat b = true) (x y : Nat) :
+theorem bivNonNegNat_sound (b : BivPoly) (h : bivNonNegNat b = true) (x y : Nat) :
     0 ≤ BivPoly.eval b (x : Int) (y : Int) := by
   unfold bivNonNegNat at h
   rcases (Bool.or_eq_true _ _).mp h with h1 | h2
@@ -5205,7 +5205,7 @@ private theorem eval_triAsPolyY2 (t : TriPoly) (p : Poly) (h : triAsPolyY2 t = s
         rw [hb, hbs] at h; cases h
         simp only [triEval, Poly.eval, bivAsConst_sound b c hb x y1, ih cs hbs]
 
-private def triStrongUnsatR20 (t : TriPoly) : Bool :=
+def triStrongUnsatR20 (t : TriPoly) : Bool :=
   triDivUnsat t ||
   (match t with
    | [c0] => bivStrongUnsat c0 || bivQuadUnsat c0
@@ -5214,7 +5214,7 @@ private def triStrongUnsatR20 (t : TriPoly) : Bool :=
    | some p => polyNoNatRoot p
    | none => false)
 
-private theorem triStrongUnsatR20_sound (t : TriPoly) (h : triStrongUnsatR20 t = true) (x y1 y2 : Nat) :
+theorem triStrongUnsatR20_sound (t : TriPoly) (h : triStrongUnsatR20 t = true) (x y1 y2 : Nat) :
     triEval t (x : Int) (y1 : Int) (y2 : Int) ≠ 0 := by
   unfold triStrongUnsatR20 at h
   rcases (Bool.or_eq_true _ _).mp h with h1 | h3

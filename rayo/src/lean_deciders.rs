@@ -600,6 +600,10 @@ fn positive_divisors(n: u64) -> Option<Vec<u64>> {
 /// - `Some((true, excl))` means exact `Cofinite(excl)` (`N \ excl`)
 pub fn solve_exists_quad_bivar_exact(lhs: &Term, rhs: &Term) -> Option<(bool, BTreeSet<u128>)> {
     let diff = MPoly::diff_terms(lhs, rhs)?;
+    solve_exists_quad_bivar_exact_mpoly(&diff)
+}
+
+fn solve_exists_quad_bivar_exact_mpoly(diff: &MPoly) -> Option<(bool, BTreeSet<u128>)> {
     // Must only involve x (0) and y1 (1)
     for &e in diff.terms.keys() {
         if e[2] != 0 || e[3] != 0 || e[4] != 0 {
@@ -929,7 +933,7 @@ fn biv_unsat_split012(p: &MPoly, u: usize, v: usize) -> bool {
     false
 }
 
-/// Check if a `TriPoly` (in `v0, v1, v2`) has no Nat root via sign, mod, `0/1/≥2`, or 2×2 split.
+/// Check if a `TriPoly` (in `v0, v1, v2`) has no Nat root via sign, mod, `0/1/≥2`, 2×2, or cmp split.
 fn tri_unsat_split(p: &MPoly, v0: usize, v1: usize, v2: usize) -> bool {
     if p.no_nat_root_sign() || p.mod_unsat(&[v0, v1, v2], &[2, 3, 4, 5, 7, 8, 9]) {
         return true;
@@ -955,6 +959,32 @@ fn tri_unsat_split(p: &MPoly, v0: usize, v1: usize, v2: usize) -> bool {
                 && p11.no_nat_root_sign()
             {
                 return true;
+            }
+        }
+    }
+    // Comparison split on (v1, v0): `v1 <= v0` (`v0 = v1 + d`), `v1 = v0 + 1`, `v1 >= v0 + 2` (`v1 = v0 + d + 2`)
+    // (kills `(y1+y2)(y1 - x - 1) = x + 1`, `(y1*y2)(y1 - x - 1) = x + 1`, etc.!)
+    for (a, b, c) in [(v0, v1, v2), (v1, v0, v2), (v0, v2, v1)] {
+        if let (Some(pa), Some(pb)) = (MPoly::var(a), MPoly::var(b)) {
+            if let (Some(ab), Some(a1), Some(ab2)) = (
+                pa.add(&pb),
+                pa.add(&MPoly::constant(1)),
+                pa.add(&pb).and_then(|s| s.add(&MPoly::constant(2))),
+            ) {
+                if let (Some(b_le), Some(b_eq1), Some(b_ge2)) = (
+                    p.subst_var(a, &ab),
+                    p.subst_var(b, &a1),
+                    p.subst_var(b, &ab2),
+                ) {
+                    let ok_le = b_le.no_nat_root_sign();
+                    let ok_eq1 = b_eq1.no_nat_root_sign() || biv_unsat_split012(&b_eq1, a, c);
+                    let ok_ge2 = b_ge2.no_nat_root_sign()
+                        || (b_ge2.subst_const(c, 0).map_or(false, |q| q.no_nat_root_sign())
+                            && b_ge2.shift_var(c, 1).map_or(false, |q| q.no_nat_root_sign()));
+                    if ok_le && ok_eq1 && ok_ge2 {
+                        return true;
+                    }
+                }
             }
         }
     }
@@ -1072,13 +1102,18 @@ fn always_solvable_pair(p: &MPoly, free_vars: &[usize], w1: usize, w2: usize) ->
             }
         }
     }
-    // Substitute one of (w1, w2) with a candidate and check `monom_lin_sol_exists` on the other!
+    // Substitute one of (w1, w2) with a candidate and check `monom_lin_sol_exists` on the other,
+    // or check pair identity `p(w1 := c1, w2 := c2) == 0`!
     for c in &cands {
         if let Some(q) = p.subst_var(w1, c) {
             if q.is_zero() || q.monom_lin_sol_exists(w2) {
                 return true;
             }
-            // Also check sign-split: if `q = c0 + (±1)*w2`, check if two candidates cA, cB have `qA + qB >= 0`!
+            for c2 in &cands {
+                if q.subst_var(w2, c2).map_or(false, |r| r.is_zero()) {
+                    return true;
+                }
+            }
         }
         if let Some(q) = p.subst_var(w2, c) {
             if q.is_zero() || q.monom_lin_sol_exists(w1) {
@@ -1135,6 +1170,19 @@ fn decide_ex_not_ex_ex_eq(a: &Term, b: &Term) -> Option<Decision> {
             return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
         }
     }
+    // 3-way cmp-split: `y1 = x`, `y1 = x + d + 1` (y1 > x), `x = y1 + d + 1` (x > y1)
+    if let (Some(b_eq), Some(b_gt), Some(b_lt)) = (
+        d.subst_var(1, &vx),
+        d.subst_var(1, &x_plus_y1_p1),
+        d.subst_var(0, &x_plus_y1_p1),
+    ) {
+        if always_solvable_pair(&b_eq, &[0], 2, 3)
+            && always_solvable_pair(&b_gt, &[0, 1], 2, 3)
+            && always_solvable_pair(&b_lt, &[0, 1], 2, 3)
+        {
+            return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+        }
+    }
     // MultipleSolutions: find 2 distinct `x ∈ 0..=8` with some `y1 ∈ 0..=6` making `d(x, y1, y2, y3)` unsat!
     let mut wits = Vec::new();
     for x in 0..=8u128 {
@@ -1168,9 +1216,15 @@ fn ex_y2_overshoot_unsat(p: &MPoly, u: usize, v: usize, y2: usize, y3: usize) ->
         cands.push(pv.clone());
         if let Some(ref s) = su {
             cands.push(s.clone());
+            if let Some(s3) = pu.add(&MPoly::constant(3)) {
+                cands.push(s3);
+            }
         }
         if let Some(ref s) = sv {
             cands.push(s.clone());
+            if let Some(s3) = pv.add(&MPoly::constant(3)) {
+                cands.push(s3);
+            }
         }
         if let Some(uv) = pu.add(&pv) {
             cands.push(uv.clone());
@@ -1236,50 +1290,65 @@ fn decide_ex_not_ex_not_ex_eq(a: &Term, b: &Term) -> Option<Decision> {
     if check_gap_tri_mpoly(&d, 2, 3) || d.neg().map_or(false, |dn| check_gap_tri_mpoly(&dn, 2, 3)) {
         return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
     }
+    // 2x2 split on (x, y1) ∈ {0, ≥1}²: in each quadrant, check if some `y2 ∈ 0..=2` has no `y3`!
+    let quad_unsat = |q: &MPoly, vars: &[usize]| -> bool {
+        (0..=2i128).any(|y2| {
+            q.subst_const(2, y2).map_or(false, |r| {
+                r.no_nat_root_sign() || r.mod_unsat(vars, &[2, 3, 4, 5])
+            })
+        })
+    };
+    if let (Some(q00), Some(q01), Some(q10), Some(q11)) = (
+        d.subst_const(0, 0).and_then(|q| q.subst_const(1, 0)),
+        d.subst_const(0, 0).and_then(|q| q.shift_var(1, 1)),
+        d.shift_var(0, 1).and_then(|q| q.subst_const(1, 0)),
+        d.shift_var(0, 1).and_then(|q| q.shift_var(1, 1)),
+    ) {
+        if quad_unsat(&q00, &[3])
+            && quad_unsat(&q01, &[1, 3])
+            && quad_unsat(&q10, &[0, 3])
+            && quad_unsat(&q11, &[0, 1, 3])
+        {
+            return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+        }
+    }
     None
 }
 
 /// Gap argument for `∀ u_var ∃ v_var, d == 0`:
-/// `d = P(v_var) - (c0(other) + u_var * c1(other))` where `P(0) = 0`, `P(n+1) - P(n) >= 2n + 1`,
-/// and `c1(other) > 0` for all Nat values of other vars!
+/// `d = P(other, v_var) - (c0(other) + u_var * c1(other))` where `P(..., 0) = 0`,
+/// `P(other, n+1) - P(other, n) >= 2n + 1`, and `c1(other) > 0` for all Nat values of other vars!
 fn check_gap_tri_mpoly(d: &MPoly, u_var: usize, v_var: usize) -> bool {
     let dv = d.deg(v_var);
     if dv < 2 {
         return false;
     }
-    // All positive powers of `v_var` must be pure constants (independent of all other vars)!
-    let mut p_uni = vec![0i128; dv as usize + 1];
-    for k in 1..=dv {
-        let ck = d.coeff_of(v_var, k);
-        match ck.as_const() {
-            Some(c) => p_uni[k as usize] = c,
-            None => return false,
-        }
-    }
-    // Check `P(n+1) - P(n) >= 2n + 1` for all n >= 0!
-    // Build `P(n+1) - P(n) - (2n + 1)` as MPoly in var 0 and check `is_all_nonneg_nat()`
+    // Positive powers of `v_var` must be independent of `u_var` and have nonneg coeffs!
     let mut p_mp = MPoly::zero();
-    let v0 = match MPoly::var(0) {
+    let v_poly = match MPoly::var(v_var) {
         Some(v) => v,
         None => return false,
     };
-    for (k, &ck) in p_uni.iter().enumerate() {
-        if ck != 0 {
-            let term = match v0.pow(k as u8).and_then(|pw| pw.scale(ck)) {
-                Some(t) => t,
-                None => return false,
-            };
-            p_mp = match p_mp.add(&term) {
-                Some(s) => s,
-                None => return false,
-            };
+    for k in 1..=dv {
+        let ck = d.coeff_of(v_var, k);
+        if ck.deg(u_var) != 0 || !ck.is_all_nonneg_nat() {
+            return false;
         }
+        let term = match v_poly.pow(k).and_then(|pw| ck.mul(&pw)) {
+            Some(t) => t,
+            None => return false,
+        };
+        p_mp = match p_mp.add(&term) {
+            Some(s) => s,
+            None => return false,
+        };
     }
+    // Check `P(other, v+1) - P(other, v) >= 2*v + 1` for all Nat values!
     let diff = match p_mp
-        .shift_var(0, 1)
+        .shift_var(v_var, 1)
         .and_then(|ps| ps.sub(&p_mp))
         .and_then(|df| {
-            let lin = v0.scale(2)?.add(&MPoly::constant(1))?;
+            let lin = v_poly.scale(2)?.add(&MPoly::constant(1))?;
             df.sub(&lin)
         }) {
         Some(r) => r,
@@ -1297,27 +1366,82 @@ fn check_gap_tri_mpoly(d: &MPoly, u_var: usize, v_var: usize) -> bool {
     a1.is_all_neg_nat()
 }
 
-/// `¬∃y1 ¬∃y2. a = b` (`∃x ∀y1 ∃y2. a = b`): gap argument + linear `x`-elimination + multi-witness.
+/// `¬∃y1 ¬∃y2. a = b` (`∃x ∀y1 ∃y2. a = b`): gap argument + linear `x`-elimination + overshoot + multi-witness.
 fn decide_not_ex_not_ex_eq(a: &Term, b: &Term) -> Option<Decision> {
     let d = MPoly::diff_terms(a, b)?;
-    // 1. Gap argument!
+    // 1. Gap argument (direct, or `x = 0` unsat + `x >= 1` gap)!
     if check_gap_tri_mpoly(&d, 1, 2) || d.neg().map_or(false, |dn| check_gap_tri_mpoly(&dn, 1, 2)) {
         return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
     }
+    if let (Some(dx0), Some(dx1)) = (d.subst_const(0, 0), d.shift_var(0, 1)) {
+        let x0_unsat = (0..=2i128).any(|y1| {
+            dx0.subst_const(1, y1)
+                .map_or(false, |r| r.no_nat_root_sign() || r.mod_unsat(&[2], &[2, 3, 4, 5]))
+        });
+        if x0_unsat
+            && (check_gap_tri_mpoly(&dx1, 1, 2)
+                || dx1.neg().map_or(false, |dn| check_gap_tri_mpoly(&dn, 1, 2)))
+        {
+            return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
+        }
+    }
     // 2. Linear `x`-elimination between `y1 = c1` and `y1 = c2` (c1, c2 ∈ 0..=2):
     //    If `d(x, c1, y2a) = 0` solves linearly for `x = q(y2a)`, substitute into `d(x, c2, y2b) = 0`
-    //    and check `biv_unsat_split012` on `(y2a, y2b)`!
+    //    and check `biv_unsat_split012` OR quadratic hyperbola `(2a-b)(2a+b) = k`!
     let pairs = [(0i128, 1i128), (1, 2), (0, 2)];
     for (c1, c2) in pairs {
         if let (Some(d1), Some(d2)) = (d.subst_const(1, c1), d.subst_const(1, c2)) {
             if let Some(qx) = d1.linear_unit_sol(0) {
-                // Rename y2 (2) in d2 to var 3 so qx(y2a) and y2b don't collide!
                 if let Some(v3) = MPoly::var(3) {
                     if let Some(d2r) = d2.subst_var(2, &v3) {
                         if let Some(elim) = d2r.subst_var(0, &qx) {
                             if biv_unsat_split012(&elim, 2, 3) {
                                 return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
                             }
+                            // Check exact quadratic hyperbola in (y2a=2, y2b=3):
+                            // remap var 2 -> 0, var 3 -> 1 and call `solve_exists_quad_bivar_exact_mpoly`!
+                            if let (Some(v0), Some(v1)) = (MPoly::var(0), MPoly::var(1)) {
+                                if let Some(remapped) =
+                                    elim.subst_var(2, &v0).and_then(|r| r.subst_var(3, &v1))
+                                {
+                                    if let Some((false, y2a_sols)) =
+                                        solve_exists_quad_bivar_exact_mpoly(&remapped)
+                                    {
+                                        if let Some(qx_uni) = qx.to_univar(2) {
+                                            let all_neg = y2a_sols.iter().all(|&y2a| {
+                                                ueval(&qx_uni, y2a as i128).map_or(false, |xv| xv < 0)
+                                            });
+                                            if all_neg {
+                                                return Some(Decision::NotUnique(
+                                                    NotUniqueReason::Unsatisfiable,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 2b. Polynomial `y1` overshoot with `y2 <= x` vs `y2 > x` split (kills `y1*(x+1) = y2*(y1+y2+1)`!)
+    if let (Some(vx), Some(vy2)) = (MPoly::var(0), MPoly::var(2)) {
+        if let Some(y1_cand) = vx
+            .mul(&vx.add(&MPoly::constant(1))?)
+            .and_then(|p| p.add(&MPoly::constant(1)))
+        {
+            if let Some(q) = d.subst_var(1, &y1_cand) {
+                if let (Some(x_plus_y2), Some(x_plus_y2_p1)) = (
+                    vx.add(&vy2),
+                    vx.add(&vy2).and_then(|s| s.add(&MPoly::constant(1))),
+                ) {
+                    if let (Some(b_le), Some(b_gt)) =
+                        (q.subst_var(0, &x_plus_y2), q.subst_var(2, &x_plus_y2_p1))
+                    {
+                        if b_le.no_nat_root_sign() && b_gt.no_nat_root_sign() {
+                            return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
                         }
                     }
                 }
@@ -1403,6 +1527,20 @@ fn decide_not_ex_not_ex_ex_eq(a: &Term, b: &Term) -> Option<Decision> {
             if tri_unsat_split(&q, 0, 2, 3) {
                 return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
             }
+        }
+    }
+    // 1b. Split `x = 0` vs `x >= 1`: each branch fails at some `y1 ∈ 0..=2`!
+    if let (Some(dx0), Some(dx1)) = (d.subst_const(0, 0), d.shift_var(0, 1)) {
+        let ok0 = (0..=2i128).any(|y1| {
+            dx0.subst_const(1, y1)
+                .map_or(false, |q| biv_unsat_split012(&q, 2, 3))
+        });
+        let ok1 = (0..=2i128).any(|y1| {
+            dx1.subst_const(1, y1)
+                .map_or(false, |q| tri_unsat_split(&q, 0, 2, 3))
+        });
+        if ok0 && ok1 {
+            return Some(Decision::NotUnique(NotUniqueReason::Unsatisfiable));
         }
     }
     // 2. MultipleSolutions: 2 distinct `x ∈ 0..=8` where `∀y1 ∃y2 y3, d(x, y1, y2, y3) == 0`!
@@ -1762,6 +1900,29 @@ fn decide_conj_patterns(f: &Formula) -> Option<(Decision, &'static str)> {
                         }
                     }
                 }
+                // `∃y1. (¬(a1 = b1) ∧ ¬∃y2. a2 = b2)` (or swapped): if `¬∃y2. a2 = b2` is always false -> Unsat!
+                for sub_f in [c1.as_ref(), c2.as_ref()] {
+                    if let Formula::Not(n) = sub_f {
+                        if let Formula::Exists(eb) = n.as_ref() {
+                            if let Formula::Eq(a2, b2) = eb.as_ref() {
+                                if let Some(d2) = MPoly::diff_terms(a2, b2) {
+                                    if d2.deg(0) == 0 && biv_all_u_ex_v(&d2, 1, 2) {
+                                        return Some((
+                                            Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                                            "lean_ex_and_not_ex_false",
+                                        ));
+                                    }
+                                    if d2.deg(1) == 0 && biv_all_u_ex_v(&d2, 0, 2) {
+                                        return Some((
+                                            Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                                            "lean_ex_and_not_ex_false",
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         },
@@ -1819,13 +1980,63 @@ fn decide_conj_patterns(f: &Formula) -> Option<(Decision, &'static str)> {
     None
 }
 
+/// Fast linear-division witness search for `∃y1 ∃y2. d(x, y1, y2) = 0`:
+/// when `d` is linear in `y2` (or `y1`), loop `x ∈ 0..=2000`, other var `∈ 0..=80`
+/// and check exact division to find 2 distinct `x` witnesses in <0.2ms!
+fn find_ex2_linear_witnesses(d: &MPoly) -> Option<Decision> {
+    for (lin_v, other_v) in [(2usize, 1usize), (1usize, 2usize)] {
+        if d.deg(lin_v) != 1 {
+            continue;
+        }
+        let c0 = d.coeff_of(lin_v, 0);
+        let c1 = d.coeff_of(lin_v, 1);
+        let mut wits = Vec::new();
+        for x in 0..=2000i128 {
+            let mut found = false;
+            for ov in 0..=80i128 {
+                let mut vals = [0i128; 5];
+                vals[0] = x;
+                vals[other_v] = ov;
+                let (Some(v0), Some(v1)) = (c0.eval(&vals), c1.eval(&vals)) else {
+                    continue;
+                };
+                if v1 != 0 {
+                    if let Some(neg_v0) = v0.checked_neg() {
+                        if neg_v0 % v1 == 0 {
+                            let lv = neg_v0 / v1;
+                            if lv >= 0 {
+                                vals[lin_v] = lv;
+                                if d.eval(&vals) == Some(0) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if found {
+                wits.push(x as u128);
+                if wits.len() >= 2 {
+                    return Some(Decision::NotUnique(NotUniqueReason::MultipleSolutions(
+                        wits[0],
+                        wits[1],
+                        false,
+                    )));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Top-level entry point for all ported Lean Rounds 11–30 deciders.
 /// Returns `Some((decision, tag))` if resolved.
 pub fn decide_lean_ported(formula: &Formula) -> Option<(Decision, &'static str)> {
     // Run on prenexed version (always logically equivalent!)
     let pre = prenex_and(formula, 0, 6);
     for f in [formula, &pre] {
-        // 1. `∃y1 ∃y2. a = b` split/mod
+        // 1. `∃y1 ∃y2. a = b` split/mod + linear-division large-witness search
         if let Formula::Exists(f1) = f {
             if let Formula::Exists(f2) = f1.as_ref() {
                 if let Formula::Eq(a, b) = f2.as_ref() {
@@ -1835,6 +2046,9 @@ pub fn decide_lean_ported(formula: &Formula) -> Option<(Decision, &'static str)>
                                 Decision::NotUnique(NotUniqueReason::Unsatisfiable),
                                 "lean_ex2_eq_split",
                             ));
+                        }
+                        if let Some(dec) = find_ex2_linear_witnesses(&d) {
+                            return Some((dec, "lean_ex2_lin_witness"));
                         }
                     }
                 }

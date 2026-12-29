@@ -1241,6 +1241,23 @@ fn simplify(f: &Formula, depth: u8) -> Formula {
             if is_contradiction(&s) {
                 return tautology();
             }
+            // `¬(∃v. t = S(v))` (where `v` not free in `t`) ↔ `t = 0`
+            if let Formula::Exists(ref body) = s {
+                if let Formula::Eq(a, b) = body.as_ref() {
+                    let v = depth + 1;
+                    let vbit = 1u64 << (v as u32);
+                    if let Term::Succ(inner_v) = a {
+                        if **inner_v == Term::Var(v) && (b.var_mask() & vbit) == 0 {
+                            return simplify(&Formula::eq(b.clone(), Term::Zero), depth);
+                        }
+                    }
+                    if let Term::Succ(inner_v) = b {
+                        if **inner_v == Term::Var(v) && (a.var_mask() & vbit) == 0 {
+                            return simplify(&Formula::eq(a.clone(), Term::Zero), depth);
+                        }
+                    }
+                }
+            }
             // Inner universal check for `¬(∃y. ebody)` at any depth:
             // If any instantiation `y := t` makes `ebody` a tautology, then `¬(∃y. ebody)` is ⊥.
             if let Formula::Exists(ebody) = &s {

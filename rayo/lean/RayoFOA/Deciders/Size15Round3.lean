@@ -6277,6 +6277,337 @@ private theorem verdictRound30_sound (φ : Formula 0) : (verdictRound30 φ).Hold
   | .not (.ex (.ex (.ex (.and (.not _) _)))) | .not (.ex (.ex (.ex (.and (.and _ _) _)))) | .not (.ex (.ex (.ex (.and (.ex _) _)))) =>
     simp [verdictRound30, Verdict.Holds, Verdict.HoldsP]
 
+/-! ## Round 31 (`v31`): General Vieta-jumping decider for `∃y1 ∃y2. a = b` -/
+
+private def vietaCheckOneU (linOther kMin t bigR u : Int) : Bool :=
+  if u ≤ t then true
+  else if bigR % u != 0 then true
+  else
+    let q := bigR / u
+    let kt := u + linOther - q
+    kt % t != 0 || decide (kt / t < kMin)
+
+private def vietaCheckOneT (linSelf linOther r kMin t : Int) : Bool :=
+  let bigR := r - t * t - linSelf * t
+  if bigR < 0 then true
+  else if bigR == 0 || decide (bigR > 200) then false
+  else allNatLtR28 bigR.toNat (fun j => vietaCheckOneU linOther kMin t bigR (j + 1 : Int))
+
+private def vietaCheckSide (linSelf linOther r kMin : Int) : Bool :=
+  match findNatOpt 12 (fun t0 =>
+    decide (0 < (t0 + 1 : Int) * (t0 + 1 : Int) + linSelf * (t0 + 1 : Int) - r) &&
+    decide (0 ≤ 2 * (t0 + 1 : Int) + linSelf)) with
+  | none => false
+  | some t0 =>
+    allNatLtR28 t0 (fun idx => vietaCheckOneT linSelf linOther r kMin (idx + 1 : Int))
+
+private theorem vietaCheckSide_sound (linSelf linOther r kMin : Int)
+    (h : vietaCheckSide linSelf linOther r kMin = true)
+    (t u k : Int) (ht : 1 ≤ t) (hu : t < u) (hk : kMin ≤ k)
+    (heq : u * u + t * t + linOther * u + linSelf * t - k * u * t = r) :
+    0 < t * t + linSelf * t - r := by
+  unfold vietaCheckSide at h
+  cases hf : findNatOpt 12 (fun t0 =>
+    decide (0 < (t0 + 1 : Int) * (t0 + 1 : Int) + linSelf * (t0 + 1 : Int) - r) &&
+    decide (0 ≤ 2 * (t0 + 1 : Int) + linSelf)) with
+  | none => rw [hf] at h; cases h
+  | some t0 =>
+    rw [hf] at h
+    have ht0 := findNatOpt_sound _ _ hf
+    rcases (Bool.and_eq_true _ _).mp ht0 with ⟨hpos, hlin⟩
+    simp only [decide_eq_true_eq] at hpos hlin
+    by_cases hge : (t0 + 1 : Int) ≤ t
+    · set d : Int := t - (t0 + 1 : Int)
+      have hd : 0 ≤ d := by omega
+      have ht_eq : t = (t0 + 1 : Int) + d := by omega
+      rw [ht_eq]
+      nlinarith
+    · have hlt : t.toNat - 1 < t0 := by omega
+      have hok := allNatLtR28_sound t0 _ h (t.toNat - 1) hlt
+      have hteq : (((t.toNat - 1 : Nat) : Int) + 1 : Int) = t := by omega
+      rw [hteq] at hok
+      unfold vietaCheckOneT at hok
+      dsimp only at hok
+      set bigR : Int := r - t * t - linSelf * t
+      split at hok
+      · omega
+      · split at hok
+        · cases hok
+        · rename_i hneg hbad
+          have hbigR_pos : 0 < bigR := by
+            simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hbad
+            omega
+          have hmul : u * (k * t - linOther - u) = -bigR := by
+            simp only [bigR]; linarith
+          have hmul' : u * (u + linOther - k * t) = bigR := by linarith
+          have hpos_q : 1 ≤ u + linOther - k * t := by nlinarith
+          have hu_le : u ≤ bigR := by nlinarith
+          have hj_lt : (u.toNat - 1) < bigR.toNat := by omega
+          have hju := allNatLtR28_sound bigR.toNat _ hok (u.toNat - 1) hj_lt
+          have hueq : (((u.toNat - 1 : Nat) : Int) + 1 : Int) = u := by omega
+          rw [hueq] at hju
+          unfold vietaCheckOneU at hju
+          have hnotle : ¬ (u ≤ t) := by omega
+          simp only [hnotle, ↓reduceIte] at hju
+          have hdvd : bigR % u = 0 := by
+            have h' : bigR = u * (u + linOther - k * t) := hmul'.symm
+            rw [h', Int.mul_emod_right]
+          have hq_eq : bigR / u = u + linOther - k * t := by
+            have h' : bigR = u * (u + linOther - k * t) := hmul'.symm
+            rw [h', Int.mul_ediv_cancel_left _ (by omega)]
+          have hnotbne : (bigR % u != 0) = false := by simp [hdvd]
+          simp only [hnotbne, Bool.false_eq_true, ↓reduceIte,
+              Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq] at hju
+          have hkt : u + linOther - bigR / u = k * t := by rw [hq_eq]; ring
+          rw [hkt] at hju
+          rcases hju with hmod | hlt_k
+          · exact absurd (Int.mul_emod_left k t) hmod
+          · rw [Int.mul_ediv_cancel _ (by omega)] at hlt_k; omega
+
+private def vietaJumpingCheck (α β r kMin : Int) : Bool :=
+  let km2 := kMin - 2
+  let ab := α + β
+  let d0 := km2 - ab + r
+  let d1 := 2 * km2 - ab
+  decide (3 ≤ kMin) && decide (0 < r) &&
+  (decide (0 < d0 && 0 ≤ d1) || decide (ab * ab < 4 * km2 * r)) &&
+  decide (α ≤ 2) && decide (β ≤ 2) &&
+  decide (0 < (2 - α) + r + 1) && decide (0 < (2 - β) + r + 1) &&
+  vietaCheckSide β α r kMin &&
+  vietaCheckSide α β r kMin
+
+private theorem vietaJumpingCheck_sound (α β r kMin : Int) (h : vietaJumpingCheck α β r kMin = true)
+    (m c k : Nat) (hm : 1 ≤ m) (hc : 1 ≤ c) (hk : kMin ≤ (k : Int)) :
+    (m : Int) * (m : Int) + (c : Int) * (c : Int) + α * (m : Int) + β * (c : Int) -
+      (k : Int) * (m : Int) * (c : Int) ≠ r := by
+  unfold vietaJumpingCheck at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨hk3, hr0⟩, hdiag⟩, ha2⟩, hb2⟩, ha_up⟩, hb_up⟩, hside_c⟩, hside_m⟩
+  have hmain : ∀ s : Nat, ∀ m c : Nat, m + c = s → 1 ≤ m → 1 ≤ c →
+      (m : Int) * (m : Int) + (c : Int) * (c : Int) + α * (m : Int) + β * (c : Int) -
+        (k : Int) * (m : Int) * (c : Int) ≠ r := by
+    intro s
+    induction s using Nat.strong_induction_on with
+    | ind s ih =>
+      intro m c hsum hm hc heq
+      rcases Nat.lt_trichotomy c m with hcm | hcm | hmc
+      · -- Case `m > c`
+        have hpos := vietaCheckSide_sound β α r kMin hside_c (c : Int) (m : Int) (k : Int)
+          (by omega) (by omega) hk heq
+        set m' : Int := (k : Int) * (c : Int) - α - (m : Int)
+        have hprod : m' * (m : Int) = (c : Int) * (c : Int) + β * (c : Int) - r := by
+          simp only [m']; linarith
+        have hm'_pos : 1 ≤ m' := by nlinarith only [hpos, hprod, hm]
+        have hm'_lt : m' < (m : Int) := by
+          have hge : (c : Int) + 1 ≤ (m : Int) := by omega
+          have hsq : ((c : Int) + 1) * ((c : Int) + 1) ≤ (m : Int) * (m : Int) := by nlinarith only [hge]
+          have hc1 : 1 ≤ (c : Int) := by omega
+          have hub : (c : Int) * (c : Int) + β * (c : Int) - r < ((c : Int) + 1) * ((c : Int) + 1) := by
+            nlinarith only [hb2, hb_up, hc1]
+          nlinarith only [hprod, hsq, hub, hm]
+        set m'N : Nat := m'.toNat
+        have hm'N : (m'N : Int) = m' := Int.toNat_of_nonneg (by omega)
+        have heq' : (m'N : Int) * (m'N : Int) + (c : Int) * (c : Int) + α * (m'N : Int) + β * (c : Int) -
+            (k : Int) * (m'N : Int) * (c : Int) = r := by
+          rw [hm'N]; simp only [m']; linarith
+        exact ih (m'N + c) (by omega) m'N c rfl (by omega) hc heq'
+      · -- Case `m = c`
+        subst hcm
+        have hge : (c : Int) * (c : Int) * (kMin - 2) - (α + β) * (c : Int) + r ≤ 0 := by
+          have hc1 : 1 ≤ (c : Int) := by omega
+          have hcc : 0 ≤ (c : Int) * (c : Int) := by nlinarith only [hc1]
+          nlinarith only [heq, hk, hcc]
+        rcases hdiag with ⟨hd0, hd1⟩ | hdisc
+        · set u : Int := (c : Int) - 1
+          have hu : 0 ≤ u := by omega
+          have hc_eq : (c : Int) = u + 1 := by omega
+          rw [hc_eq] at hge
+          have hkm2 : 0 ≤ kMin - 2 := by omega
+          have hu2 : 0 ≤ u * u * (kMin - 2) := by
+            have : 0 ≤ u * u := mul_self_nonneg u
+            exact mul_nonneg this hkm2
+          nlinarith only [hge, hd0, hd1, hu, hu2]
+        · have hkm2 : 0 < kMin - 2 := by omega
+          have hsq : 0 ≤ (2 * (kMin - 2) * (c : Int) - (α + β)) * (2 * (kMin - 2) * (c : Int) - (α + β)) :=
+            mul_self_nonneg _
+          nlinarith only [hge, hdisc, hkm2, hsq]
+      · -- Case `c > m`
+        have heq_sw : (c : Int) * (c : Int) + (m : Int) * (m : Int) + β * (c : Int) + α * (m : Int) -
+            (k : Int) * (c : Int) * (m : Int) = r := by linarith
+        have hpos := vietaCheckSide_sound α β r kMin hside_m (m : Int) (c : Int) (k : Int)
+          (by omega) (by omega) hk heq_sw
+        set c' : Int := (k : Int) * (m : Int) - β - (c : Int)
+        have hprod : c' * (c : Int) = (m : Int) * (m : Int) + α * (m : Int) - r := by
+          simp only [c']; linarith
+        have hc'_pos : 1 ≤ c' := by nlinarith only [hpos, hprod, hc]
+        have hc'_lt : c' < (c : Int) := by
+          have hge : (m : Int) + 1 ≤ (c : Int) := by omega
+          have hsq : ((m : Int) + 1) * ((m : Int) + 1) ≤ (c : Int) * (c : Int) := by nlinarith only [hge]
+          have hm1 : 1 ≤ (m : Int) := by omega
+          have hub : (m : Int) * (m : Int) + α * (m : Int) - r < ((m : Int) + 1) * ((m : Int) + 1) := by
+            nlinarith only [ha2, ha_up, hm1]
+          nlinarith only [hprod, hsq, hub, hc]
+        set c'N : Nat := c'.toNat
+        have hc'N : (c'N : Int) = c' := Int.toNat_of_nonneg (by omega)
+        have heq' : (m : Int) * (m : Int) + (c'N : Int) * (c'N : Int) + α * (m : Int) + β * (c'N : Int) -
+            (k : Int) * (m : Int) * (c'N : Int) = r := by
+          rw [hc'N]; simp only [c']; linarith
+        exact ih (m + c'N) (by omega) m c'N rfl hm (by omega) heq'
+  exact hmain (m + c) m c rfl hm hc
+
+/-- Check if `d : TriPoly` in `(a, c, b)` has the Vieta-jumping form
+    `a² + (2 - s_b)*a*c + (2 - s_b)*c² + α*a + (α + β)*c - r - b*c*(a + c) = 0`! -/
+private def triVietaCheck (d : TriPoly) : Bool :=
+  match d with
+  | d0 :: d1 :: rest =>
+    if !rest.all bivIsZero then false
+    else if !bivIsZero (BivPoly.sub d1 [[], [0, -1], [-1]]) then false
+    else
+      -- Extract `r, α, β, s_b` from `d0` (in `(a, c)`):
+      let c0 := match d0 with | p :: _ => p | [] => []
+      let c1 := match d0 with | _ :: p :: _ => p | _ => []
+      let r := -(match c0 with | v :: _ => v | [] => 0)
+      let α := match c0 with | _ :: v :: _ => v | _ => 0
+      let αβ := match c1 with | v :: _ => v | [] => 0
+      let twoSubSb := match c1 with | _ :: v :: _ => v | _ => 0
+      let β := αβ - α
+      let sB := 2 - twoSubSb
+      let expected : BivPoly := [[-r, α, 1], [α + β, 2 - sB], [2 - sB]]
+      if !bivIsZero (BivPoly.sub d0 expected) then false
+      else if !bivUnsatSplit012 (triEvalY1Const 0 d) then false
+      else if sB ≥ 3 then vietaJumpingCheck α β r sB
+      else if sB == 2 then
+        bivUnsatSplit012 (r30ExExNotExNotEq.triEvalZConst 0 d) &&
+        vietaJumpingCheck α β r 3
+      else false
+  | _ => false
+
+private theorem triVietaCheck_sound (d : TriPoly) (h : triVietaCheck d = true)
+    (a c b : Nat) (hz : triEval d (a : Int) (c : Int) (b : Int) = 0) : False := by
+  unfold triVietaCheck at h
+  cases d with
+  | nil => cases h
+  | cons d0 r0 => cases r0 with
+    | nil => cases h
+    | cons d1 rest =>
+      dsimp only at h
+      split at h
+      · cases h
+      · rename_i hrest; simp only [Bool.not_eq_true', Bool.not_eq_false] at hrest
+        split at h
+        · cases h
+        · rename_i hd1; simp only [Bool.not_eq_true', Bool.not_eq_false] at hd1
+          set c0 := match d0 with | p :: _ => p | [] => []
+          set c1 := match d0 with | _ :: p :: _ => p | _ => []
+          set r := -(match c0 with | v :: _ => v | [] => 0)
+          set α := match c0 with | _ :: v :: _ => v | _ => 0
+          set αβ := match c1 with | v :: _ => v | [] => 0
+          set twoSubSb := match c1 with | _ :: v :: _ => v | _ => 0
+          set β := αβ - α
+          set sB := 2 - twoSubSb
+          set expected : BivPoly := [[-r, α, 1], [α + β, 2 - sB], [2 - sB]]
+          split at h
+          · cases h
+          · rename_i hd0; simp only [Bool.not_eq_true', Bool.not_eq_false] at hd0
+            split at h
+            · cases h
+            · rename_i hc0u; simp only [Bool.not_eq_true', Bool.not_eq_false] at hc0u
+              have hc_pos : 1 ≤ c := by
+                cases c with
+                | zero => exact False.elim (bivUnsatSplit012_sound _ hc0u a b (by rw [eval_triEvalY1Const]; exact hz))
+                | succ _ => omega
+              have hd1_eq : BivPoly.eval d1 (a : Int) (c : Int) = -((c : Int) * ((a : Int) + (c : Int))) := by
+                have h0 := bivIsZero_sound _ hd1 (a : Int) (c : Int)
+                rw [BivPoly.eval_sub] at h0
+                simp only [BivPoly.eval, Poly.eval] at h0; linarith
+              have hd0_eq : BivPoly.eval d0 (a : Int) (c : Int) =
+                  ((a : Int) + (c : Int)) * ((a : Int) + (c : Int)) + (c : Int) * (c : Int) +
+                  α * ((a : Int) + (c : Int)) + β * (c : Int) - sB * ((a : Int) + (c : Int)) * (c : Int) - r := by
+                have h0 := bivIsZero_sound _ hd0 (a : Int) (c : Int)
+                rw [BivPoly.eval_sub] at h0
+                simp only [expected, BivPoly.eval, Poly.eval] at h0; linarith
+              have hr0 := triIsZero_sound rest hrest (a : Int) (c : Int) (b : Int)
+              simp only [triEval, hr0, mul_zero, add_zero] at hz
+              rw [hd0_eq, hd1_eq] at hz
+              split at h
+              · rename_i hsb3
+                set kN : Nat := ((b : Int) + sB).toNat
+                have hkN : (kN : Int) = (b : Int) + sB := Int.toNat_of_nonneg (by omega)
+                have hveq : ((a + c : Nat) : Int) * ((a + c : Nat) : Int) + (c : Int) * (c : Int) +
+                    α * ((a + c : Nat) : Int) + β * (c : Int) - (kN : Int) * ((a + c : Nat) : Int) * (c : Int) = r := by
+                  have hac : ((a + c : Nat) : Int) = (a : Int) + (c : Int) := by push_cast; ring
+                  rw [hac, hkN]; linarith
+                exact vietaJumpingCheck_sound α β r sB h (a + c) c kN (by omega) hc_pos (by omega) hveq
+              · split at h
+                · rename_i hsb2; simp only [beq_iff_eq] at hsb2
+                  rcases (Bool.and_eq_true _ _).mp h with ⟨hb0u, hvj⟩
+                  have hb_pos : 1 ≤ b := by
+                    cases b with
+                    | zero =>
+                      have hz0 : BivPoly.eval (r30ExExNotExNotEq.triEvalZConst 0 (d0 :: d1 :: rest)) (a : Int) (c : Int) = 0 := by
+                        rw [eval_r30TriEvalZConst]
+                        simp only [triEval, hd0_eq, hd1_eq, zero_mul, add_zero]
+                        simpa using hz
+                      exact False.elim (bivUnsatSplit012_sound _ hb0u a c hz0)
+                    | succ _ => omega
+                  set kN : Nat := b + 2
+                  have hkN : (kN : Int) = (b : Int) + sB := by push_cast [kN]; omega
+                  have hveq : ((a + c : Nat) : Int) * ((a + c : Nat) : Int) + (c : Int) * (c : Int) +
+                      α * ((a + c : Nat) : Int) + β * (c : Int) - (kN : Int) * ((a + c : Nat) : Int) * (c : Int) = r := by
+                    have hac : ((a + c : Nat) : Int) = (a : Int) + (c : Int) := by push_cast; ring
+                    rw [hac, hkN]; linarith
+                  exact vietaJumpingCheck_sound α β r 3 hvj (a + c) c kN (by omega) hc_pos (by omega) hveq
+                · cases h
+
+private def triVietaBothSigns (d : TriPoly) : Bool :=
+  triVietaCheck d || triVietaCheck (triNeg d)
+
+private theorem triVietaBothSigns_sound (d : TriPoly) (h : triVietaBothSigns d = true)
+    (a c b : Nat) (hz : triEval d (a : Int) (c : Int) (b : Int) = 0) : False := by
+  unfold triVietaBothSigns at h
+  rcases (Bool.or_eq_true _ _).mp h with h1 | h2
+  · exact triVietaCheck_sound d h1 a c b hz
+  · exact triVietaCheck_sound (triNeg d) h2 a c b (by rw [triEval_neg, hz]; rfl)
+
+private def r31ExExVieta (a b : Term 2) : Verdict :=
+  let mk := fun (t1 t2 : Term 2) => triSub (termToTriPoly t1) (termToTriPoly t2)
+  let p0 := mk a b
+  let p1 := mk (swapVar01Term2 a) (swapVar01Term2 b)
+  let p2 := mk (swapVar02Term2 a) (swapVar02Term2 b)
+  let p3 := mk (swapVar01Term2 (swapVar02Term2 a)) (swapVar01Term2 (swapVar02Term2 b))
+  let p4 := mk (swapVar02Term2 (swapVar01Term2 a)) (swapVar02Term2 (swapVar01Term2 b))
+  let p5 := mk (swapVar01Term2 (swapVar02Term2 (swapVar01Term2 a))) (swapVar01Term2 (swapVar02Term2 (swapVar01Term2 b)))
+  if triVietaBothSigns p0 || triVietaBothSigns p1 || triVietaBothSigns p2 ||
+     triVietaBothSigns p3 || triVietaBothSigns p4 || triVietaBothSigns p5 then .unsat
+  else .unknown
+
+private theorem r31ExExVieta_sound (a b : Term 2) :
+    (r31ExExVieta a b).Holds (.ex (.ex (.eq a b))) := by
+  unfold r31ExExVieta; dsimp only; split
+  · rename_i h
+    intro x ⟨y1, y2, heq⟩
+    simp only [Bool.or_eq_true] at h
+    rcases h with ((((h0 | h1) | h2) | h3) | h4) | h5
+    · exact triVietaBothSigns_sound _ h0 x y1 y2 (by rw [triEval_sub, eval_termToTriPoly, eval_termToTriPoly, heq]; exact Int.sub_self _)
+    · exact triVietaBothSigns_sound _ h1 x y2 y1 (by rw [triEval_sub, eval_termToTriPoly, eval_termToTriPoly, eval_swapVar01Term2, eval_swapVar01Term2, heq]; exact Int.sub_self _)
+    · exact triVietaBothSigns_sound _ h2 y2 y1 x (by rw [triEval_sub, eval_termToTriPoly, eval_termToTriPoly, eval_swapVar02Term2, eval_swapVar02Term2, heq]; exact Int.sub_self _)
+    · exact triVietaBothSigns_sound _ h3 y2 x y1 (by rw [triEval_sub, eval_termToTriPoly, eval_termToTriPoly, eval_swapVar01Term2, eval_swapVar01Term2, eval_swapVar02Term2, eval_swapVar02Term2, heq]; exact Int.sub_self _)
+    · exact triVietaBothSigns_sound _ h4 y1 y2 x (by rw [triEval_sub, eval_termToTriPoly, eval_termToTriPoly, eval_swapVar02Term2, eval_swapVar02Term2, eval_swapVar01Term2, eval_swapVar01Term2, heq]; exact Int.sub_self _)
+    · exact triVietaBothSigns_sound _ h5 y1 x y2 (by rw [triEval_sub, eval_termToTriPoly, eval_termToTriPoly, eval_swapVar01Term2, eval_swapVar01Term2, eval_swapVar02Term2, eval_swapVar02Term2, eval_swapVar01Term2, eval_swapVar01Term2, heq]; exact Int.sub_self _)
+  · trivial
+
+private def verdictRound31 : Formula 0 → Verdict
+  | .ex (.ex (.eq a b)) => r31ExExVieta a b
+  | _ => .unknown
+
+private theorem verdictRound31_sound (φ : Formula 0) : (verdictRound31 φ).Holds φ := by
+  match φ with
+  | .ex (.ex (.eq a b)) => exact r31ExExVieta_sound a b
+  | .eq _ _ | .not _ | .and _ _
+  | .ex (.eq _ _) | .ex (.not _) | .ex (.and _ _)
+  | .ex (.ex (.not _)) | .ex (.ex (.and _ _)) | .ex (.ex (.ex _)) =>
+    simp [verdictRound31, Verdict.Holds, Verdict.HoldsP]
+
 private def verdictSize15Round3 (φ : Formula 0) : Verdict :=
   let φ' := prenexAndR3 6 (simplifyF2 φ)
   orElseV (verdictRound21 φ') fun () =>
@@ -6288,7 +6619,8 @@ private def verdictSize15Round3 (φ : Formula 0) : Verdict :=
   orElseV (verdictRound27 φ') fun () =>
   orElseV (verdictRound28 φ') fun () =>
   orElseV (verdictRound29 φ') fun () =>
-    verdictRound30 φ'
+  orElseV (verdictRound30 φ') fun () =>
+    verdictRound31 φ'
 
 private theorem verdictSize15Round3_sound (φ : Formula 0) :
     (verdictSize15Round3 φ).Holds φ := by
@@ -6304,7 +6636,8 @@ private theorem verdictSize15Round3_sound (φ : Formula 0) :
     orElseV_sound (verdictRound26_sound _) <|
     orElseV_sound (verdictRound27_sound _) <|
     orElseV_sound (verdictRound28_sound _) <|
-    orElseV_sound (verdictRound29_sound _) (verdictRound30_sound _)
+    orElseV_sound (verdictRound29_sound _) <|
+    orElseV_sound (verdictRound30_sound _) (verdictRound31_sound _)
 
 end Size15Round3
 

@@ -1980,6 +1980,208 @@ fn decide_conj_patterns(f: &Formula) -> Option<(Decision, &'static str)> {
     None
 }
 
+/// General Vieta-jumping unsat check for:
+/// `m² + c² + alpha*m + beta*c - k*m*c = r` over `m >= 1, c >= 1, k >= k_min` (`k_min >= 3`).
+fn vieta_jumping_unsat(alpha: i128, beta: i128, r: i128, k_min: i128) -> bool {
+    if k_min < 3 || r <= 0 {
+        return false;
+    }
+    // 1. Diagonal `m = c >= 1`: `c²(k_min - 2) - (alpha + beta)*c + r > 0` for all `c >= 1`
+    //    Substitute `c = u + 1`: `(k_min - 2)*u² + (2*(k_min - 2) - alpha - beta)*u + (k_min - 2 - alpha - beta + r)`
+    let km2 = k_min - 2;
+    let ab = match alpha.checked_add(beta) {
+        Some(v) => v,
+        None => return false,
+    };
+    let d0 = match km2.checked_sub(ab).and_then(|v| v.checked_add(r)) {
+        Some(v) => v,
+        None => return false,
+    };
+    let d1 = match km2.checked_mul(2).and_then(|v| v.checked_sub(ab)) {
+        Some(v) => v,
+        None => return false,
+    };
+    // Sufficient: `d0 > 0 && d1 >= 0` (or discriminant `ab^2 - 4*km2*r < 0`)
+    let diag_ok = (d0 > 0 && d1 >= 0)
+        || ab
+            .checked_mul(ab)
+            .and_then(|ab2| km2.checked_mul(4)?.checked_mul(r)?.checked_sub(ab2))
+            .map_or(false, |v| v > 0);
+    if !diag_ok {
+        return false;
+    }
+
+    // 2. Upper bounds `m' < m` (when m >= c+1) and `c' < c` (when c >= m+1):
+    //    Need `c² + beta*c - r < (c+1)² = c² + 2c + 1` for all c >= 1 <=> `(2 - beta)*c + r + 1 > 0`
+    //    and `m² + alpha*m - r < (m+1)²` for all m >= 1 <=> `(2 - alpha)*m + r + 1 > 0`.
+    if beta > 2 || alpha > 2 {
+        return false;
+    }
+    if (2 - beta) + r + 1 <= 0 || (2 - alpha) + r + 1 <= 0 {
+        return false;
+    }
+
+    // 3. Lower-bound base cases for `m > c` (small `c` where `c² + beta*c - r <= 0`)
+    //    and `c > m` (small `m` where `m² + alpha*m - r <= 0`).
+    let check_side = |lin_self: i128, lin_other: i128| -> bool {
+        // Find smallest `t0 ∈ 1..=12` such that for all `t >= t0`, `t² + lin_self*t - r > 0`.
+        let mut t0 = None;
+        for cand in 1..=12i128 {
+            // Substitute `t = u + cand`: `u² + (2*cand + lin_self)*u + (cand² + lin_self*cand - r)`
+            let v0 = cand * cand + lin_self * cand - r;
+            let v1 = 2 * cand + lin_self;
+            if v0 > 0 && v1 >= 0 {
+                t0 = Some(cand);
+                break;
+            }
+        }
+        let Some(t0) = t0 else {
+            return false;
+        };
+        // For every `t ∈ 1..t0`, check `u*(u + lin_other - k*t) = R_t` has NO solution with `u > t, k >= k_min`
+        for t in 1..t0 {
+            let big_r = r - t * t - lin_self * t;
+            if big_r < 0 {
+                continue; // `t² + lin_self*t - r > 0`, so jump already stays >= 1!
+            }
+            if big_r == 0 {
+                return false; // `u = k*t - lin_other` could yield a valid solution
+            }
+            if big_r > 200 {
+                return false;
+            }
+            // Any solution `u > t` must divide `big_r`!
+            for u in (t + 1)..=big_r {
+                if big_r % u != 0 {
+                    continue;
+                }
+                let q = big_r / u;
+                // Need `k * t = u + lin_other - q` with `k >= k_min`
+                let kt = u + lin_other - q;
+                if kt % t == 0 && kt / t >= k_min {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    check_side(beta, alpha) && check_side(alpha, beta)
+}
+
+/// Check if `∃y1 ∃y2. d(x, y1, y2) = 0` is UNSAT by Vieta jumping!
+fn decide_ex2_vieta_jumping(d: &MPoly) -> bool {
+    // Try all 6 variable permutations `(a, b, c)` of `(0, 1, 2)` and both signs `±d`.
+    let perms = [
+        (0usize, 1usize, 2usize),
+        (0, 2, 1),
+        (1, 0, 2),
+        (1, 2, 0),
+        (2, 0, 1),
+        (2, 1, 0),
+    ];
+    let Some(d_neg) = d.neg() else {
+        return false;
+    };
+    for poly in [d, &d_neg] {
+        for &(a, b, c) in &perms {
+            if poly.deg(b) != 1 {
+                continue;
+            }
+            // Substitution 1: `a = m - c` (so `m = a + c >= c >= 1`)!
+            // In `MPoly`, substitute `a -> var(a) - var(c)` (where `var(a)` now represents `m`).
+            let (Some(vm), Some(vc)) = (MPoly::var(a), MPoly::var(c)) else {
+                continue;
+            };
+            let Some(m_minus_c) = vm.sub(&vc) else {
+                continue;
+            };
+            for (s_c, s_m_extra) in [(0i128, 0i128), (1, 0)] {
+                // If `s_c = 1`, we shift `c -> c + 1` (i.e. `c_new = c + 1 >= 1`, `m = a + c + 1 >= c_new >= 1`)
+                let sub_p = if s_c == 0 {
+                    poly.subst_var(a, &m_minus_c)
+                } else {
+                    // `a = m - (c_orig + 1)` -> first shift `c` by -1? Simpler: `a = m - c`, `c_orig = c - 1`
+                    let Some(c_m1) = vc.sub(&MPoly::constant(1)) else {
+                        continue;
+                    };
+                    poly.subst_var(a, &m_minus_c)
+                        .and_then(|q| q.subst_var(c, &c_m1))
+                };
+                let _ = s_m_extra;
+                let Some(q) = sub_p else {
+                    continue;
+                };
+                // Check if `q` has the exact form:
+                // `m² + c² + alpha*m + beta*c - (b + s_b)*m*c - r`!
+                if q.deg(b) != 1 {
+                    continue;
+                }
+                let q_b1 = q.coeff_of(b, 1);
+                // `q_b1` must be `-m * c` (coeff -1 on `m^1 c^1`)
+                let mut exp_mc = [0u8; 5];
+                exp_mc[a] = 1;
+                exp_mc[c] = 1;
+                if q_b1.terms.len() != 1 || q_b1.terms.get(&exp_mc) != Some(&-1) {
+                    continue;
+                }
+                let q0 = q.coeff_of(b, 0);
+                // Check all terms of `q0` are in `{m², c², m*c, m, c, 1}` with `m² -> 1`, `c² -> 1`!
+                let mut exp_m2 = [0u8; 5];
+                exp_m2[a] = 2;
+                let mut exp_c2 = [0u8; 5];
+                exp_c2[c] = 2;
+                let mut exp_m1 = [0u8; 5];
+                exp_m1[a] = 1;
+                let mut exp_c1 = [0u8; 5];
+                exp_c1[c] = 1;
+                if q0.terms.get(&exp_m2) != Some(&1) || q0.terms.get(&exp_c2) != Some(&1) {
+                    continue;
+                }
+                let mut valid = true;
+                for &e in q0.terms.keys() {
+                    if e != exp_m2 && e != exp_c2 && e != exp_mc && e != exp_m1 && e != exp_c1 && e != [0; 5] {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid {
+                    continue;
+                }
+                let s_b = -q0.terms.get(&exp_mc).copied().unwrap_or(0);
+                let alpha = q0.terms.get(&exp_m1).copied().unwrap_or(0);
+                let beta = q0.terms.get(&exp_c1).copied().unwrap_or(0);
+                let r = -q0.terms.get(&[0; 5]).copied().unwrap_or(0);
+
+                // Check `s_c = 0`: need `c = 0` unsat on original `poly`
+                if s_c == 0 {
+                    let c0_ok = poly
+                        .subst_const(c, 0)
+                        .map_or(false, |p0| biv_unsat_split012(&p0, a, b));
+                    if !c0_ok {
+                        continue;
+                    }
+                }
+                // If `s_b >= 3`, `k = b + s_b >= 3` for all `b >= 0`!
+                // If `s_b == 2`, check `b = 0` unsat on original `poly`, then `b >= 1 => k >= 3`!
+                if s_b >= 3 {
+                    if vieta_jumping_unsat(alpha, beta, r, s_b) {
+                        return true;
+                    }
+                } else if s_b == 2 {
+                    let b0_ok = poly
+                        .subst_const(b, 0)
+                        .map_or(false, |p0| biv_unsat_split012(&p0, a, c));
+                    if b0_ok && vieta_jumping_unsat(alpha, beta, r, 3) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Fast linear-division witness search for `∃y1 ∃y2. d(x, y1, y2) = 0`:
 /// when `d` is linear in `y2` (or `y1`), loop `x ∈ 0..=2000`, other var `∈ 0..=80`
 /// and check exact division to find 2 distinct `x` witnesses in <0.2ms!
@@ -2036,7 +2238,7 @@ pub fn decide_lean_ported(formula: &Formula) -> Option<(Decision, &'static str)>
     // Run on prenexed version (always logically equivalent!)
     let pre = prenex_and(formula, 0, 6);
     for f in [formula, &pre] {
-        // 1. `∃y1 ∃y2. a = b` split/mod + linear-division large-witness search
+        // 1. `∃y1 ∃y2. a = b` split/mod + Vieta jumping + linear-division large-witness search
         if let Formula::Exists(f1) = f {
             if let Formula::Exists(f2) = f1.as_ref() {
                 if let Formula::Eq(a, b) = f2.as_ref() {
@@ -2045,6 +2247,12 @@ pub fn decide_lean_ported(formula: &Formula) -> Option<(Decision, &'static str)>
                             return Some((
                                 Decision::NotUnique(NotUniqueReason::Unsatisfiable),
                                 "lean_ex2_eq_split",
+                            ));
+                        }
+                        if decide_ex2_vieta_jumping(&d) {
+                            return Some((
+                                Decision::NotUnique(NotUniqueReason::Unsatisfiable),
+                                "lean_ex2_vieta_jumping",
                             ));
                         }
                         if let Some(dec) = find_ex2_linear_witnesses(&d) {
@@ -2168,6 +2376,11 @@ mod tests {
             "¬(x = S0) ∧ ∃y1. x * x = S(y1 * y1)",
             "¬(x = S0) ∧ ∃y1. x * y1 = S(x * x)",
             "¬(∃y1. x = y1 + y1) ∧ ∃y1. x = y1 * Sy1",
+            // Vieta-jumping Size 15 formulas
+            "∃y1. ∃y2. y1 * y1 = SS(x * y2 * (y1 + y2))",
+            "∃y1. ∃y2. x * x = SS(y1 * y2 * (x + y1))",
+            "∃y1. ∃y2. y1 * Sy1 = S(x * y2 * (y1 + y2))",
+            "∃y1. ∃y2. x * Sx = S(y1 * y2 * (x + y1))",
         ];
         for s in cases {
             let f = Formula::parse(s).unwrap_or_else(|e| panic!("parse {s}: {e}"));

@@ -101,7 +101,7 @@ private theorem r11_6_sub_eq :
 
 private theorem r11_6_bound :
     ∀ φ : Formula 0, (.not (.ex (.ex (.hole 10 .any))) : PFormula 0).Matches φ →
-      φ.usesFreeVar = true → (!φ.hasPrunableSafe) = true → BoundedRM 18 18 φ := by
+      φ.usesFreeVar = true → (!φ.hasDFSPrunable) = true → BoundedRM 18 18 φ := by
   intro φ hm hfree hpr
   obtain ⟨sr, hsr, hmsr⟩ := PFormula.expandFormulaOnly_complete (.not (.ex (.ex (.hole 10 .any)))) hm
   rw [r11_6_sub_eq] at hsr
@@ -123,7 +123,7 @@ private theorem r11_sub_eq :
 
 private theorem r11_bound :
     ∀ φ : Formula 0, (.not (.ex (.hole 11 .any)) : PFormula 0).Matches φ →
-      φ.usesFreeVar = true → (!φ.hasPrunableSafe) = true → BoundedRM 18 18 φ := by
+      φ.usesFreeVar = true → (!φ.hasDFSPrunable) = true → BoundedRM 18 18 φ := by
   intro φ hm hfree hpr
   obtain ⟨sr, hsr, hmsr⟩ := PFormula.expandFormulaOnly_complete (.not (.ex (.hole 11 .any))) hm
   rw [r11_sub_eq] at hsr
@@ -147,7 +147,7 @@ private theorem r20_5_sub_eq :
 
 private theorem r20_5_bound :
     ∀ φ : Formula 0, (.ex (.not (.ex (.hole 10 .any))) : PFormula 0).Matches φ →
-      φ.usesFreeVar = true → (!φ.hasPrunableSafe) = true → BoundedRM 18 18 φ := by
+      φ.usesFreeVar = true → (!φ.hasDFSPrunable) = true → BoundedRM 18 18 φ := by
   intro φ hm hfree hpr
   obtain ⟨sr, hsr, hmsr⟩ := PFormula.expandFormulaOnly_complete (.ex (.not (.ex (.hole 10 .any)))) hm
   rw [r20_5_sub_eq] at hsr
@@ -169,7 +169,7 @@ private theorem r20_sub_eq :
 
 private theorem r20_bound :
     ∀ φ : Formula 0, (.ex (.not (.hole 11 .noNot)) : PFormula 0).Matches φ →
-      φ.usesFreeVar = true → (!φ.hasPrunableSafe) = true → BoundedRM 18 18 φ := by
+      φ.usesFreeVar = true → (!φ.hasDFSPrunable) = true → BoundedRM 18 18 φ := by
   intro φ hm hfree hpr
   obtain ⟨sr, hsr, hmsr⟩ := PFormula.expandFormulaOnly_complete (.ex (.not (.hole 11 .noNot))) hm
   rw [r20_sub_eq] at hsr
@@ -192,7 +192,7 @@ private theorem r21_6_sub_eq :
 
 private theorem r21_6_bound :
     ∀ φ : Formula 0, (.ex (.ex (.ex (.hole 10 .any))) : PFormula 0).Matches φ →
-      φ.usesFreeVar = true → (!φ.hasPrunableSafe) = true → BoundedRM 18 18 φ := by
+      φ.usesFreeVar = true → (!φ.hasDFSPrunable) = true → BoundedRM 18 18 φ := by
   intro φ hm hfree hpr
   obtain ⟨sr, hsr, hmsr⟩ := PFormula.expandFormulaOnly_complete (.ex (.ex (.ex (.hole 10 .any)))) hm
   rw [r21_6_sub_eq] at hsr
@@ -214,7 +214,7 @@ private theorem r21_sub_eq :
 
 private theorem r21_bound :
     ∀ φ : Formula 0, (.ex (.ex (.hole 11 .any)) : PFormula 0).Matches φ →
-      φ.usesFreeVar = true → (!φ.hasPrunableSafe) = true → BoundedRM 18 18 φ := by
+      φ.usesFreeVar = true → (!φ.hasDFSPrunable) = true → BoundedRM 18 18 φ := by
   intro φ hm hfree hpr
   obtain ⟨sr, hsr, hmsr⟩ := PFormula.expandFormulaOnly_complete (.ex (.ex (.hole 11 .any))) hm
   rw [r21_sub_eq] at hsr

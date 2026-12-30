@@ -90,7 +90,7 @@ private theorem r20_sub_eq :
 
 private theorem r20_bound :
     ∀ φ : Formula 0, (.ex (.ex (.hole 10 .any)) : PFormula 0).Matches φ →
-      φ.usesFreeVar = true → (!φ.hasPrunableSafe) = true → BoundedRM 12 14 φ := by
+      φ.usesFreeVar = true → (!φ.hasDFSPrunable) = true → BoundedRM 12 14 φ := by
   intro φ hm hfree hpr
   obtain ⟨sr, hsr, hmsr⟩ := PFormula.expandFormulaOnly_complete (.ex (.ex (.hole 10 .any))) hm
   rw [r20_sub_eq] at hsr

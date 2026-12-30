@@ -278,9 +278,30 @@ fn can_exists_pruned(body: &Formula, depth: usize) -> bool {
         return false;
     }
 
-    // Scope extrusion: every top-level And-conjunct must use `bound_var`
-    if matches!(body, Formula::And(_, _)) && !all_conjuncts_use(body, bound_bit) {
-        return false;
+    // Scope extrusion: every top-level And-conjunct must use `bound_var`,
+    // and skip `∃y. (y = c ∧ Q)` where `c` is `0` or another variable (strictly smaller `Q[y := c]`).
+    if matches!(body, Formula::And(_, _)) {
+        if !all_conjuncts_use(body, bound_bit) {
+            return false;
+        }
+        fn has_size1_var_eq(f: &Formula, bound_var: u8) -> bool {
+            match f {
+                Formula::And(a, b) => has_size1_var_eq(a, bound_var) || has_size1_var_eq(b, bound_var),
+                Formula::Eq(a, b) => {
+                    let is_other_size1 = |t: &Term| match t {
+                        Term::Zero => true,
+                        Term::Var(v) => *v != bound_var,
+                        _ => false,
+                    };
+                    (*a == Term::Var(bound_var) && is_other_size1(b))
+                        || (*b == Term::Var(bound_var) && is_other_size1(a))
+                }
+                _ => false,
+            }
+        }
+        if has_size1_var_eq(body, bound_var) {
+            return false;
+        }
     }
 
     // Trivial tautologies `∃y. y = t` and `∃y. ¬(y = t)` (with y not in t)
@@ -324,9 +345,10 @@ impl EnumTables {
 
         if max_term_size >= 1 {
             by_size[1].push(Term::Zero);
-            for v in 0..=(depth as u8) {
+            for v in (0..=(depth as u8)).rev() {
                 by_size[1].push(Term::Var(v));
             }
+            by_size[1].sort();
         }
 
         for s in 2..=max_term_size {

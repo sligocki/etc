@@ -11,13 +11,48 @@
 use std::fmt;
 
 /// A term in the language `{0, S, +, *}` with de Bruijn level variables.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// Ordering (`Ord`) matches Lean's `Term.cmp` (de Bruijn index order):
+/// `Zero < Var(d) < ... < Var(1) < Var(0) < Succ < Add < Mul`,
+/// i.e. innermost bound variable first (`... < y2 < y1 < x`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Term {
     Zero,
     Var(u8),
     Succ(Box<Term>),
     Add(Box<Term>, Box<Term>),
     Mul(Box<Term>, Box<Term>),
+}
+
+impl PartialOrd for Term {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Term {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let tag = |t: &Term| -> u8 {
+            match t {
+                Term::Zero => 0,
+                Term::Var(_) => 1,
+                Term::Succ(_) => 2,
+                Term::Add(_, _) => 3,
+                Term::Mul(_, _) => 4,
+            }
+        };
+        match (self, other) {
+            (Term::Zero, Term::Zero) => Ordering::Equal,
+            // Match Lean's de Bruijn index ordering: Var(d) < ... < Var(1) < Var(0) (y_d < ... < y1 < x)
+            (Term::Var(a), Term::Var(b)) => b.cmp(a),
+            (Term::Succ(a), Term::Succ(b)) => a.cmp(b),
+            (Term::Add(a1, b1), Term::Add(a2, b2)) | (Term::Mul(a1, b1), Term::Mul(a2, b2)) => {
+                a1.cmp(a2).then_with(|| b1.cmp(b2))
+            }
+            _ => tag(self).cmp(&tag(other)),
+        }
+    }
 }
 
 /// A first-order formula over `{=}` and `{¬, ∧, ∃}`.
